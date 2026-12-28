@@ -1,4 +1,4 @@
-//! Only this module launches children. Configuration generations are immutable
+//! Only this module launches Mihomo. Configuration generations are immutable
 //! snapshots. Restarts never re-open a previously authorized inbox filename.
 use mihomo_config::{
     ConfigName, ControllerInjection, MAX_CONFIG_BYTES, Policy, compile_for_service, write_atomic,

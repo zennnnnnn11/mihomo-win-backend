@@ -1,5 +1,7 @@
 //! Session framing and per-connection capabilities. No token or impersonation
 //! guard is held across an await. Stream writes never run on the actor.
+pub(crate) mod uwp;
+
 use crate::{controller::Rpc, core::ChildPipe, policy::Context, supervisor::Handle};
 use mihomo_contract::{
     controller::{Connections, LogEntry, Memory, Traffic},
@@ -12,10 +14,7 @@ use mihomo_contract::{
     windows::LoopbackStatus,
 };
 use mihomo_controller::Client;
-use mihomo_platform::{
-    loopback,
-    pipe::{self, Listener},
-};
+use mihomo_platform::pipe::{self, Listener};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -32,7 +31,7 @@ use tokio::{
         broadcast::{Receiver, error::RecvError},
         watch,
     },
-    task::{JoinSet, spawn_blocking},
+    task::JoinSet,
     time::{self, Instant, timeout},
 };
 
@@ -85,7 +84,7 @@ fn mutates(req: &Request) -> bool {
             | Request::GetRules
             | Request::GetConnections
             | Request::GetFirewallStatus
-            | Request::ListUwpLoopback
+            | Request::ListUwpLoopback // Dedicated worker limit shared with UWP writes.
             | Request::GetUpdateStatus
             | Request::Subscribe { .. }
     )
@@ -178,6 +177,7 @@ trait Backend {
 struct Service {
     handle: Handle,
     ctx: Arc<Context>,
+    uwp: uwp::Workers,
 }
 
 impl Backend for Service {
@@ -185,19 +185,13 @@ impl Backend for Service {
         self.handle.request(request).await
     }
     async fn list(&self) -> Result<Vec<LoopbackStatus>, Error> {
-        spawn_blocking(loopback::list)
-            .await
-            .map_err(|_| Error::Internal)?
-            .map_err(|_| Error::Internal)
+        self.uwp.list().await
     }
     async fn exempt(&self, sid: String, value: bool) -> Rpc {
         if !self.ctx.policy.allow_uwp_loopback {
             return Err(Error::AccessDenied);
         }
-        spawn_blocking(move || loopback::set_exempt(&sid, value))
-            .await
-            .map_err(|_| Error::Internal)?
-            .map_err(|_| Error::AccessDenied)?;
+        self.uwp.set(sid, value).await?;
         Ok(Response::Applied)
     }
     fn subscribe(&self, topic: StreamTopic) -> Result<Subscription, Error> {
@@ -347,7 +341,11 @@ pub(crate) async fn serve(
     ctx: Arc<Context>,
     handle: Handle,
 ) -> crate::Result<()> {
-    let backend = Arc::new(Service { handle, ctx });
+    let backend = Arc::new(Service {
+        handle,
+        ctx,
+        uwp: uwp::Workers::default(),
+    });
     // There is exactly one enrolled SID in this service. All its connections
     // share these counters, including across logon changes and reconnects.
     let limits = Arc::new(Limits::default());

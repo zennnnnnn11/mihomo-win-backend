@@ -268,6 +268,7 @@ pub fn uninstall(name: &str) -> Result<()> {
 pub fn execute(args: &[OsString]) -> Result<()> {
     let usage = ServiceError::Usage;
     match args {
+        [cmd] if cmd == ipc_server::uwp::COMMAND => ipc_server::uwp::worker(),
         [cmd, flag, path] if cmd == "run-service" && flag == "--policy" => {
             let path = PathBuf::from(path);
             let ctx = Context::load(&path)?;

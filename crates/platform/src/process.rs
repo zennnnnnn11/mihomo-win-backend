@@ -152,24 +152,61 @@ pub fn spawn(
     cwd: &ProtectedDirectory,
     options: &LaunchOptions,
 ) -> Result<Child> {
-    let result = create(job, &binary.path(), cwd.path(), options);
+    let result = create(
+        job,
+        &binary.path(),
+        cwd.path(),
+        &options.args,
+        &options.environment,
+        options
+            .capture_output
+            .then(startup::Capture::both)
+            .transpose()?,
+    );
     drop(binary);
     result
 }
 
-fn create(job: &JobObject, exe: &Path, cwd: &Path, options: &LaunchOptions) -> Result<Child> {
+/// Relaunch this image for a fixed internal command. Only stdout is piped.
+/// The protected image directory also serves as the working directory.
+///
+/// # Errors
+/// Rejects unsafe image paths, untrusted ACLs and any failure to launch in the job.
+pub fn spawn_worker(
+    job: &JobObject,
+    command: &'static str,
+    environment: &BTreeMap<String, String>,
+) -> Result<Child> {
+    let exe = std::env::current_exe()?;
+    let dir = ProtectedDirectory::pin(exe.parent().ok_or(Error::Invalid("image directory"))?)?;
+    let leaf = exe
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(Error::Invalid("image name"))?;
+    // Deny writes and replacement through CreateProcessW, including for run-console.
+    let _image = dir.open_file(leaf)?;
+    create(
+        job,
+        &exe,
+        dir.path(),
+        &[command.into()],
+        environment,
+        Some(startup::Capture::stdout_only()?),
+    )
+}
+
+fn create(
+    job: &JobObject,
+    exe: &Path,
+    cwd: &Path,
+    args: &[OsString],
+    custom: &BTreeMap<String, String>,
+    pipes: Option<startup::Capture>,
+) -> Result<Child> {
     let application = wide(exe)?;
     let directory = wide(cwd)?;
-    let mut command = command_line(exe, &options.args, 32_767)?;
-    let env = environment(
-        &options.environment,
-        &system_dir(true)?,
-        &system_dir(false)?,
-    )?;
-    let pipes = options
-        .capture_output
-        .then(startup::Capture::new)
-        .transpose()?;
+    let mut command = command_line(exe, args, 32_767)?;
+    let env = environment(custom, &system_dir(true)?, &system_dir(false)?)?;
     let handles = pipes.as_ref().map(startup::Capture::handles);
     let jobs = [job.raw()];
     let attributes = startup::Attributes::new(&jobs, handles.as_ref())?;

@@ -315,6 +315,7 @@ impl Guest {
         self.cli(&["core", "validate", "work.yaml"])?;
         let status = self.cli(&["core", "start", "work.yaml"])?;
         assert!(status["core"]["running"]["pid"].is_number());
+        assert!(self.cli(&["uwp", "list"])?.is_array());
         assert_eq!(self.cli(&["core", "version"])?["version"], "v1.19.36");
         for (cmd, name) in [("list", "DIRECT"), ("groups", "vm-select")] {
             let v = self.cli(&["proxy", cmd])?;
@@ -407,6 +408,14 @@ rules: ['MATCH,bad']
 
     async fn tun_and_crash(&self, initial: &ProxySettings) -> Result<()> {
         let mut b = Backend::open(self.config.clone()).await?;
+        // W-023: a second enumeration on another connection must work. With
+        // the default policy even a no-op set must be denied before launch.
+        if let Some(app) = b.list_uwp_loopback().await?.first() {
+            assert!(matches!(
+                b.set_uwp_loopback(app.id, app.status.exempt).await,
+                Err(Error::Service(ErrorCode::AccessDenied))
+            ));
+        }
         let name = "work.yaml".parse()?;
         b.update_settings(|r, _| {
             r.tun.enable = true;

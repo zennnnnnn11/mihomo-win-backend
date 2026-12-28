@@ -8,7 +8,9 @@ use args::{
     Sysproxy, Topic, Update, Uwp,
 };
 use clap::Parser;
-use mihomo_backend::{Backend, BackendConfig, Error, MAX_CONFIG_BYTES, Subscription};
+use mihomo_backend::{
+    Backend, BackendConfig, Error, MAX_CONFIG_BYTES, Subscription, lifecycle::CoreState,
+};
 use serde_json::{Value, json, to_value};
 use std::{
     fs::File,
@@ -136,6 +138,14 @@ async fn uwp(b: &Backend, cmd: Uwp) -> Result<Value> {
     }
 }
 
+fn stream_available(topic: &Topic, core: Option<&CoreState>) -> bool {
+    matches!(topic, Topic::Lifecycle)
+        || matches!(
+            core,
+            Some(CoreState::Running { .. } | CoreState::Reloading { .. })
+        )
+}
+
 async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
     let value = match cmd {
         Command::Status => to_value(b.service_status().await?)?,
@@ -176,12 +186,7 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
             // After connection, subscriptions handle transient interruptions.
             if count.is_some() {
                 let status = b.service_status().await?;
-                if !matches!(topic, Topic::Lifecycle)
-                    && !matches!(
-                        status.core,
-                        Some(mihomo_backend::lifecycle::CoreState::Running { .. })
-                    )
-                {
+                if !stream_available(&topic, status.core.as_ref()) {
                     return Err("core is not running".into());
                 }
             }
@@ -221,6 +226,29 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
         }
     };
     output(&value, json)
+}
+
+#[test]
+fn bounded_stream_accepts_a_live_core_during_reload() {
+    let pid = std::num::NonZeroU32::MIN;
+    let config = "work.yaml".parse().unwrap();
+    let running = CoreState::Running { pid, config };
+    let reload = CoreState::Reloading {
+        pid,
+        active: "work.yaml".parse().unwrap(),
+        candidate: "next.yaml".parse().unwrap(),
+    };
+    for state in [&running, &reload] {
+        assert!(stream_available(&Topic::Traffic, Some(state)));
+    }
+    for state in [
+        None,
+        Some(&CoreState::Stopped),
+        Some(&CoreState::Stopping { pid }),
+    ] {
+        assert!(!stream_available(&Topic::Traffic, state));
+        assert!(stream_available(&Topic::Lifecycle, state));
+    }
 }
 
 async fn run(cli: Cli) -> Result<()> {

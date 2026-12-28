@@ -20,7 +20,8 @@ use windows::{
 pub(super) struct Capture {
     input: File,
     out: (File, File),
-    err: (File, File),
+    err_reader: Option<File>,
+    err_writer: File,
 }
 
 fn pipe() -> Result<(File, File)> {
@@ -35,11 +36,21 @@ fn pipe() -> Result<(File, File)> {
 }
 
 impl Capture {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn both() -> Result<Self> {
+        let (reader, writer) = pipe()?;
+        Self::new(Some(reader), writer)
+    }
+
+    pub(super) fn stdout_only() -> Result<Self> {
+        Self::new(None, File::options().write(true).open(r"\\.\NUL")?)
+    }
+
+    fn new(err_reader: Option<File>, err_writer: File) -> Result<Self> {
         let pipes = Self {
             input: File::open(r"\\.\NUL")?,
             out: pipe()?,
-            err: pipe()?,
+            err_reader,
+            err_writer,
         };
         for raw in pipes.handles() {
             // SAFETY: All three handles belong to pipes and are closed after the launch.
@@ -51,11 +62,11 @@ impl Capture {
         [
             handle(&self.input),
             handle(&self.out.1),
-            handle(&self.err.1),
+            handle(&self.err_writer),
         ]
     }
     pub(super) fn readers(self) -> (Option<File>, Option<File>) {
-        (Some(self.out.0), Some(self.err.0))
+        (Some(self.out.0), self.err_reader)
     }
 }
 
