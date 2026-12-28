@@ -5,9 +5,13 @@ use crate::{
     windows::{ProxyOwnership, ProxySettings, SystemProxyStatus},
 };
 use mihomo_config::{ProfileStore, write_atomic};
-use mihomo_platform::{paths, pipe, proxy::SystemProxyManager};
+use mihomo_platform::{
+    paths, pipe,
+    proxy::{SystemProxyManager, normalize_bypass},
+};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     fs::{self, File},
     io::{self, Read},
     net::Ipv4Addr,
@@ -57,7 +61,19 @@ pub struct Settings {
     pub active_port: Option<NonZeroU16>,
     pub override_yaml: Option<String>,
     pub system_proxy_enabled: bool,
+    /// Semicolon-separated exceptions, in the form used for the next native write.
     pub system_proxy_bypass: String,
+}
+
+impl Settings {
+    fn normalize_bypass(&mut self) -> Result<()> {
+        if let Cow::Owned(value) =
+            normalize_bypass(&self.system_proxy_bypass).map_err(|_| Error::InvalidBypass)?
+        {
+            self.system_proxy_bypass = value;
+        }
+        Ok(())
+    }
 }
 
 impl Default for Settings {
@@ -129,7 +145,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
         self.config.data_dir.join("backend-state.json")
     }
 
-    pub(crate) fn settings(&self) -> Result<Settings> {
+    fn read_settings(&self) -> Result<Settings> {
         match File::open(self.path()) {
             Ok(file) => {
                 let mut bytes = Vec::new();
@@ -145,10 +161,14 @@ impl<B: WinInetBackend + Clone> Data<B> {
         }
     }
 
+    pub(crate) fn settings(&self) -> Result<Settings> {
+        // Read legacy preferences in write form. Only a locked save migrates the file.
+        let mut s = self.read_settings()?;
+        s.normalize_bypass()?;
+        Ok(s)
+    }
+
     fn save(&self, s: &Settings) -> Result<()> {
-        if s.system_proxy_bypass.contains('\0') || s.system_proxy_bypass.len() > 32767 {
-            return Err(Error::InvalidBypass);
-        }
         let bytes = serde_json::to_vec(s)?;
         if bytes.len() > MAX_CONFIG_BYTES * 8 {
             return Err(crate::ConfigError::TooLarge.into());
@@ -158,8 +178,10 @@ impl<B: WinInetBackend + Clone> Data<B> {
 
     pub(crate) fn edit(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
         let _lock = self.lock()?;
-        let mut s = self.settings()?;
+        // Allow edits to repair old lists that exceed the limit after expansion.
+        let mut s = self.read_settings()?;
         f(&mut s)?;
+        s.normalize_bypass()?;
         self.save(&s)?;
         Ok(s)
     }

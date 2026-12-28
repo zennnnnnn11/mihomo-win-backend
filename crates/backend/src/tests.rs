@@ -329,6 +329,83 @@ async fn profile_staging_cli_handoff_and_atomic_port_change() -> Result<()> {
 }
 
 #[tokio::test]
+async fn bypass_edits_and_legacy_preferences_match_the_verified_proxy() -> Result<()> {
+    let f = Fixture::new();
+    let before = f.inet.current();
+    let b = f.open().await;
+    let path = f.config.data_dir.join("backend-state.json");
+    let mut legacy = b.settings()?;
+    legacy.system_proxy_bypass = "localhost;::1;corp/;/;<local>".into();
+    std::fs::write(&path, serde_json::to_vec(&legacy)?)?;
+    let expected = "localhost;[::1];corp;<local>";
+    assert_eq!(b.settings()?.system_proxy_bypass, expected);
+    b.import_profile(&name(), "Work", RAW)?;
+    b.start_profile(&name()).await?;
+    let status = b.enable_system_proxy().await?;
+    assert_eq!(status.current.bypass.as_deref(), Some(expected));
+    assert_eq!(status.ownership, ProxyOwnership::Owned);
+
+    let edited = b.update_settings(|_, bypass| *bypass = "fe80::1%4/;*.test/".into())?;
+    assert_eq!(edited.system_proxy_bypass, "[fe80::1%4];*.test");
+    let saved = std::fs::read(&path)?;
+    assert_eq!(
+        serde_json::from_slice::<Settings>(&saved)?.system_proxy_bypass,
+        edited.system_proxy_bypass
+    );
+    assert_eq!(f.inet.current(), status.current);
+    for invalid in ["bad\0".to_owned(), format!("{};::1", "x".repeat(32_763))] {
+        assert!(matches!(
+            b.update_settings(|_, bypass| *bypass = invalid),
+            Err(Error::InvalidBypass)
+        ));
+        assert_eq!(std::fs::read(&path)?, saved);
+    }
+    b.reload_active().await?;
+    assert_eq!(f.inet.current().bypass, Some(edited.system_proxy_bypass));
+    assert_eq!(b.disable_system_proxy()?, ProxyOwnership::Unowned);
+    assert_eq!(f.inet.current(), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unwritable_legacy_bypass_can_still_be_corrected() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    let legacy = Settings {
+        system_proxy_bypass: format!("{};::1", "x".repeat(32_763)),
+        ..b.settings()?
+    };
+    let path = f.config.data_dir.join("backend-state.json");
+    std::fs::write(path, serde_json::to_vec(&legacy)?)?;
+    assert!(matches!(b.settings(), Err(Error::InvalidBypass)));
+    b.update_settings(|_, bypass| *bypass = "::1".into())?;
+    assert_eq!(b.settings()?.system_proxy_bypass, "[::1]");
+    Ok(())
+}
+
+#[tokio::test]
+async fn bypass_only_outside_edit_clears_the_preference_and_survives_reload() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.start().await;
+    b.update_settings(|_, bypass| *bypass = "::1;corp".into())?;
+    b.reload_active().await?;
+    let outside = ProxySettings {
+        bypass: Some("::1;corp/".into()),
+        ..f.inet.current()
+    };
+    f.inet.clone().apply(None, &outside)?;
+    assert_eq!(
+        b.system_proxy_status()?.ownership,
+        ProxyOwnership::ExternallyChanged
+    );
+    assert_eq!(b.recover_system_proxy()?, ProxyOwnership::ExternallyChanged);
+    assert!(!b.settings()?.system_proxy_enabled);
+    b.reload_active().await?;
+    assert_eq!(f.inet.current(), outside);
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_recovers_orphan_even_when_pipe_is_unavailable() {
     let f = Fixture::new();
     let initial = f.inet.current();

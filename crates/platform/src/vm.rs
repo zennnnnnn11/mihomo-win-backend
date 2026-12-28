@@ -28,7 +28,7 @@ use crate::{
     paths::{self, ProtectedDirectory},
     pipe::{self, SessionPolicy},
     process::{self, LaunchOptions},
-    proxy::{SystemProxyManager, WinInet, WinInetBackend},
+    proxy::{SystemProxyManager, WinInet, WinInetBackend, normalize_bypass},
     single_instance::SingleInstance,
     status::{FirewallRuleState, ProxyOwnership, ProxySettings, StartupApproval},
 };
@@ -336,6 +336,22 @@ fn scm_running_own_process_only() {
     );
 }
 
+fn wininet_fixture() -> Result<(SystemProxyManager<WinInet>, ProxySettings)> {
+    let path = paths::local_app_data()?.join("mihomo-platform-vm-proxy.json");
+    let mut manager = SystemProxyManager::new(WinInet, path, None)?;
+    if manager.ownership() != ProxyOwnership::Unowned {
+        manager.recover()?;
+        return Err(Error::Conflict("recovered previous VM test, rerun"));
+    }
+    let initial = WinInet.query(None)?;
+    if let Some(value) = initial.bypass.as_deref()
+        && normalize_bypass(value)? != value
+    {
+        return Err(Error::Conflict("VM bypass cannot be replayed verbatim"));
+    }
+    Ok((manager, initial))
+}
+
 #[test]
 #[ignore = "mutates/queries live Windows OS; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
 fn wininet_lan_round_trip() -> Result<()> {
@@ -343,13 +359,7 @@ fn wininet_lan_round_trip() -> Result<()> {
         std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1"),
         "VM-only OS test"
     );
-    let initial = WinInet.query(None)?;
-    let path = paths::local_app_data()?.join("mihomo-platform-vm-proxy.json");
-    let mut manager = SystemProxyManager::new(WinInet, path, None)?;
-    if manager.ownership() != ProxyOwnership::Unowned {
-        manager.recover()?;
-        return Err(Error::Conflict("recovered previous VM test, rerun"));
-    }
+    let (mut manager, initial) = wininet_fixture()?;
     let intended = ProxySettings {
         flags: 3,
         server: Some("127.0.0.1:17890".into()),
@@ -357,6 +367,36 @@ fn wininet_lan_round_trip() -> Result<()> {
     };
     manager.enable(intended.clone())?;
     assert_eq!(manager.status()?.current, intended);
+    assert_eq!(manager.disable()?, ProxyOwnership::Unowned);
+    assert_eq!(WinInet.query(None)?, initial);
+    Ok(())
+}
+
+#[test]
+#[ignore = "changes WinINet LAN proxy; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
+fn wininet_ipv6_and_trailing_slash_bypass_round_trip() -> Result<()> {
+    assert!(
+        std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1"),
+        "VM-only OS test"
+    );
+    let (mut manager, initial) = wininet_fixture()?;
+    let settings = |bypass: &str| ProxySettings {
+        flags: 3,
+        server: Some("127.0.0.1:17890".into()),
+        bypass: Some(bypass.into()),
+        auto_config_url: initial.auto_config_url.clone(),
+    };
+    manager.enable(settings("localhost;::1;fe80::1;fe80::1%1;<local>"))?;
+    assert_eq!(
+        WinInet.query(None)?,
+        settings("localhost;[::1];[fe80::1];[fe80::1%1];<local>")
+    );
+    manager.replace_owned(settings("localhost;example.test/;/;<local>"))?;
+    assert_eq!(
+        WinInet.query(None)?,
+        settings("localhost;example.test;<local>")
+    );
+    assert_eq!(manager.status()?.ownership, ProxyOwnership::Owned);
     assert_eq!(manager.disable()?, ProxyOwnership::Unowned);
     assert_eq!(WinInet.query(None)?, initial);
     Ok(())

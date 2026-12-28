@@ -1,4 +1,4 @@
-use super::WinInetBackend;
+use super::{WinInetBackend, normalize_bypass};
 use crate::{
     Error, Result,
     native::{bytes, wide},
@@ -119,23 +119,30 @@ impl WinInetBackend for WinInet {
         let mut name = connection.map(wide).transpose()?;
         let mut fields = options(INTERNET_PER_CONN_FLAGS);
         fields[0].Value.dwValue = settings.flags;
+        // Direct callers of the native adapter can bypass SystemProxyManager.
+        let bypass = settings
+            .bypass
+            .as_deref()
+            .map(normalize_bypass)
+            .transpose()?;
         let mut strings = [
-            &settings.server,
-            &settings.bypass,
-            &settings.auto_config_url,
+            settings.server.as_deref(),
+            bypass.as_deref(),
+            settings.auto_config_url.as_deref(),
         ]
-        .map(|v| v.as_deref().map(wide).transpose());
+        .map(|v| v.map(wide).transpose());
         for (option, value) in fields[1..].iter_mut().zip(&mut strings) {
             option.Value.pszValue =
                 pointer(value.as_mut().map_err(|_| Error::Invalid("proxy string"))?);
         }
-        let request = list(&mut name, &mut fields)?;
-        // SAFETY: This synchronous set borrows the list, field array and all backing UTF-16 buffers.
+        let mut request = list(&mut name, &mut fields)?;
+        // SAFETY: The list (including dwOptionError) is writable. The field
+        // array and all backing UTF-16 buffers live through the synchronous set.
         unsafe {
             InternetSetOptionW(
                 None,
                 INTERNET_OPTION_PER_CONNECTION_OPTION,
-                Some((&raw const request).cast()),
+                Some((&raw mut request).cast()),
                 request.dwSize,
             )?;
         };

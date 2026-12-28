@@ -141,6 +141,19 @@ fn final_path(file: &File) -> Result<PathBuf> {
     Ok(OsString::from_wide(&buf[..len]).into())
 }
 
+// A fixed drive letter can still map to a subdirectory. VOLUME_NAME_DOS
+// must resolve the opened handle to the same drive's actual root.
+fn is_volume_root(requested: &Path, resolved: &Path) -> bool {
+    let Some(root) = requested.to_str() else {
+        return false;
+    };
+    matches!(root.as_bytes(), [drive, b':', b'\\'] if drive.is_ascii_alphabetic())
+        && resolved
+            .to_str()
+            .and_then(|path| path.strip_prefix(r"\\?\"))
+            .is_some_and(|path| path.eq_ignore_ascii_case(root))
+}
+
 struct Directory {
     path: PathBuf,
     canonical: PathBuf,
@@ -175,7 +188,9 @@ impl Directory {
             }
             acl::check(
                 &dir,
-                if i < parts.len() {
+                if i == 0 && is_volume_root(&current, &resolved) {
+                    acl::Scope::VolumeRoot
+                } else if i < parts.len() {
                     acl::Scope::Ancestor
                 } else {
                     acl::Scope::Directory(inbox_owner)
@@ -366,5 +381,22 @@ mod tests {
             assert!(local_components(Path::new(path)).is_err(), "{path}");
         }
         assert!(local_components(Path::new(r"C:\Program Files\Mihomo")).is_ok());
+    }
+
+    #[test]
+    fn volume_root_requires_the_matching_resolved_local_root() {
+        assert!(is_volume_root(Path::new(r"d:\"), Path::new(r"\\?\D:\")));
+        for (requested, resolved) in [
+            (r"C:\", r"\\?\C:\ProgramData"),
+            (r"C:\", r"\\?\D:\"),
+            (r"C:\", r"\\?\UNC\host\share\"),
+            (r"C:\", r"\\?\C:"),
+            (r"C:\", r"C:\"),
+            (r"C:\folder", r"\\?\C:\folder"),
+            (r"C:", r"\\?\C:"),
+            (r"\\host\share\", r"\\?\UNC\host\share\"),
+        ] {
+            assert!(!is_volume_root(Path::new(requested), Path::new(resolved)));
+        }
     }
 }

@@ -1,7 +1,9 @@
 //! Per-connection proxy ownership. Serialize managers under the session mutex.
 //! Use a different private journal file per connection, including the default LAN connection.
 
+mod bypass;
 mod wininet;
+pub use bypass::normalize_bypass;
 pub use wininet::WinInet;
 
 use std::{
@@ -32,7 +34,10 @@ pub trait WinInetBackend {
 #[serde(deny_unknown_fields)]
 struct ProxyJournal {
     connection: Option<String>,
+    // Exact snapshot for the pre-write race check, even if replay needs W-024.
     previous: ProxySettings,
+    // The actual write target. Never reinterpret old journals or live queries
+    // through the input normalizer: a different spelling can be an outside edit.
     intended: ProxySettings,
     // Both endpoints are ours across a live port change, including a crash
     // between writing the pending journal and calling InternetSetOption.
@@ -42,6 +47,10 @@ struct ProxyJournal {
 }
 
 impl ProxyJournal {
+    fn matches_endpoint(&self, live: &ProxySettings) -> bool {
+        live == &self.intended || self.replacing.as_ref() == Some(live)
+    }
+
     fn save(&self, path: &Path) -> Result<()> {
         let parent = path.parent().ok_or(Error::Invalid("journal path"))?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -137,6 +146,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
     /// # Errors
     /// Refuses to overwrite an outstanding transaction. Propagates I/O and verification errors.
     pub fn enable(&mut self, intended: ProxySettings) -> Result<()> {
+        let intended = bypass::for_write(intended)?;
         if let Some(record) = &self.entry {
             if self.state == ProxyOwnership::Owned
                 && intended == record.intended
@@ -162,6 +172,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
     /// # Errors
     /// Refuses lost ownership. An uncertain write recovers either owned endpoint.
     pub fn replace_owned(&mut self, intended: ProxySettings) -> Result<()> {
+        let intended = bypass::for_write(intended)?;
         let entry = self
             .entry
             .as_ref()
@@ -188,6 +199,10 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
     }
 
     fn commit(&mut self, mut entry: ProxyJournal) -> Result<()> {
+        // Don't take ownership if we can't prepare a bounded restore write.
+        if let Some(previous) = &entry.previous.bypass {
+            normalize_bypass(previous)?;
+        }
         entry.save(&self.path)?;
         self.state = entry.state;
         self.entry = Some(entry.clone());
@@ -246,6 +261,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         let Some(entry) = &mut self.entry else {
             return Ok(self.state);
         };
+        let retry = entry.state == ProxyOwnership::RestorePending;
         self.state = ProxyOwnership::RestorePending;
         entry.state = self.state;
         entry.save(&self.path)?;
@@ -253,15 +269,21 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         if current == entry.previous {
             return self.relinquish(ProxyOwnership::Unowned);
         }
-        if current != entry.intended && entry.replacing.as_ref() != Some(&current) {
+        // A crash or notification failure can leave the replayed value live.
+        // An invalid legacy restore target must never block relinquishing an outside edit.
+        let restore = bypass::for_write(entry.previous.clone());
+        if retry && restore.as_ref().is_ok_and(|target| target == &current) {
+            return self.relinquish(ProxyOwnership::Unowned);
+        }
+        if !entry.matches_endpoint(&current) {
             return self.relinquish(ProxyOwnership::ExternallyChanged);
         }
-        self.backend
-            .apply(self.connection.as_deref(), &entry.previous)?;
+        let restore = restore?;
+        self.backend.apply(self.connection.as_deref(), &restore)?;
         let actual = self.backend.query(self.connection.as_deref())?;
-        if actual == entry.previous {
+        if actual == restore || actual == entry.previous {
             self.relinquish(ProxyOwnership::Unowned)
-        } else if actual != entry.intended && entry.replacing.as_ref() != Some(&actual) {
+        } else if !entry.matches_endpoint(&actual) {
             self.relinquish(ProxyOwnership::ExternallyChanged)
         } else {
             Err(Error::Verification("proxy restore"))

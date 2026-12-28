@@ -11,12 +11,12 @@ use windows::{
         Security::{
             ACCESS_ALLOWED_ACE, ACE_HEADER,
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-            DACL_SECURITY_INFORMATION, GetAce, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID,
+            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, INHERIT_ONLY_ACE,
+            OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
         },
         Storage::FileSystem::{
-            DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES,
-            FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+            DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD,
+            FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
         },
         System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
     },
@@ -25,10 +25,28 @@ use windows::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
+    VolumeRoot,
     Ancestor,
     Directory(Option<&'a str>),
     Binary,
     Candidate(&'a str),
+}
+
+// CapabilitySids[0] from DeriveCapabilitySidsFromName("isolatedWin32-volumeRootMinimal").
+// This is a single grant (W-025), never a trusted owner or a trusted SID family.
+const VOLUME_ROOT_MINIMAL: &str = concat!(
+    "S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-",
+    "4239452838-1296943325-355587736-700089176"
+);
+
+fn volume_root_grant(scope: Scope<'_>, header: ACE_HEADER, sid: &str, mask: u32) -> bool {
+    matches!(scope, Scope::VolumeRoot)
+        && u32::from(header.AceType) == ACCESS_ALLOWED_ACE_TYPE
+        && u32::from(header.AceFlags) == (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
+        // Header + mask + SID header + ten DWORD subauthorities. No appended data.
+        && header.AceSize == 8 + 8 + 10 * 4
+        && mask == FILE_ALL_ACCESS.0
+        && sid == VOLUME_ROOT_MINIMAL
 }
 
 fn trusted(sid: &str) -> bool {
@@ -48,7 +66,7 @@ fn allowed(scope: &Scope<'_>, sid: &str, mask: u32) -> bool {
     let mut forbidden =
         GENERIC_ALL.0 | GENERIC_WRITE.0 | (DELETE | WRITE_DAC | WRITE_OWNER | FILE_DELETE_CHILD).0;
     // ProgramData allows sibling creation and writes to its own metadata (W-013).
-    if !matches!(scope, Scope::Ancestor) {
+    if !matches!(scope, Scope::Ancestor | Scope::VolumeRoot) {
         forbidden |= (FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA).0;
         match scope {
             // On a file these two creation bits mean write and append data.
@@ -116,7 +134,7 @@ pub(super) fn check(file: &File, scope: Scope<'_>) -> Result<()> {
         let sid = unsafe { &raw mut (*ace).SidStart };
         // SAFETY: The security descriptor remains alive until after conversion.
         let sid = unsafe { sid_string(PSID(sid.cast()))? };
-        if !allowed(&scope, &sid, mask) {
+        if !allowed(&scope, &sid, mask) && !volume_root_grant(scope, header, &sid, mask) {
             return Err(Error::Denied("untrusted write access"));
         }
     }
@@ -126,6 +144,72 @@ pub(super) fn check(file: &File, scope: Scope<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROOT_ALLOW: ACE_HEADER = ACE_HEADER {
+        AceType: 0,
+        AceFlags: 0x03,
+        AceSize: 56,
+    };
+
+    #[test]
+    fn only_the_explicit_volume_root_capability_grant_is_exempt() {
+        let header = ROOT_ALLOW;
+        let sid = VOLUME_ROOT_MINIMAL;
+        let full = 0x001F_01FF;
+        assert!(!trusted(sid));
+        assert!(volume_root_grant(Scope::VolumeRoot, header, sid, full));
+        for scope in [
+            Scope::Ancestor,
+            Scope::Directory(None),
+            Scope::Directory(Some(sid)),
+            Scope::Binary,
+            Scope::Candidate(sid),
+        ] {
+            assert!(!allowed(&scope, sid, full));
+            assert!(!volume_root_grant(scope, header, sid, full));
+        }
+        for other in [
+            "S-1-1-0",
+            "S-1-15-3-1",
+            "S-1-15-3-65536-4045685566-1323397456-4055816110-285687253-194181-4019357623-1925838800-191844675",
+            "S-1-5-32-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176",
+            &format!("{sid}-1"),
+        ] {
+            assert!(!allowed(&Scope::VolumeRoot, other, full));
+            assert!(!volume_root_grant(Scope::VolumeRoot, header, other, full));
+        }
+    }
+
+    #[test]
+    fn volume_root_exception_requires_exact_flags_layout_and_access() {
+        let accepts =
+            |ace, mask| volume_root_grant(Scope::VolumeRoot, ace, VOLUME_ROOT_MINIMAL, mask);
+        let full = FILE_ALL_ACCESS.0;
+        for byte in 0..=u8::MAX {
+            let flagged = ACE_HEADER {
+                AceFlags: byte,
+                ..ROOT_ALLOW
+            };
+            let typed = ACE_HEADER {
+                AceType: byte,
+                ..ROOT_ALLOW
+            };
+            assert_eq!(accepts(flagged, full), byte == 3);
+            assert_eq!(accepts(typed, full), byte == 0);
+        }
+        for size in [0, 12, 52, 60] {
+            let resized = ACE_HEADER {
+                AceSize: size,
+                ..ROOT_ALLOW
+            };
+            assert!(!accepts(resized, full));
+        }
+        for bit in 0..u32::BITS {
+            let mask = full ^ (1 << bit);
+            assert!(!allowed(&Scope::VolumeRoot, VOLUME_ROOT_MINIMAL, mask));
+            assert!(!accepts(ROOT_ALLOW, mask));
+        }
+    }
 
     #[test]
     fn program_data_ancestor_allows_metadata_but_never_replacement() {
