@@ -1,6 +1,7 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use mihomo_backend::{
-    ConfigName, RuntimeSettings,
+    ConfigName, ProxyStrategy, RuntimeSettings, SubscriptionImportOptions,
+    SubscriptionOptionsPatch,
     config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
     controller::{ConnectionId, ConnectionIntervalMs, DnsRecordType, RuleChange},
     update::Asset,
@@ -80,6 +81,29 @@ pub(crate) enum Profile {
         display_name: String,
         file: PathBuf,
     },
+    /// Fetch a remote profile or share-link subscription in the user session.
+    ImportUrl {
+        name: ConfigName,
+        url: String,
+        #[arg(long, value_name = "TEXT")]
+        display_name: Option<String>,
+        #[command(flatten)]
+        options: ImportOptions,
+    },
+    /// List remote profiles with masked source URLs.
+    Subscriptions,
+    /// Show one remote profile's usage, schedule and last refresh.
+    Subscription {
+        name: ConfigName,
+    },
+    /// Edit a subscription without downloading it.
+    SetSubscription {
+        name: ConfigName,
+        #[command(flatten)]
+        patch: SubscriptionPatch,
+    },
+    /// Refresh one remote profile, all profiles or just those due.
+    Update(Refresh),
     Show {
         name: ConfigName,
     },
@@ -93,6 +117,110 @@ pub(crate) enum Profile {
     Compile {
         name: ConfigName,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SubscriptionProxy {
+    Auto,
+    Direct,
+    Local,
+    System,
+}
+
+impl From<SubscriptionProxy> for ProxyStrategy {
+    fn from(proxy: SubscriptionProxy) -> Self {
+        match proxy {
+            SubscriptionProxy::Auto => Self::Auto,
+            SubscriptionProxy::Direct => Self::Direct,
+            SubscriptionProxy::Local => Self::LocalCore,
+            SubscriptionProxy::System => Self::System,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct ImportOptions {
+    #[arg(long, value_enum, default_value = "auto")]
+    proxy: SubscriptionProxy,
+    #[arg(long, value_name = "TEXT")]
+    user_agent: Option<String>,
+    #[arg(long, value_name = "U64", default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..=300))]
+    timeout_secs: u64,
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set, default_value_t = true)]
+    auto_update: bool,
+    /// Override the provider interval (minimum 15 minutes).
+    #[arg(long, value_name = "U64")]
+    interval_minutes: Option<u64>,
+    /// Accept invalid TLS certificates for this subscription.
+    #[arg(long)]
+    insecure: bool,
+}
+
+impl From<ImportOptions> for SubscriptionImportOptions {
+    fn from(options: ImportOptions) -> Self {
+        Self {
+            proxy_strategy: options.proxy.into(),
+            user_agent: options.user_agent,
+            timeout_secs: options.timeout_secs,
+            auto_update: options.auto_update,
+            update_interval_minutes: options.interval_minutes,
+            accept_invalid_certs: options.insecure,
+        }
+    }
+}
+
+// Keep the required group separate from the positional profile name.
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+pub(crate) struct SubscriptionPatch {
+    #[arg(long)]
+    url: Option<String>,
+    #[arg(long, value_enum)]
+    proxy: Option<SubscriptionProxy>,
+    #[arg(long, value_name = "TEXT")]
+    user_agent: Option<String>,
+    #[arg(long, conflicts_with = "user_agent")]
+    clear_user_agent: bool,
+    #[arg(long, value_name = "U64", value_parser = clap::value_parser!(u64).range(1..=300))]
+    timeout_secs: Option<u64>,
+    #[arg(long, value_name = "BOOL")]
+    auto_update: Option<bool>,
+    #[arg(long, value_name = "U64")]
+    interval_minutes: Option<u64>,
+    /// Resume using the provider's update interval.
+    #[arg(long, conflicts_with = "interval_minutes")]
+    clear_interval: bool,
+    /// Set whether to accept invalid TLS certificates.
+    #[arg(long, value_name = "BOOL")]
+    insecure: Option<bool>,
+}
+
+impl From<SubscriptionPatch> for SubscriptionOptionsPatch {
+    fn from(patch: SubscriptionPatch) -> Self {
+        Self {
+            url: patch.url,
+            proxy_strategy: patch.proxy.map(Into::into),
+            user_agent: (patch.clear_user_agent || patch.user_agent.is_some())
+                .then_some(patch.user_agent),
+            timeout_secs: patch.timeout_secs,
+            auto_update: patch.auto_update,
+            update_interval_minutes: (patch.clear_interval || patch.interval_minutes.is_some())
+                .then_some(patch.interval_minutes),
+            accept_invalid_certs: patch.insecure,
+        }
+    }
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct Refresh {
+    pub name: Option<ConfigName>,
+    /// Refresh every subscription, including disabled schedules.
+    #[arg(long)]
+    pub all: bool,
+    /// Refresh only enabled subscriptions whose deadlines have passed.
+    #[arg(long)]
+    pub due: bool,
 }
 
 #[derive(Subcommand)]

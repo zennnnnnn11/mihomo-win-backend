@@ -1,9 +1,9 @@
 mod common;
+mod http_fixture;
 
 use std::{
     collections::VecDeque,
     io::{self, Read},
-    net::SocketAddr,
     sync::Mutex,
     time::Duration,
 };
@@ -19,20 +19,16 @@ use http::{
     HeaderMap, HeaderValue, StatusCode,
     header::{CONTENT_ENCODING, CONTENT_LENGTH, LOCATION},
 };
+use http_fixture::{Server, reply};
 use mihomo_config::{compile, parse_mapping};
 use mihomo_subscription::{
     FetchOptions, FetchedSubscription, MAX_CONFIG_BYTES, ProxyEndpoints, ProxyStrategy,
-    ReqwestTransport, Result, SourceKind, SubscriptionError as Error, SubscriptionUrl,
-    SubscriptionUsage, Transport, TransportRequest, TransportResponse,
+    ReqwestTransport, Result, SourceKind, SubscriptionError as Error, SubscriptionUsage, Transport,
+    TransportRequest, TransportResponse,
     TransportRoute::{self, Direct, LocalCore, System},
     fetch_with_fallback,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-    task::JoinHandle,
-    time::timeout,
-};
+use tokio::{net::TcpListener, time::timeout};
 
 const SOURCE: &str = "https://user:pass@example.com/sub/data&key=hidden#title";
 const AUTH: &str = "Basic dXNlcjpwYXNz";
@@ -492,62 +488,6 @@ async fn exact_limit_is_inclusive_and_the_inflate_budget_spans_members() -> Test
         assert_eq!(outcome.fetched.err(), Some(Error::TooLarge));
     }
     Ok(())
-}
-
-// Each listener accepts exactly one new socket per scripted response. Read
-// through the header terminator even if the client splits it across writes.
-struct Server {
-    address: SocketAddr,
-    task: JoinHandle<io::Result<Vec<String>>>,
-}
-
-impl Server {
-    async fn start(replies: Vec<Vec<u8>>) -> io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let address = listener.local_addr()?;
-        let task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for reply in replies {
-                let (mut socket, _) = listener.accept().await?;
-                let mut request = Vec::new();
-                let mut buf = [0; 2048];
-                while !request.ends_with(b"\r\n\r\n") {
-                    let n = socket.read(&mut buf).await?;
-                    if n == 0 || request.len() + n > 16384 {
-                        return Err(io::Error::other("missing or oversized request headers"));
-                    }
-                    request.extend_from_slice(&buf[..n]);
-                }
-                requests.push(String::from_utf8(request).map_err(io::Error::other)?);
-                socket.write_all(&reply).await?;
-                socket.shutdown().await?;
-            }
-            Ok(requests)
-        });
-        Ok(Self { address, task })
-    }
-
-    async fn requests(self) -> TestResult<Vec<String>> {
-        Ok(timeout(Duration::from_secs(5), self.task).await???)
-    }
-
-    fn source(&self) -> Result<SubscriptionUrl> {
-        format!(
-            "http://user:pass@{}/sub/data&key=hidden#title",
-            self.address
-        )
-        .parse()
-    }
-}
-
-fn reply(status: u16, headers: &str, body: &[u8]) -> Vec<u8> {
-    let mut wire = format!(
-        "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
-        body.len()
-    )
-    .into_bytes();
-    wire.extend_from_slice(body);
-    wire
 }
 
 fn header<'a>(request: &'a str, key: &str) -> Option<&'a str> {

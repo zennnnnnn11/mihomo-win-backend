@@ -1,6 +1,6 @@
 # Mihomo Windows backend
 
-A Rust backend and CLI for Windows 11 and mihomo v1.19.36. The backend stores profiles as raw YAML. The standalone `mihomo-outbound` crate converts share links and local subscription text into JSON or YAML proxy lists. The backend uses `mihomo-subscription` to fetch and validate remote profiles in the user session.
+On Windows 11, `mihomo-ctl` imports and refreshes remote subscriptions through `mihomo-backend` and `mihomo-subscription` in the user session. This Rust workspace targets mihomo v1.19.36. The backend stores complete profiles as raw YAML. For proxy fragments and share links, the subscription crate builds a runnable profile with selection groups and rules that need no GeoIP database. The standalone `mihomo-outbound` crate also converts local share links and subscription text into JSON or YAML proxy lists.
 
 The GUI or CLI runs as the enrolled user. It talks to a `LocalSystem` service through an authenticated local named pipe. The service verifies the core's SHA-256, runs `mihomo -t`, supervises the core in a kill-on-close Job Object and brokers its private controller pipe. WinINet proxy ownership stays in the user session.
 
@@ -87,6 +87,19 @@ Run as the enrolled console user. Settings take effect on start or reload. Clear
 .\mihomo-ctl.exe core stop
 ```
 
+### Remote subscriptions
+
+With the provider URL in `MIHOMO_SUBSCRIPTION_URL`, import a profile, list subscriptions and refresh one or all due profiles. Summaries mask the source URL. Keep the command line private because it contains the expanded URL.
+
+```powershell
+.\mihomo-ctl.exe profile import-url remote.yaml "$env:MIHOMO_SUBSCRIPTION_URL" --display-name Work --interval-minutes 60
+.\mihomo-ctl.exe --json profile subscriptions
+.\mihomo-ctl.exe profile update remote.yaml
+.\mihomo-ctl.exe --json profile update --due
+```
+
+Use `profile update --all` to include profiles with automatic updates disabled. Both batch commands print every outcome to stdout and exit with code 1 if any refresh failed. See [subscription commands](docs/ARCHITECTURE.md#subscription-commands) for proxy and schedule options.
+
 ## Build and verify
 
 Use Rust 1.101+ with the MSVC toolchain and Visual Studio C++ Build Tools. The outbound generator check requires Python 3.10+. Run these host-safe checks from the workspace root.
@@ -95,10 +108,12 @@ Use Rust 1.101+ with the MSVC toolchain and Visual Studio C++ Build Tools. The o
 python crates/outbound/tools/generate.py --check
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --locked
 cargo build --release -p mihomo-service -p mihomo-ctl
 $env:RUSTDOCFLAGS = '-D warnings'
 cargo doc --workspace --no-deps
 ```
 
-**Never run ignored tests or launch the core on the host.** Follow the [guest build and import checks](docs/ARCHITECTURE.md#milestone-5-guest-verification) to stage `target\mihomo-m5-vm-tests.exe`. From elevated Hyper-V PowerShell, run `.\scripts\Invoke-M5Vm.ps1 -Release -Credential (Get-Credential)` for the isolated `mihomo` VM (`DESKTOP-1RDAL33`). Only the guest sets `MIHOMO_VM_OS_TESTS=1`. The full-stack run covers SCM, TUN, cross-account access denials, crash recovery, WinINet restoration and core tampering.
+**Never run ignored tests or launch the core on the host.** The [subscription guest test](docs/ARCHITECTURE.md#subscription-layer-2-guest-verification) checks all three subscription formats with the real kernel in empty directories.
+
+Follow the [guest build and import checks](docs/ARCHITECTURE.md#milestone-5-guest-verification) to stage `target\mihomo-m5-vm-tests.exe`. From elevated Hyper-V PowerShell, run `.\scripts\Invoke-M5Vm.ps1 -Release -Credential (Get-Credential)` for the isolated `mihomo` VM (`DESKTOP-1RDAL33`). Only the guest sets `MIHOMO_VM_OS_TESTS=1`. The full-stack run covers SCM, TUN, cross-account access denials, crash recovery, WinINet restoration and core tampering.

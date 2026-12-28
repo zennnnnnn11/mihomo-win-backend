@@ -144,3 +144,194 @@ fn rejects_ambiguous_or_invalid_arguments() {
         assert!(parse(s).is_err(), "{s}");
     }
 }
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn profile_command(s: &str) -> TestResult<Profile> {
+    let cli = parse(&format!("profile {s} --json"))?;
+    assert!(cli.json);
+    let Some(Command::Profile(command)) = cli.command else {
+        return Err("expected profile command".into());
+    };
+    Ok(command)
+}
+
+#[test]
+fn import_url_and_inspection_commands() -> TestResult {
+    let Profile::ImportUrl {
+        name,
+        url,
+        display_name,
+        options,
+    } = profile_command("import-url a.yaml https://example.test/sub?key=abcd")?
+    else {
+        return Err("expected URL import".into());
+    };
+    assert_eq!(name.as_str(), "a.yaml");
+    assert_eq!(url, "https://example.test/sub?key=abcd");
+    assert_eq!(display_name, None);
+    let defaults = SubscriptionImportOptions::from(options);
+    assert_eq!(defaults.proxy_strategy, ProxyStrategy::Auto);
+    assert_eq!(defaults.timeout_secs, 20);
+    assert!(defaults.auto_update && !defaults.accept_invalid_certs);
+    assert_eq!(defaults.user_agent, None);
+    assert_eq!(defaults.update_interval_minutes, None);
+    assert!(matches!(
+        profile_command("subscriptions")?,
+        Profile::Subscriptions
+    ));
+    assert!(
+        matches!(profile_command("subscription a.yaml")?, Profile::Subscription { name: n } if n == name)
+    );
+    Ok(())
+}
+
+#[test]
+fn import_options_map_each_route_and_explicit_booleans() -> TestResult {
+    for (flag, expected) in [
+        ("auto", ProxyStrategy::Auto),
+        ("direct", ProxyStrategy::Direct),
+        ("local", ProxyStrategy::LocalCore),
+        ("system", ProxyStrategy::System),
+    ] {
+        let cli = Cli::try_parse_from([
+            "ctl",
+            "--json",
+            "profile",
+            "import-url",
+            "a.yaml",
+            "https://example.test",
+            "--display-name",
+            "Work nodes",
+            "--proxy",
+            flag,
+            "--user-agent",
+            "My Agent",
+            "--timeout-secs",
+            "300",
+            "--auto-update",
+            "false",
+            "--interval-minutes",
+            "45",
+            "--insecure",
+        ])?;
+        let Some(Command::Profile(Profile::ImportUrl {
+            display_name,
+            options,
+            ..
+        })) = cli.command
+        else {
+            return Err("expected URL import".into());
+        };
+        assert_eq!(display_name.as_deref(), Some("Work nodes"));
+        let options = SubscriptionImportOptions::from(options);
+        assert_eq!(options.proxy_strategy, expected);
+        assert_eq!(options.timeout_secs, 300);
+        assert_eq!(options.user_agent.as_deref(), Some("My Agent"));
+        assert_eq!(options.update_interval_minutes, Some(45));
+        assert!(!options.auto_update && options.accept_invalid_certs);
+    }
+    Ok(())
+}
+
+fn subscription_patch(flags: &str) -> TestResult<SubscriptionOptionsPatch> {
+    let Profile::SetSubscription { name, patch } =
+        profile_command(&format!("set-subscription a.yaml {flags}"))?
+    else {
+        return Err("expected subscription patch".into());
+    };
+    assert_eq!(name.as_str(), "a.yaml");
+    Ok(patch.into())
+}
+
+#[test]
+fn patch_distinguishes_omitted_set_and_cleared_values() -> TestResult {
+    let patch = subscription_patch(
+        "--url https://example.test/new --proxy local --user-agent client \
+        --timeout-secs 1 --auto-update false --interval-minutes 90 --insecure true",
+    )?;
+    assert_eq!(patch.url.as_deref(), Some("https://example.test/new"));
+    assert_eq!(patch.proxy_strategy, Some(ProxyStrategy::LocalCore));
+    assert_eq!(patch.user_agent, Some(Some("client".into())));
+    assert_eq!(patch.timeout_secs, Some(1));
+    assert_eq!(patch.auto_update, Some(false));
+    assert_eq!(patch.update_interval_minutes, Some(Some(90)));
+    assert_eq!(patch.accept_invalid_certs, Some(true));
+
+    let patch = subscription_patch("--clear-user-agent --clear-interval")?;
+    assert_eq!(patch.user_agent, Some(None));
+    assert_eq!(patch.update_interval_minutes, Some(None));
+    assert_eq!(patch.url, None);
+    assert_eq!(patch.timeout_secs, None);
+    assert_eq!(patch.proxy_strategy, None);
+    assert_eq!(patch.auto_update, None);
+    assert_eq!(patch.accept_invalid_certs, None);
+
+    let patch = subscription_patch("--insecure false --auto-update true")?;
+    assert_eq!(patch.accept_invalid_certs, Some(false));
+    assert_eq!(patch.auto_update, Some(true));
+    assert_eq!(patch.user_agent, None);
+    assert_eq!(patch.update_interval_minutes, None);
+    Ok(())
+}
+
+#[test]
+fn update_requires_exactly_one_target() -> TestResult {
+    for (flag, expected) in [
+        ("a.yaml", (Some("a.yaml"), false, false)),
+        ("--all", (None, true, false)),
+        ("--due", (None, false, true)),
+    ] {
+        let Profile::Update(target) = profile_command(&format!("update {flag}"))? else {
+            return Err("expected profile update".into());
+        };
+        assert_eq!(
+            (
+                target.name.as_ref().map(ConfigName::as_str),
+                target.all,
+                target.due
+            ),
+            expected
+        );
+    }
+    for flags in [
+        "",
+        "--all --due",
+        "a.yaml --all",
+        "--due a.yaml",
+        "a.yaml b.yaml",
+    ] {
+        assert!(
+            parse(&format!("profile update {flags} --json")).is_err(),
+            "{flags}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_empty_or_conflicting_patches_and_invalid_subscription_options() {
+    for args in [
+        "set-subscription a.yaml",
+        "set-subscription a.yaml --user-agent agent --clear-user-agent",
+        "set-subscription a.yaml --clear-interval --interval-minutes 20",
+        "set-subscription a.yaml --auto-update",
+        "set-subscription a.yaml --auto-update 1",
+        "set-subscription a.yaml --insecure",
+        "set-subscription a.yaml --insecure yes",
+        "set-subscription a.yaml --timeout-secs 301",
+        "set-subscription a.yaml --proxy local-core",
+        "set-subscription a.yaml --interval-minutes -1",
+        "import-url a.yaml",
+        "import-url a.yaml https://example.test --timeout-secs 0",
+        "import-url a.yaml https://example.test --proxy unknown",
+        "import-url a.yaml https://example.test --auto-update",
+        "import-url a.yaml https://example.test --auto-update yes",
+        "import-url a.yaml https://example.test --insecure false",
+        "subscription",
+        "subscriptions a.yaml",
+        "update ../bad.yaml",
+    ] {
+        assert!(parse(&format!("--json profile {args}")).is_err(), "{args}");
+    }
+}

@@ -1,22 +1,23 @@
 # Windows backend architecture
 
-Milestones 1–6 implement the contract, Windows adapters, config compiler, controller, updater, elevated service, user-session backend and CLI for mihomo v1.19.36 on Rust 1.101, edition 2024.
+Milestones 1–6 implement the contract, Windows adapters, config compiler, controller, updater, elevated service, user-session backend and CLI for mihomo v1.19.36 on Rust 1.101, edition 2024. SM-1 through SM-3 add remote subscription fetching, profile synthesis and scheduled refreshes in the user session.
 
 ## Dependency graph
 
-Rows list permitted direct dependencies without the `mihomo-` prefix. A GUI links only `backend`. IPC separates the user session from the `LocalSystem` service.
+Rows list direct runtime dependencies within the workspace without the `mihomo-` prefix. A GUI links only `backend`. IPC separates the user session from the `LocalSystem` service.
 
 | Crate | Depends on | Owns |
 | --- | --- | --- |
 | `contract` | — | Domain DTOs, validated names, wire codec and session checks |
-| `outbound` | — | Pure Rust with `#![forbid(unsafe_code)]`. Typed models for 29 v1.19.36 outbound protocols, 14 share-link parsers across 27 URI schemes and strict JSON/YAML emitters |
+| `outbound` | — | Typed models for 29 outbound protocols, 14 share-link parsers across 27 URI schemes, local subscription parsing and JSON/YAML emission |
 | `platform` | contract | Safe Win32 adapters, handles, callbacks, tokens, COM, Job Objects |
 | `config` | contract | Raw profiles, deterministic layering, policy checks, atomic writes |
+| `subscription` | config, outbound | Bounded HTTP fetching, provider metadata, profile synthesis, compile checks and scheduling calculations |
 | `controller` | contract | Typed REST and WebSocket client over injected pipe or authenticated HTTP transport |
 | `updater` | contract | Bounded downloads, verification, staging, swap and rollback |
 | `service` | contract, platform, config, controller, updater | SCM executable, authorization, serialized supervision, privileged operations |
-| `backend` | contract, platform, config | User-session façade, RPC client, profiles, proxy ownership, autostart |
-| `ctl` | backend | Headless CLI using the public façade |
+| `backend` | contract, platform, config, subscription | User-session façade, RPC client, profiles, durable subscriptions, scheduled refresh and reload, proxy ownership, autostart |
+| `ctl` | backend | Headless CLI using the public façade, including subscription management and batch reports |
 
 Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
 
@@ -124,6 +125,24 @@ The [state store](../crates/backend/src/state.rs) atomically replaces `backend-s
 The [control client](../crates/backend/src/rpc.rs) takes the connection out of its slot for each exchange. Only a verified complete reply returns it to the slot. A dropped read-only exchange may reconnect once. An uncertain mutation returns `Error::Ambiguous`. Query state before any retry. UWP IDs carry an enumeration epoch and expire on refresh or reconnect. Across CLI processes, use the package SID displayed as `id` by `uwp list`. The set command resolves that SID on its own authenticated connection.
 
 `mihomo-ctl --help` lists command groups. Use full canonical names such as `work.yaml`, explicit booleans for settings, and `--json` for compact output or newline-delimited stream samples. Failures return nonzero and diagnostics go to stderr. Short commands omit the instance mutex. A successful proxy enable hands off ownership through the durable journal. `core stop` restores it while retaining the preference, and `sysproxy disable` clears the preference. Continuous crash protection requires a live monitor. The CLI autostart entry runs `--silent` as a monitor with the default configuration. A normal one-shot invocation exits after its command.
+
+### Subscription commands
+
+Run these commands as the enrolled user. Use `--json` for compact output. A `SubscriptionSummary` masks the source URL in `masked_url`. Protect the process command line and treat provider-supplied metadata such as the filename and home page as sensitive.
+
+| Command after `mihomo-ctl profile` | Result |
+| --- | --- |
+| `import-url <name> <url>` | Fetch, validate and save the profile. Print its summary. An optional `--display-name <TEXT>` takes precedence over the suggested filename and profile name. |
+| `subscriptions` | List all remote profile summaries. |
+| `subscription <name>` | Show one summary, including usage, schedule and last refresh. |
+| `set-subscription <name>` | Change at least one option, including the source via `--url <URL>`. Print the updated summary without fetching. |
+| `update <name>` | Refresh one profile and print its summary. |
+| `update --all` | Refresh every subscription, including those with automatic updates disabled. |
+| `update --due` | Refresh only enabled subscriptions that are due. |
+
+Import and edit accept `--proxy` (`auto`, `direct`, `local` or `system`), `--user-agent <TEXT>`, `--timeout-secs` (1–300), `--auto-update <BOOL>` and `--interval-minutes <U64>`. Imports default to `auto`, a 20-second timeout, automatic updates, the provider interval and certificate verification. The import flag `--insecure` disables verification. When editing, use `--insecure true` or `--insecure false`. Use `--clear-user-agent` or `--clear-interval` to remove an override. Each conflicts with its corresponding setter.
+
+Choose exactly one update target. Both batch modes write an array of `SubscriptionRefreshOutcome` values to stdout, then exit with code 1 if any item has an error. An empty batch prints `[]` and succeeds. A single failed update reports its error on stderr. See [remote subscriptions](#remote-subscriptions) for persistence, retry and reload behavior.
 
 ## Service provisioning and updates
 
@@ -239,6 +258,20 @@ C:\mihomo-test\share_reference.exe --ignored --exact acceptance::layer2::guest_k
 ```
 
 The [Layer 2 harness](../crates/outbound/tests/acceptance/layer2.rs) checks for Mihomo Meta v1.19.36 with `with_gvisor`, then runs `mihomo -t` in a fresh directory for each of 410 documents (205 cases in JSON and YAML). It expects 396 acceptances and 14 intentional rejections. Host tests check serialization and inventory without launching the core.
+
+### Subscription Layer 2 guest verification
+
+On the host, `cargo test --locked -p mihomo-subscription --test kernel_vm` fetches three loopback fixtures through `ReqwestTransport` and compiles them with `mihomo_config::compile`. The [harness](../crates/subscription/tests/kernel_vm.rs) covers gzipped Base64 share links, an unlabeled zlib proxy fragment with YAML merges, and a complete native profile with a UTF-8 BOM and comments. The kernel test stays ignored.
+
+Build with `cargo test --locked -p mihomo-subscription --test kernel_vm --no-run`. Copy the reported executable into the guest as `C:\mihomo-test\kernel_vm.exe` alongside the verified core. Run the following **only inside the isolated Windows 11 VM**.
+
+```powershell
+$env:MIHOMO_VM_OS_TESTS = '1'
+$env:MIHOMO_VM_BINARY = 'C:\mihomo-test\mihomo.exe'
+C:\mihomo-test\kernel_vm.exe --ignored --exact guest_kernel_accepts_fetched_and_synthesized_subscriptions --test-threads=1 --nocapture
+```
+
+The guest checks the absolute binary path and the Mihomo Meta v1.19.36 banner with `with_gvisor`. It repeats the loopback fetches and runs `mihomo -t -d <home> -f <compiled.yaml>` with a 30-second timeout per profile. Each home starts empty with no GeoIP or MMDB assets.
 
 ### Milestone 4 guest verification
 

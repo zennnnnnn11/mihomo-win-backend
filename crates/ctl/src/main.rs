@@ -70,21 +70,54 @@ async fn stream<T: Clone>(
     Ok(())
 }
 
-async fn profile(b: &Backend, cmd: Profile) -> Result<Value> {
-    Ok(match cmd {
+async fn profile(b: &Backend, cmd: Profile, json: bool) -> Result<ExitCode> {
+    let mut exit = ExitCode::SUCCESS;
+    let value = match cmd {
         Profile::List => to_value(b.list_profiles()?)?,
         Profile::Import {
             name,
             display_name,
             file,
         } => to_value(b.import_profile(&name, &display_name, &read(&file)?)?)?,
+        Profile::ImportUrl {
+            name,
+            url,
+            display_name,
+            options,
+        } => to_value(
+            b.import_subscription(&name, &url, display_name.as_deref(), options.into())
+                .await?,
+        )?,
+        Profile::Subscriptions => to_value(b.list_subscriptions()?)?,
+        Profile::Subscription { name } => to_value(b.get_subscription(&name)?)?,
+        Profile::SetSubscription { name, patch } => {
+            to_value(b.update_subscription_options(&name, patch.into())?)?
+        }
+        Profile::Update(target) => {
+            if let Some(name) = target.name {
+                to_value(b.refresh_subscription(&name).await?)?
+            } else {
+                let outcomes = if target.all {
+                    b.refresh_all_subscriptions().await?
+                } else {
+                    b.refresh_due_subscriptions().await?
+                };
+                // A partial failure still yields a complete, machine-readable report.
+                if outcomes.iter().any(|item| item.error.is_some()) {
+                    exit = ExitCode::FAILURE;
+                }
+                to_value(outcomes)?
+            }
+        }
         Profile::Rename { name, display_name } => {
             to_value(b.rename_profile(&name, &display_name)?)?
         }
         Profile::Delete { name } => applied(b.delete_profile(&name).await)?,
         Profile::Show { name } => Value::String(String::from_utf8(b.read_profile(&name)?)?),
         Profile::Compile { name } => Value::String(b.compile_preview(&name)?),
-    })
+    };
+    output(&value, json)?;
+    Ok(exit)
 }
 
 fn applied(result: mihomo_backend::Result<()>) -> Result<Value> {
@@ -146,10 +179,10 @@ fn stream_available(topic: &Topic, core: Option<&CoreState>) -> bool {
         )
 }
 
-async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
+async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<ExitCode> {
     let value = match cmd {
         Command::Status => to_value(b.service_status().await?)?,
-        Command::Profile(cmd) => profile(b, cmd).await?,
+        Command::Profile(cmd) => return profile(b, cmd, json).await,
         Command::Core(cmd) => core(b, cmd).await?,
         Command::Proxy(cmd) => proxy(b, cmd).await?,
         Command::Settings(cmd) => match cmd {
@@ -190,7 +223,7 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
                     return Err("core is not running".into());
                 }
             }
-            return match topic {
+            match topic {
                 Topic::Traffic => stream(b.subscribe_traffic(), count, json, to_value).await,
                 Topic::Memory => stream(b.subscribe_memory(), count, json, to_value).await,
                 Topic::Connections { interval } => {
@@ -200,7 +233,8 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
                     stream(b.subscribe_logs(level), count, json, to_value).await
                 }
                 Topic::Lifecycle => stream(b.subscribe_lifecycle(), count, json, to_value).await,
-            };
+            }?;
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Sysproxy(cmd) => match cmd {
             Sysproxy::Status => to_value(b.system_proxy_status()?)?,
@@ -225,7 +259,8 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
             json!({"accepted":true})
         }
     };
-    output(&value, json)
+    output(&value, json)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[test]
@@ -251,7 +286,7 @@ fn bounded_stream_accepts_a_live_core_during_reload() {
     }
 }
 
-async fn run(cli: Cli) -> Result<()> {
+async fn run(cli: Cli) -> Result<ExitCode> {
     if cli.silent == cli.command.is_some() {
         return Err("supply exactly one command".into());
     }
@@ -277,7 +312,8 @@ async fn run(cli: Cli) -> Result<()> {
     }
     backend.start_monitor()?;
     tokio::signal::ctrl_c().await?;
-    Ok(backend.shutdown(false).await?)
+    backend.shutdown(false).await?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[tokio::main]
@@ -304,13 +340,17 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     match run(cli).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => exit,
         Err(e) => {
             if json {
                 let code = match e.downcast_ref::<Error>() {
                     Some(Error::Service(code)) => json!(code),
                     Some(Error::Ambiguous(_)) => json!("outcome_unknown"),
                     Some(Error::StaleAppContainer) => json!("stale_app_container"),
+                    Some(Error::NoSubscription) => json!("no_subscription"),
+                    Some(Error::StaleSubscription) => json!("stale_subscription"),
+                    Some(Error::Subscription(_)) => json!("subscription_failed"),
+                    Some(Error::SubscriptionReload(_)) => json!("subscription_reload_failed"),
                     _ => json!("command_failed"),
                 };
                 eprintln!("{}", json!({"code":code,"error":e.to_string()}));

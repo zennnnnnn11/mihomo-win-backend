@@ -1005,6 +1005,7 @@ dependencies = [
  "clap",
  "mihomo-backend",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing-subscriber",
 ]
@@ -1073,6 +1074,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
