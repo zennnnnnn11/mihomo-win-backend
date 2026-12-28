@@ -1,17 +1,17 @@
 //! Typed contract cases from the reference example and verification inventories.
-//! Identical example and upstream cases share a constructor. The v1.19.36
-//! batch adds Naive and uses Sudoku's padding-rate in place of the old range.
+//! Identical example and upstream cases share a constructor. Additional
+//! cases cover the adapter options introduced in v1.19.36.
 
 use mihomo_outbound::{
-    AnytlsNode, BasicOption, DirectNode, DnsNode, EasyTierNode, GostRelayNode, GrpcOptions,
-    Http2Options, HttpNode, Hysteria2Node, HysteriaNode, MasqueNode, MekyaOptions, MieruNode,
-    MkcpOptions, NaiveNode, OpenVpnNode, OutboundNode, RealityOptions, RejectNode, RematchNode,
-    ShadowQuicNode, SingMuxOption, SnellJlsObfsOptions, SnellNode, SnellObfsOptions,
+    AnytlsNode, BasicOption, DirectNode, DnsNode, EasyTierNode, GostRelayNode, GostRelayWsOptions,
+    GrpcOptions, Http2Options, HttpNode, Hysteria2Node, HysteriaNode, MasqueNode, MekyaOptions,
+    MieruNode, MkcpOptions, NaiveNode, OpenVpnNode, OutboundNode, RealityOptions, RejectNode,
+    RematchNode, ShadowQuicNode, SingMuxOption, SnellJlsObfsOptions, SnellNode, SnellObfsOptions,
     SnellRestlsObfsOptions, SnellShadowTlsObfsOptions, Socks5Node, SsGostPluginOptions,
     SsJlsOptions, SsKcptunOptions, SsNode, SsObfsOptions, SsPluginOptions, SsRestlsOptions,
     SsShadowTlsOptions, SsV2rayPluginOptions, SshNode, SsrNode, SudokuHttpMaskOptions, SudokuNode,
     TailscaleNode, TrojanNode, TrustTunnelNode, TuicNode, VlessNode, VmessNode, WireGuardNode,
-    WireGuardReserved, WsOptions, XhttpOptions, ZeroTierNode,
+    WireGuardReserved, WsOptions, XhttpDownloadSettings, XhttpOptions, ZeroTierNode,
 };
 
 type Fixture = fn() -> (Vec<OutboundNode>, &'static str);
@@ -118,6 +118,11 @@ pub(super) const ADDITIONAL: &[(&str, Fixture)] = &[
     ),
     ("accept-reality-key-shape", accept_reality_key_shape),
     ("accept-xhttp-nested-output", upstream_vless_xhttp),
+    ("accept-gost-relay-ws", accept_gost_relay_ws),
+    ("accept-snell-v6-userkey", accept_snell_v6_userkey),
+    ("accept-tailscale-tags", accept_tailscale_tags),
+    ("accept-sudoku-v2", accept_sudoku_v2),
+    ("accept-xhttp-receive-buffers", accept_xhttp_receive_buffers),
 ];
 
 fn example_anytls() -> (Vec<OutboundNode>, &'static str) {
@@ -1499,6 +1504,122 @@ fn accept_reality_key_shape() -> (Vec<OutboundNode>, &'static str) {
             r#"[{"type":"vless","name":"vless-tcp","server":"server","port":443,"uuid":"uuid","tls""#,
             r#":true,"network":"tcp","reality-opts":{"public-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"#,
             r#"AAAAAAA","short-id":"0102"},"servername":"example.com"}]"#,
+        ),
+    )
+}
+
+fn accept_gost_relay_ws() -> (Vec<OutboundNode>, &'static str) {
+    (
+        vec![OutboundNode::GostRelay(Box::new(GostRelayNode {
+            name: Some("gost-ws".into()),
+            server: Some("192.0.2.1".into()),
+            port: Some(443),
+            ws: Some(true),
+            ws_opts: Some(GostRelayWsOptions {
+                path: Some("/relay".into()),
+                headers: Some(std::collections::BTreeMap::from([(
+                    "Host".into(),
+                    "relay.example.test".into(),
+                )])),
+            }),
+            tls: Some(true),
+            sni: Some("relay.example.test".into()),
+            name_cert_verify: Some("cert.example.test".into()),
+            ..GostRelayNode::default()
+        }))],
+        concat!(
+            r#"[{"type":"gost-relay","name":"gost-ws","server":"192.0.2.1","port":443,"ws":true,"#,
+            r#""ws-opts":{"path":"/relay","headers":{"Host":"relay.example.test"}},"tls":true,"#,
+            r#""sni":"relay.example.test","name-cert-verify":"cert.example.test"}]"#,
+        ),
+    )
+}
+
+fn accept_snell_v6_userkey() -> (Vec<OutboundNode>, &'static str) {
+    (
+        vec![OutboundNode::Snell(Box::new(SnellNode {
+            name: Some("snell-user".into()),
+            server: Some("192.0.2.1".into()),
+            port: Some(443),
+            psk: Some("fixture-only-psk".into()),
+            userkey: Some("fixture-user".into()),
+            version: Some(6),
+            ..SnellNode::default()
+        }))],
+        concat!(
+            r#"[{"type":"snell","name":"snell-user","server":"192.0.2.1","port":443,"#,
+            r#""psk":"fixture-only-psk","userkey":"fixture-user","version":6}]"#,
+        ),
+    )
+}
+
+fn accept_tailscale_tags() -> (Vec<OutboundNode>, &'static str) {
+    (
+        vec![OutboundNode::Tailscale(Box::new(TailscaleNode {
+            name: Some("tailscale-tags".into()),
+            advertise_tags: Some(vec!["tag:relay".into(), "tag:lab-1".into()]),
+            ..TailscaleNode::default()
+        }))],
+        concat!(
+            r#"[{"type":"tailscale","name":"tailscale-tags","#,
+            r#""advertise-tags":["tag:relay","tag:lab-1"]}]"#,
+        ),
+    )
+}
+
+fn accept_sudoku_v2() -> (Vec<OutboundNode>, &'static str) {
+    // Fixture-only X25519 client private key and server public key, unpadded base64url.
+    (
+        vec![OutboundNode::Sudoku(Box::new(SudokuNode {
+            name: Some("sudoku-v2".into()),
+            server: Some("192.0.2.1".into()),
+            port: Some(443),
+            key: Some("Xu5YPadMo6x2ANVEF7E8AOgNXasTia4SgGmMIz85z1Y".into()),
+            padding_rate: Some(0.35),
+            server_key: Some("K5keYKnuM56Vv5sIoKjLNLEopcGF8PAe_QZzWcFaoQE".into()),
+            udp_mode: Some("force".into()),
+            conns: Some(3),
+            ..SudokuNode::default()
+        }))],
+        concat!(
+            r#"[{"type":"sudoku","name":"sudoku-v2","server":"192.0.2.1","port":443,"#,
+            r#""key":"Xu5YPadMo6x2ANVEF7E8AOgNXasTia4SgGmMIz85z1Y","padding-rate":0.35,"#,
+            r#""server-key":"K5keYKnuM56Vv5sIoKjLNLEopcGF8PAe_QZzWcFaoQE","#,
+            r#""udp-mode":"force","conns":3}]"#,
+        ),
+    )
+}
+
+fn accept_xhttp_receive_buffers() -> (Vec<OutboundNode>, &'static str) {
+    (
+        vec![OutboundNode::Vless(Box::new(VlessNode {
+            name: Some("xhttp-buffers".into()),
+            server: Some("192.0.2.1".into()),
+            port: Some(443),
+            uuid: Some("00000000-0000-4000-8000-000000000001".into()),
+            tls: Some(true),
+            alpn: Some(vec!["h2".into()]),
+            network: Some("xhttp".into()),
+            xhttp_opts: Some(XhttpOptions {
+                path: Some("/up".into()),
+                mode: Some("stream-up".into()),
+                max_receive_buffer_per_stream: Some(1_048_576),
+                download_settings: Some(XhttpDownloadSettings {
+                    path: Some("/down".into()),
+                    max_receive_buffer_per_stream: Some(2_097_152),
+                    ..XhttpDownloadSettings::default()
+                }),
+                ..XhttpOptions::default()
+            }),
+            servername: Some("xhttp.example.test".into()),
+            ..VlessNode::default()
+        }))],
+        concat!(
+            r#"[{"type":"vless","name":"xhttp-buffers","server":"192.0.2.1","port":443,"#,
+            r#""uuid":"00000000-0000-4000-8000-000000000001","tls":true,"alpn":["h2"],"#,
+            r#""network":"xhttp","xhttp-opts":{"path":"/up","mode":"stream-up","#,
+            r#""max-receive-buffer-per-stream":1048576,"download-settings":{"path":"/down","#,
+            r#""max-receive-buffer-per-stream":2097152}},"servername":"xhttp.example.test"}]"#,
         ),
     )
 }

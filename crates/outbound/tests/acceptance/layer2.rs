@@ -93,7 +93,7 @@ fn kernel_input_inventory() -> TestResult {
         }
         Ok(())
     })?;
-    assert_eq!(LINKS.len(), 54);
+    assert_eq!(LINKS.len(), 56);
     assert_eq!(
         negatives,
         BTreeSet::from(
@@ -109,7 +109,7 @@ fn kernel_input_inventory() -> TestResult {
             .map(str::to_owned)
         )
     );
-    assert_eq!(inputs.len(), 396);
+    assert_eq!(inputs.len(), 410);
     Ok(())
 }
 

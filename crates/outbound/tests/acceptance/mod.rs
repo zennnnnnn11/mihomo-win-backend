@@ -44,7 +44,7 @@ fn contract_fixtures_match_both_wire_formats() -> TestResult {
         let (nodes, expected) = make();
         verify(&nodes, expected).map_err(|e| format!("{id} - {e}"))?;
     }
-    assert_eq!(labels.len(), 89);
+    assert_eq!(labels.len(), 94);
     Ok(())
 }
 

@@ -9,6 +9,7 @@ Rows list permitted direct dependencies without the `mihomo-` prefix. A GUI link
 | Crate | Depends on | Owns |
 | --- | --- | --- |
 | `contract` | — | Domain DTOs, validated names, wire codec and session checks |
+| `outbound` | — | Pure Rust with `#![forbid(unsafe_code)]`. Typed models for 29 v1.19.36 outbound protocols, 14 share-link parsers across 27 URI schemes and strict JSON/YAML emitters |
 | `platform` | contract | Safe Win32 adapters, handles, callbacks, tokens, COM, Job Objects |
 | `config` | contract | Raw profiles, deterministic layering, policy checks, atomic writes |
 | `controller` | contract | Typed REST and WebSocket client over injected pipe or authenticated HTTP transport |
@@ -157,6 +158,12 @@ Stop and drain the job before backing up an existing destination. Sync the backu
 
 ## Adapter invariants and dependencies
 
+### Outbound models and share links
+
+[`mihomo-outbound`](../crates/outbound) generates its models from the [pinned specification](../crates/outbound/spec/outbound.json). It works entirely on supplied text. `parse_link` returns the first endpoint. `parse_subscription` reads plain or Base64 text, skips unreadable lines and expands all Mieru endpoints in source order.
+
+`to_json` emits one node. `to_proxies_json` and `to_proxies_yaml` emit deterministic proxy lists. They omit `None`, preserve explicit zeroes, false and empty values, and reject non-finite numbers. Treat serialized output as sensitive because it includes credentials even though `Debug` redacts them. Parsing preserves incomplete nodes for the kernel to validate.
+
 ### Profile storage and compilation
 
 [`ProfileStore`](../crates/config/src/store.rs) keeps original UTF-8 YAML bytes by SHA-256 under `<data>/profiles`. The sorted `index.json` maps each validated `ConfigName` to its metadata. A file lock serializes transactions across handles. Import flushes and syncs the content before replacing the index. Replacement and deletion reclaim unreferenced content after commit. An interrupted write can leave an unindexed file. Reads verify the digest. `export_candidate` publishes a compiled candidate by same-directory replacement in a provisioned inbox.
@@ -206,6 +213,18 @@ $env:MIHOMO_VM_OS_TESTS = '1'
 ```
 
 The harness compiles an anchored selector and explicit DoH and DoT servers, then runs preflight and the live core in a kill-on-close job with the locked pipe SDDL. It checks version, proxy and group discovery, rules, routing mode, forced reload, DNS flush, connections and three live WebSocket topics. It terminates the job and waits for both process exit and an empty job. TUN and LAN sharing stay disabled.
+
+### Outbound Layer 2 guest verification
+
+Build the `mihomo-outbound` harness with `cargo test --locked -p mihomo-outbound --test share_reference --no-run`. Copy the reported executable to `C:\mihomo-test\share_reference.exe` in the guest alongside the verified core. Run the following **only inside the isolated Windows 11 VM**.
+
+```powershell
+$env:MIHOMO_VM_OS_TESTS = '1'
+$env:MIHOMO_VM_BINARY = 'C:\mihomo-test\mihomo.exe'
+C:\mihomo-test\share_reference.exe --ignored --exact acceptance::layer2::guest_kernel_version_profile_and_configs --test-threads=1 --nocapture
+```
+
+The [Layer 2 harness](../crates/outbound/tests/acceptance/layer2.rs) checks for Mihomo Meta v1.19.36 with `with_gvisor`, then runs `mihomo -t` in a fresh directory for each of 410 documents (205 cases in JSON and YAML). It expects 396 acceptances and 14 intentional rejections. Host tests check serialization and inventory without launching the core.
 
 ### Milestone 4 guest verification
 

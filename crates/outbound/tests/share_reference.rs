@@ -1,5 +1,5 @@
-//! Exact wire fixtures from ShareLinkTests.Dialects and the converter
-//! samples. Expected properties follow the Rust models' serialization order.
+//! Exact wire fixtures from ShareLinkTests.Dialects, converter samples and
+//! Naive links. Expected properties follow the Rust models' serialization order.
 
 mod acceptance;
 
@@ -626,6 +626,38 @@ links! {
         concat!(
             r#"[{"type":"mieru","name":"mieru","server":"192.0.2.1","port":2999,"transport":"TCP","#,
             r#""username":"user","password":"sample","multiplexing":"MULTIPLEXING_LOW"}]"#,
+        ),
+    ),
+    naive_https => Accept(
+        concat!(
+            "naive+https://user:sample@192.0.2.1:443?sni=proxy.example.test",
+            "&ech-enable=1&ech-query-server-name=ech.example.test&insecure-concurrency=2",
+            "&extra-headers=X-Test%3A%20One%0D%0AX-Trace%3A%20Two",
+            "&idle-timeout=2m&tunnel-timeout=30s&udp=1&udp-over-tcp=1",
+            "&udp-over-tcp-version=2#naive-https",
+        ),
+        concat!(
+            r#"[{"type":"naive","name":"naive-https","server":"192.0.2.1","port":443,"#,
+            r#""username":"user","password":"sample","protocol":"https","sni":"proxy.example.test","#,
+            r#""ech-opts":{"enable":true,"query-server-name":"ech.example.test"},"#,
+            r#""insecure-concurrency":2,"extra-headers":"X-Test: One\r\nX-Trace: Two","#,
+            r#""idle-timeout":120,"tunnel-timeout":30,"udp":true,"udp-over-tcp":true,"#,
+            r#""udp-over-tcp-version":2}]"#,
+        ),
+    ),
+    naive_quic => Accept(
+        concat!(
+            "naive+quic://user:sample@192.0.2.2:443?sni=quic.example.test",
+            "&ech-enable=1&ech-query-server-name=ech.example.test&insecure-concurrency=3",
+            "&extra-headers=X-Test%3A%20QUIC&idle-timeout=90&tunnel-timeout=15",
+            "&udp=1&udp-over-tcp=1&udp-over-tcp-version=1#naive-quic",
+        ),
+        concat!(
+            r#"[{"type":"naive","name":"naive-quic","server":"192.0.2.2","port":443,"#,
+            r#""username":"user","password":"sample","protocol":"quic","sni":"quic.example.test","#,
+            r#""ech-opts":{"enable":true,"query-server-name":"ech.example.test"},"#,
+            r#""insecure-concurrency":3,"extra-headers":"X-Test: QUIC","idle-timeout":90,"#,
+            r#""tunnel-timeout":15,"udp":true,"udp-over-tcp":true,"udp-over-tcp-version":1}]"#,
         ),
     ),
     unsupported_only => Reject(

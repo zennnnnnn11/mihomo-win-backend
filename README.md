@@ -1,6 +1,6 @@
 # Mihomo Windows backend
 
-A Rust backend and CLI for Windows 11 and mihomo v1.19.36. Profiles are raw YAML. This repository includes no frontend, subscription fetcher, share-link parser or format converter.
+A Rust backend and CLI for Windows 11 and mihomo v1.19.36. The backend stores profiles as raw YAML. The standalone `mihomo-outbound` crate converts share links and local subscription text into JSON or YAML proxy lists. The repository includes no frontend or subscription fetcher.
 
 The GUI or CLI runs as the enrolled user. It talks to a `LocalSystem` service through an authenticated local named pipe. The service verifies the core's SHA-256, runs `mihomo -t`, supervises the core in a kill-on-close Job Object and brokers its private controller pipe. WinINet proxy ownership stays in the user session.
 
@@ -12,6 +12,7 @@ The GUI or CLI runs as the enrolled user. It talks to a `LocalSystem` service th
 | [mihomo-contract](crates/contract) | Validated types, IPC frames and sessions |
 | [mihomo-platform](crates/platform) | Win32 adapters, ACLs, pipes, jobs and OS integration |
 | [mihomo-config](crates/config) | Profile store, layered YAML compilation and policy |
+| [mihomo-outbound](crates/outbound) | Typed outbound models, share-link parsing and JSON/YAML serialization |
 | [mihomo-controller](crates/controller) | Typed REST calls and WebSocket streams |
 | [mihomo-updater](crates/updater) | Verified downloads, atomic replacement and rollback |
 
@@ -81,9 +82,10 @@ Run as the enrolled console user. Settings take effect on start or reload. Clear
 
 ## Build and verify
 
-Use Rust 1.101+ with the MSVC toolchain and Visual Studio C++ Build Tools. Run these host-safe checks from the workspace root.
+Use Rust 1.101+ with the MSVC toolchain and Visual Studio C++ Build Tools. The outbound generator check requires Python 3.10+. Run these host-safe checks from the workspace root.
 
 ```powershell
+python crates/outbound/tools/generate.py --check
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
