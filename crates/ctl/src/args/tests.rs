@@ -100,6 +100,30 @@ fn global_options_and_patch_are_typed() {
 }
 
 #[test]
+fn tun_mtu_is_preserved_until_explicitly_cleared() {
+    let mut s = mihomo_backend::Settings::default();
+    for (args, expected) in [
+        ("--tun-mtu 1400", Some(1400)),
+        ("--tun-enable false", Some(1400)),
+        ("--clear-tun-mtu", None),
+    ] {
+        let cli = parse(&format!("settings set {args}")).unwrap();
+        let Some(Command::Settings(Settings::Set(patch))) = cli.command else {
+            panic!()
+        };
+        patch.apply(&mut s.runtime, &mut s.system_proxy_bypass);
+        assert_eq!(s.runtime.tun.mtu.map(NonZeroU16::get), expected);
+    }
+    assert_eq!(
+        parse("settings set --tun-mtu 1400 --clear-tun-mtu")
+            .err()
+            .unwrap()
+            .kind(),
+        clap::error::ErrorKind::ArgumentConflict
+    );
+}
+
+#[test]
 fn rejects_ambiguous_or_invalid_arguments() {
     for s in [
         "settings set-override",

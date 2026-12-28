@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [System.Management.Automation.PSCredential] $Credential
+    [System.Management.Automation.PSCredential] $Credential,
+    [switch] $Release
 )
 
 Set-StrictMode -Version Latest
@@ -12,9 +13,10 @@ $vm = Get-VM -Name 'mihomo'
 if ($vm.State -ne 'Running') { throw 'Start the isolated mihomo guest first.' }
 
 $root = Split-Path -Parent $PSScriptRoot
+$build = if ($Release) { 'release' } else { 'debug' }
 $files = @(
-    'target\debug\mihomo-service.exe'
-    'target\debug\mihomo-ctl.exe'
+    "target\$build\mihomo-service.exe"
+    "target\$build\mihomo-ctl.exe"
     'target\mihomo-m5-vm-tests.exe'
 ) | ForEach-Object { Get-Item -LiteralPath (Join-Path $root $_) }
 $session = New-PSSession -VMId $vm.Id -Credential $Credential
@@ -50,8 +52,25 @@ try {
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference = 'Stop'
         if ([Environment]::MachineName -ne 'DESKTOP-1RDAL33') { throw 'Wrong guest.' }
+        foreach ($name in 'mihomo-ctl.exe','mihomo-service.exe','mihomo-m5-vm-tests.exe') {
+            $file = Get-Item -LiteralPath "C:\mihomo-test\$name"
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing to reset ACLs on $name"
+            }
+            & "$env:SystemRoot\System32\icacls.exe" $file.FullName /reset /Q
+            if ($LASTEXITCODE -ne 0) { throw "Cannot restore inherited ACLs for $name" }
+        }
         $env:MIHOMO_VM_OS_TESTS = '1'
-        & 'C:\mihomo-test\mihomo-m5-vm-tests.exe' --ignored --exact full_stack_windows_guest --test-threads=1 --nocapture
+        # PS 5.1 can turn native stderr into a terminating remoting error.
+        # Forward text on the output stream until Rust has finished unwinding.
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & 'C:\mihomo-test\mihomo-m5-vm-tests.exe' --ignored --exact full_stack_windows_guest --test-threads=1 --nocapture 2>&1 |
+                ForEach-Object { [string]$_ }
+        } finally {
+            $ErrorActionPreference = $previous
+        }
         if ($LASTEXITCODE -ne 0) { throw "M5 guest test failed with exit code $LASTEXITCODE" }
     }
 }

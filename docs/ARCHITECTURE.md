@@ -1,6 +1,6 @@
 # Windows backend architecture
 
-Milestones 1–5 implement the contract, Windows adapters, config compiler, controller, updater, elevated service, user-session backend and CLI for mihomo v1.19.36 on Rust 1.101, edition 2024.
+Milestones 1–6 implement the contract, Windows adapters, config compiler, controller, updater, elevated service, user-session backend and CLI for mihomo v1.19.36 on Rust 1.101, edition 2024.
 
 ## Dependency graph
 
@@ -20,6 +20,8 @@ Rows list permitted direct dependencies without the `mihomo-` prefix. A GUI link
 Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
 
 The [workspace Cargo configuration](../.cargo/config.toml) sets `-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. This links the C runtime into the binaries and test harnesses so deployment does not require a separately installed VC++ Redistributable (W-012).
+
+The [release profile](../Cargo.toml) uses optimization level 3, thin LTO, one codegen unit and symbol stripping. It retains Rust's default panic unwinding so cleanup guards can run during unwinding.
 
 ## Privilege boundary
 
@@ -219,21 +221,26 @@ The [M4 harness](../crates/service/tests/m4_vm.rs) creates its own ACL-protected
 
 ### Milestone 5 guest verification
 
-Build the three static CRT executables offline from the workspace root. The test build only compiles the ignored harness.
+Milestone 6 extends the same guest run with a standard-user probe. Build all three release executables from the workspace root in an MSVC Developer PowerShell. The test build only compiles the harness.
 
 ```powershell
-cargo build --offline --locked -p mihomo-service -p mihomo-ctl --bins
-$messages = cargo test --offline --locked -p mihomo-backend --test m5_e2e_vm --no-run --message-format=json
-$exe = $messages | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+cargo build --release --locked -p mihomo-service -p mihomo-ctl
+if ($LASTEXITCODE) { throw 'Release build failed' }
+$messages = cargo test --release --locked -p mihomo-backend --test m5_e2e_vm --no-run --message-format=json
+if ($LASTEXITCODE) { throw 'Harness build failed' }
+$exe = @($messages | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
     Where-Object { $_.target.name -eq 'm5_e2e_vm' -and $_.executable } |
-    Select-Object -ExpandProperty executable
-Copy-Item -LiteralPath $exe -Destination target/mihomo-m5-vm-tests.exe
-foreach ($file in 'target/debug/mihomo-service.exe','target/debug/mihomo-ctl.exe','target/mihomo-m5-vm-tests.exe') {
-    dumpbin /dependents $file
+    Select-Object -ExpandProperty executable)
+if ($exe.Count -ne 1) { throw 'Expected one VM harness' }
+Copy-Item -LiteralPath $exe[0] -Destination target/mihomo-m5-vm-tests.exe -Force -ErrorAction Stop
+foreach ($file in 'target/release/mihomo-service.exe','target/release/mihomo-ctl.exe','target/mihomo-m5-vm-tests.exe') {
+    $imports = dumpbin /dependents $file
+    if ($LASTEXITCODE -or -not ($imports -match 'kernel32\.dll')) { throw "Cannot inspect $file" }
+    if ($imports -match '(vcruntime140\S*|ucrtbase|api-ms-win-crt\S*)\.dll') { throw "Dynamic CRT in $file" }
 }
 ```
 
-Check each import table for dynamic CRT dependencies. The guest needs the protected M4 core in `C:\mihomo-test`, port 27891 free, no running core and no existing `MihomoM5` adapter. From an elevated Hyper-V management shell, [`scripts\Invoke-M5Vm.ps1 -Credential (Get-Credential)`](../scripts/Invoke-M5Vm.ps1) connects to the running `mihomo` VM, checks the guest name, session and elevation, copies the three binaries, and runs the ignored test through PowerShell Direct.
+The guest needs the protected M4 core in `C:\mihomo-test`, port 27891 free, no running core and no existing `MihomoM5` adapter. Use a guest administrator who can create local users and register tasks. Task Scheduler must be running and guest policy must permit batch logon for the temporary user (W-022). From an elevated Hyper-V management shell, [`.\scripts\Invoke-M5Vm.ps1 -Release -Credential (Get-Credential)`](../scripts/Invoke-M5Vm.ps1) connects to the running `mihomo` VM, checks the guest name, session and elevation, copies the three binaries, and runs the ignored test through PowerShell Direct. Omitting `-Release` selects the debug service and CLI.
 
 For manual deployment, copy the three files beside the M4 core and use elevated PowerShell Direct in Session 0 on `DESKTOP-1RDAL33`. Run the following **only inside that guest**.
 
@@ -243,6 +250,10 @@ C:\mihomo-test\mihomo-m5-vm-tests.exe --ignored --exact full_stack_windows_guest
 ```
 
 The [M5 harness](../crates/backend/tests/m5_e2e_vm.rs) installs a private automatic-start service, checks the CLI and live LAN proxy round trip, and requires the named TUN adapter to come up with IPv4 and disappear after stop. It tests malformed requests and invalid regexes against a running generation, kills only the supervised PID, observes restoration and a new healthy PID, then checks the binary pin against a modified fixture copy. The cleanup guard retries journal recovery and service removal and preserves the fixture on cleanup failure.
+
+The [cross-account stage](../crates/backend/tests/m5_e2e_vm/cross_account.rs) verifies the controller PID and shares both pipe names through a read-only fixture file. The [launcher](../crates/backend/tests/m5_e2e_vm/probe.ps1) grants and verifies `SeBatchLogonRight` for the temporary user SID alone, then registers a limited password task with no triggers. The harness embeds the [LSA helper](../crates/backend/tests/m5_e2e_vm/BatchLogon.cs) for offline compilation with Windows PowerShell 5.1 `Add-Type`. The task runs the same `full_stack_windows_guest` entry point with `M6_PROBE_MODE=1`. This is the only ignored test in the binary, so `--ignored` alone also runs the full suite once.
+
+The child verifies its SID, standard-user groups and batch logon, reads the probe executable and replaces a scratch file. It then requires Win32 error 5 for both pipe opens and for creation, write, overwrite, replacement and deletion in the inbox, runtime and install directories. The launcher waits up to 30 seconds, captures `scratch\probe.out` and `scratch\probe.err`, and checks the exit code and success marker. Its cleanup unregisters the task, revokes and verifies removal of the batch right, then deletes the account by SID. The Rust guard repeats cleanup after a failure or timeout. The parent checks unchanged files and PIDs, owner access and a clean stop.
 
 ### Dependencies
 

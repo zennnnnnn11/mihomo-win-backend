@@ -29,11 +29,7 @@ fn valid_dns(name: &str) -> bool {
         })
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "consumes the error in Result::map_err"
-)]
-fn map(err: ControllerError) -> Error {
+fn map_error(err: &ControllerError) -> Error {
     match err {
         ControllerError::InvalidRequest => Error::InvalidRequest,
         ControllerError::TooLarge => Error::ResponseTooLarge,
@@ -48,6 +44,7 @@ pub(crate) async fn dispatch<C: Connector>(
     probe: &DelayProbe,
     request: Request,
 ) -> Rpc {
+    let map = |err| map_error(&err);
     let duration = Duration::from_millis(probe.timeout_ms.into());
     let expected = probe.expected_status.to_string();
     match request {
@@ -130,7 +127,7 @@ async fn group_exists<C: Connector>(client: &Client<C>, name: &str) -> Result<()
     if client
         .groups()
         .await
-        .map_err(map)?
+        .map_err(|err| map_error(&err))?
         .iter()
         .any(|g| g.name == name)
     {

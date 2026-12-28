@@ -158,6 +158,9 @@ pub(crate) struct Patch {
     tun_strict_route: Option<bool>,
     #[arg(long)]
     tun_mtu: Option<NonZeroU16>,
+    /// Remove the runtime MTU override, leaving the profile or core default in effect.
+    #[arg(long, conflicts_with = "tun_mtu")]
+    clear_tun_mtu: bool,
     #[arg(long)]
     proxy_bypass: Option<String>,
 }
@@ -200,8 +203,8 @@ impl Patch {
         if let Some(v) = self.tun_strict_route {
             r.tun.strict_route = v;
         }
-        if let Some(v) = self.tun_mtu {
-            r.tun.mtu = Some(v);
+        if self.clear_tun_mtu || self.tun_mtu.is_some() {
+            r.tun.mtu = self.tun_mtu;
         }
         if let Some(v) = self.proxy_bypass {
             *bypass = v;

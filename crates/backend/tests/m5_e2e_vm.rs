@@ -2,6 +2,9 @@
 #![cfg(windows)]
 #![forbid(unsafe_code)]
 
+#[path = "m5_e2e_vm/cross_account.rs"]
+mod cross_account;
+
 use mihomo_backend::{
     Backend, BackendConfig, Error, ErrorCode, WinInetBackend,
     config::TunStack,
@@ -53,19 +56,26 @@ tun:
 rules: ['MATCH,vm-select']
 ";
 
-// Avoid a full stdout pipe blocking a child and bound even a silent CLI stream.
+// Keep child stderr out of PowerShell remoting and stdout clean for --json.
+// Files avoid blocking on either stream while waiting for the child.
 fn checked(cmd: &mut Command) -> Result<String> {
     let mut out = tempfile::tempfile()?;
-    let mut child = cmd.stdout(out.try_clone()?).spawn()?;
+    let mut err = tempfile::tempfile()?;
+    let mut child = cmd
+        .stdout(out.try_clone()?)
+        .stderr(err.try_clone()?)
+        .spawn()?;
+    // Keep embedded PowerShell scripts out of failure messages.
+    let program = cmd.get_program().display();
     let start = Instant::now();
-    let exit = loop {
+    let failure = loop {
         if let Some(status) = child.try_wait()? {
-            break status;
+            break (!status.success()).then(|| format!("failed ({status})"));
         }
         if start.elapsed() > Duration::from_secs(135) {
             child.kill()?;
             child.wait()?;
-            return Err(format!("command timed out {cmd:?}").into());
+            break Some("timed out".to_owned());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -73,21 +83,44 @@ fn checked(cmd: &mut Command) -> Result<String> {
     let mut bytes = Vec::new();
     out.read_to_end(&mut bytes)?;
     let output = String::from_utf8_lossy(&bytes).into_owned();
-    if !exit.success() {
-        return Err(format!("{cmd:?} failed ({exit}) {output}").into());
+    if let Some(reason) = failure {
+        err.rewind()?;
+        bytes.clear();
+        err.read_to_end(&mut bytes)?;
+        let diagnostics = String::from_utf8_lossy(&bytes);
+        return Err(format!("{program} {reason}\n{output}\n{diagnostics}").into());
     }
     Ok(output)
 }
 
+#[test]
+fn checked_keeps_json_clean_and_reports_both_streams_on_failure() -> Result<()> {
+    let run = |code: &str| {
+        checked(Command::new("cmd.exe").args([
+            "/d",
+            "/c",
+            &format!("echo 42&echo diagnostic 1>&2&exit /b {code}"),
+        ]))
+    };
+    assert_eq!(run("0")?.trim(), "42");
+    let error = run("7").unwrap_err().to_string();
+    assert!(error.contains("42") && error.contains("diagnostic"));
+    Ok(())
+}
+
+fn powershell(script: &str) -> Command {
+    let mut cmd = Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("$ErrorActionPreference='Stop'; {script}"),
+    ]);
+    cmd
+}
+
 fn ps(script: &str) -> Result<String> {
-    checked(
-        Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe").args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!("$ErrorActionPreference='Stop'; {script}"),
-        ]),
-    )
+    checked(&mut powershell(script))
 }
 
 fn no_cores() -> Result<()> {
@@ -385,7 +418,8 @@ rules: ['MATCH,bad']
         assert_eq!(pid(b.reload_active().await?)?, before);
         adapter(true)?;
         self.reject_bad_candidates(&b, before).await?;
-        b.stop_core().await?;
+        cross_account::verify(self, &b, before).await?;
+        assert_eq!(b.stop_core().await?.core, Some(CoreState::Stopped));
         no_cores()?;
         adapter(false)?;
 
@@ -474,18 +508,46 @@ impl Drop for Guest {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "full-stack Windows SCM/TUN/WinINet E2E; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
-async fn full_stack_windows_guest() -> Result<()> {
+fn require_guest() -> Result<()> {
     assert!(
         std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1"),
         "VM-only OS test"
     );
-    assert_eq!(ps("[Environment]::MachineName")?.trim(), "DESKTOP-1RDAL33");
-    assert_eq!(
-        ps("[Diagnostics.Process]::GetCurrentProcess().SessionId")?.trim(),
-        "0"
+    let identity = powershell(
+        r"
+        [Environment]::MachineName
+        [Diagnostics.Process]::GetCurrentProcess().SessionId
+        if ($env:M6_PROBE_MODE -eq '1') {
+            $groups = [Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value
+            if ('S-1-5-32-544' -in $groups -or 'S-1-5-32-545' -notin $groups) {
+                throw 'Expected a standard Users token'
+            }
+            if ('S-1-5-3' -notin $groups) { throw 'Expected a batch logon token' }
+        }
+    ",
+    )
+    .output()?;
+    assert!(
+        identity.status.success(),
+        "guest token check failed: {}",
+        String::from_utf8_lossy(&identity.stderr)
     );
+    assert_eq!(
+        std::str::from_utf8(&identity.stdout)?
+            .lines()
+            .collect::<Vec<_>>(),
+        ["DESKTOP-1RDAL33", "0"]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "full-stack Windows SCM/TUN/WinINet E2E; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
+async fn full_stack_windows_guest() -> Result<()> {
+    require_guest()?;
+    if std::env::var("M6_PROBE_MODE").as_deref() == Ok("1") {
+        return cross_account::standard_user_probe();
+    }
     let root = ProtectedDirectory::pin(Path::new(ROOT))?;
     no_cores()?;
     adapter(false)?;
