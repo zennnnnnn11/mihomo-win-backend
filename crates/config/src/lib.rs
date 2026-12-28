@@ -39,5 +39,14 @@ pub enum ConfigError {
 
 pub type Result<T> = std::result::Result<T, ConfigError>;
 
+/// Inspect a single YAML mapping using the compiler's alias and expansion limits.
+/// This does not apply runtime settings or policy. Use [`compile`] before activation.
+///
+/// # Errors
+/// Rejects invalid mappings and inputs exceeding the compiler's budgets.
+pub fn parse_mapping(raw: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>> {
+    yaml::parse(raw)
+}
+
 #[cfg(test)]
 mod tests;

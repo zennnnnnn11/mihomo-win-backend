@@ -164,6 +164,14 @@ Stop and drain the job before backing up an existing destination. Sync the backu
 
 `to_json` emits one node. `to_proxies_json` and `to_proxies_yaml` emit deterministic proxy lists. They omit `None`, preserve explicit zeroes, false and empty values, and reject non-finite numbers. Treat serialized output as sensitive because it includes credentials even though `Debug` redacts them. Parsing preserves incomplete nodes for the kernel to validate.
 
+### Remote subscriptions
+
+[`mihomo-subscription`](../crates/subscription) belongs exclusively to the unprivileged user session. Never add it to the service dependency tree. The caller supplies proxy endpoints, runtime settings and the refresh clock. The library neither discovers system settings nor writes profiles.
+
+`fetch_with_fallback` returns the successful route, untrusted metadata and the validated profile bytes. Auto tries direct, local core and system in that order, skipping duplicate endpoints. Only transport failures and HTTP 403, 451 or 5xx advance to another route. Each hop validates the destination. Basic credentials are dropped on an origin change. Wire and decompressed bodies each have an 8 MiB limit. Treat request parts, proxy URLs, filenames, web links and raw profile bytes as sensitive.
+
+`decode_subscription` preserves complete YAML after removing the UTF-8 BOM. For proxy fragments and plain or Base64 share links it normalizes node names and adds selection and latency groups with rules requiring no GeoIP database. It checks the result with `mihomo_config::compile` before returning the unlayered profile for storage. The service still performs its normal validation during activation.
+
 ### Profile storage and compilation
 
 [`ProfileStore`](../crates/config/src/store.rs) keeps original UTF-8 YAML bytes by SHA-256 under `<data>/profiles`. The sorted `index.json` maps each validated `ConfigName` to its metadata. A file lock serializes transactions across handles. Import flushes and syncs the content before replacing the index. Replacement and deletion reclaim unreferenced content after commit. An interrupted write can leave an unindexed file. Reads verify the digest. `export_candidate` publishes a compiled candidate by same-directory replacement in a provisioned inbox.

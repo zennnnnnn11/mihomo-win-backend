@@ -1,6 +1,6 @@
 # Mihomo Windows backend
 
-A Rust backend and CLI for Windows 11 and mihomo v1.19.36. The backend stores profiles as raw YAML. The standalone `mihomo-outbound` crate converts share links and local subscription text into JSON or YAML proxy lists. The repository includes no frontend or subscription fetcher.
+A Rust backend and CLI for Windows 11 and mihomo v1.19.36. The backend stores profiles as raw YAML. The standalone `mihomo-outbound` crate converts share links and local subscription text into JSON or YAML proxy lists. The `mihomo-subscription` library fetches and validates remote profiles in the user session. Backend and CLI integration for remote subscriptions is pending.
 
 The GUI or CLI runs as the enrolled user. It talks to a `LocalSystem` service through an authenticated local named pipe. The service verifies the core's SHA-256, runs `mihomo -t`, supervises the core in a kill-on-close Job Object and brokers its private controller pipe. WinINet proxy ownership stays in the user session.
 
@@ -13,6 +13,7 @@ The GUI or CLI runs as the enrolled user. It talks to a `LocalSystem` service th
 | [mihomo-platform](crates/platform) | Win32 adapters, ACLs, pipes, jobs and OS integration |
 | [mihomo-config](crates/config) | Profile store, layered YAML compilation and policy |
 | [mihomo-outbound](crates/outbound) | Typed outbound models, share-link parsing and JSON/YAML serialization |
+| [mihomo-subscription](crates/subscription) | User-session subscription fetching, metadata, profile synthesis and refresh deadlines |
 | [mihomo-controller](crates/controller) | Typed REST calls and WebSocket streams |
 | [mihomo-updater](crates/updater) | Verified downloads, atomic replacement and rollback |
 

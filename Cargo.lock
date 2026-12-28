@@ -1053,6 +1053,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mihomo-subscription"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "futures-util",
+ "granit-parser",
+ "http",
+ "mihomo-config",
+ "mihomo-outbound",
+ "percent-encoding",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "mihomo-updater"
 version = "0.1.0"
 dependencies = [
