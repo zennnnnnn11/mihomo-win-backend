@@ -5,7 +5,7 @@ pub use auth::{
     ClientIdentity, SessionPolicy, active_console_session_id, authenticate, current_user_sid,
 };
 
-use std::{mem::replace, time::Duration};
+use std::time::Duration;
 
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, PipeMode, ServerOptions};
 use windows::{
@@ -34,6 +34,7 @@ use crate::{
 };
 
 pub const SERVICE_PIPE: &str = r"\\.\pipe\mihomo-win-control";
+pub const MAX_INSTANCES: usize = 8;
 pub const MIHOMO_SDDL: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)";
 const CLIENT_ACCESS: u32 = 0x0010_0003;
 
@@ -84,7 +85,7 @@ fn server(name: &str, sddl: &str, first: bool) -> Result<NamedPipeServer> {
     options
         .first_pipe_instance(first)
         .reject_remote_clients(true)
-        .max_instances(8)
+        .max_instances(MAX_INSTANCES)
         .pipe_mode(PipeMode::Byte);
     // SAFETY: Both the attributes and their self-relative descriptor live until CreateNamedPipeW returns.
     Ok(unsafe { options.create_with_security_attributes_raw(name, (&raw mut attributes).cast())? })
@@ -94,7 +95,7 @@ fn server(name: &str, sddl: &str, first: bool) -> Result<NamedPipeServer> {
 pub struct Listener {
     name: String,
     sddl: String,
-    pending: NamedPipeServer,
+    pending: Option<NamedPipeServer>,
 }
 
 impl Listener {
@@ -109,16 +110,47 @@ impl Listener {
         Ok(Self {
             name: name.to_owned(),
             sddl,
-            pending,
+            pending: Some(pending),
         })
     }
 
     /// # Errors
     /// Fails on connect or replacement error. Reserve capacity for the next listener.
     pub async fn accept(&mut self) -> Result<NamedPipeServer> {
-        self.pending.connect().await?;
-        let next = server(&self.name, &self.sddl, false)?;
-        Ok(replace(&mut self.pending, next))
+        self.accept_with_capacity(true).await
+    }
+
+    /// At the kernel instance limit, hand out the last listener without
+    /// creating a ninth. Call replenish while other instances are held.
+    ///
+    /// # Errors
+    /// Fails on an exhausted listener or a Windows connection/creation error.
+    pub async fn accept_with_capacity(&mut self, spare: bool) -> Result<NamedPipeServer> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(Error::Invalid("listener capacity"))?;
+        if let Err(e) = pending.connect().await {
+            // A client can vanish before ConnectNamedPipe. Keep ownership
+            // of the name while resetting this disconnected instance.
+            if matches!(e.raw_os_error(), Some(109 | 232 | 233)) {
+                let _ = pending.disconnect();
+            }
+            return Err(e.into());
+        }
+        let next = spare
+            .then(|| server(&self.name, &self.sddl, false))
+            .transpose()?;
+        std::mem::replace(&mut self.pending, next).ok_or(Error::Invalid("listener state"))
+    }
+
+    /// # Errors
+    /// Fails if there is no free kernel slot for the next listener.
+    pub fn replenish(&mut self) -> Result<()> {
+        if self.pending.is_none() {
+            self.pending = Some(server(&self.name, &self.sddl, false)?);
+        }
+        Ok(())
     }
 }
 
@@ -195,7 +227,13 @@ pub fn service_pid(name: &str) -> Result<u32> {
 /// # Errors
 /// Returns no transport until the running service and pipe server agree.
 pub fn connect_service(service_name: &str) -> Result<NamedPipeClient> {
-    let client = open(SERVICE_PIPE)?;
+    connect_service_at(service_name, SERVICE_PIPE)
+}
+
+/// # Errors
+/// Rejects invalid pipe names, unavailable services and mismatched server PIDs.
+pub fn connect_service_at(service_name: &str, pipe_name: &str) -> Result<NamedPipeClient> {
+    let client = open(pipe_name)?;
     verify_server(&client, service_pid(service_name)?)?;
     Ok(client)
 }

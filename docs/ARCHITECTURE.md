@@ -1,6 +1,6 @@
 # Windows backend architecture
 
-Milestones 1–3 implement `mihomo-contract`, `mihomo-platform`, `mihomo-config` and `mihomo-controller` for mihomo v1.19.36 on Rust 1.101, edition 2024. The remaining four crates are scaffolds. The supervision and policy flows below describe their integration points.
+Milestones 1–4 implement the contract, Windows adapters, config compiler, controller, updater and elevated service for mihomo v1.19.36 on Rust 1.101, edition 2024. The user-session backend and CLI remain scaffolds.
 
 ## Dependency graph
 
@@ -102,13 +102,43 @@ Open one fresh pipe per topic. After hello, send `subscribe` and wait for `subsc
 
 ## State and recovery
 
-**Core.** One service actor serializes mutations, including updates and recovery. `Stopped → Validating → Starting → Running` requires preflight and controller readiness. Failed validation leaves the last good generation intact. `Running → Reloading → Running` holds one async mutex across preflight, `PUT /configs?force=true` and health verification. On failure restore the previous generation and restart if health is uncertain. Never send partial TUN patches.
+**Core.** The [supervisor](../crates/service/src/supervisor.rs) serializes lifecycle changes, controller operations, update commits and recovery. `Stopped → Validating → Starting → Running` requires isolated preflight and a version response on the child-bound pipe. The actor retains the last successful candidate bytes. Restarts recompile that snapshot with fresh controller credentials. A reload reuses the active injection and holds the actor across preflight, `PUT /configs?force=true` and health verification. A failed preflight leaves the old generation untouched. An uncertain PUT or health failure restores the previous configuration and restarts from the snapshot. Never send partial TUN patches.
 
-**Stop and crash.** On stop, shutdown or preshutdown, cancel retries, drain work, request graceful exit, then terminate the job on deadline. `Stopping → Stopped` requires observed exit. A stop timeout blocks replacement. Restart starts only after stop completes, protecting `cache.db`. If the desired state is running, an unexpected exit enters `Backoff` with jittered 1, 2, 4, 8 and 16 s retries. Reset after 60 s healthy. Exhaustion enters `Failed` until explicit intervention. Never call `POST /restart` or flush fake IPs with uncertain cache health.
+**Stop and crash.** Stop has priority over retries and queued starts. Shutdown drains an in-flight commit, cancels outstanding downloads and retries, then terminates the job. `Stopping → Stopped` requires both child exit and an empty job. A timeout blocks replacement. A runtime file lock also prevents a console invocation and service from sharing `cache.db`. An unexpected exit while running triggers jittered 1, 2, 4, 8 and 16 s retries. The retry budget resets after 60 s of health, with version checks every 10 s during that period. Exhaustion enters `Failed` until explicit intervention. Never call `POST /restart` or flush fake IPs with uncertain cache health.
 
 **User proxy.** Hold a `Local\MihomoBackend` mutex per session. After readiness, snapshot each WinINet connection's flags, server, bypass and PAC URL. Atomically persist previous and intended values before applying. `Unowned → Pending → Owned` requires `InternetSetOptionW` with `INTERNET_PER_CONN_OPTION_LIST`, `INTERNET_OPTION_SETTINGS_CHANGED` and `INTERNET_OPTION_REFRESH`, then read-back. On apply failure, exit, loss of core or startup recovery, compare all current fields. Restore the snapshot only if they still match ours. If already restored, clear the journal. Preserve outside changes and relinquish ownership. Keep `RestorePending` on I/O failure and retry.
 
 **Sleep and network.** `Offline → Connecting → Ready` requires authenticated hello and status. SCM power events and `PowerRegisterSuspendResumeNotification` feed the same recovery policy. `Suspended` pauses probes and retries. Coalesce automatic resume, `NotifyIpInterfaceChange` and `NotifyRouteChange2` for 2 s, capped at 10 s. In `Recovering`, recheck desired state and generation, probe health, flush controller DNS, reconnect streams and verify listeners before `Ready`. Escalate once to serialized reload, then supervised restart with backoff. Explicit stop always wins.
+
+## Service provisioning and updates
+
+The [service entry point](../crates/service/src/scm.rs) supports `install --name NAME --policy PATH`, `run-service --policy PATH`, `uninstall --name NAME` and `run-console --policy PATH`. Installation requires the service executable and policy in administrator-protected directories. The name must match policy. SCM runs an on-demand, own-process `LocalSystem` service with restart delays of 5, 15 and 60 seconds. SCM supplies the service name. The image command line supplies the policy path. Console mode uses the same protection and authorization checks and handles Ctrl-C.
+
+Use one private policy directory per installation. Provision the install, runtime, asset and inbox directories in advance. The service checks policy ownership, DACL, single-link status and final handle location. This minimal [JSON policy](../crates/service/src/policy.rs) uses the supplied v1.19.36 fixture digest. Replace the example SID and paths with the enrolled account and local protected directories.
+
+```json
+{
+  "owner_sid": "S-1-5-21-1-2-3-1001",
+  "install_dir": "C:\\Mihomo\\bin",
+  "runtime_dir": "C:\\Mihomo\\runtime",
+  "inbox_dir": "C:\\Mihomo\\inbox",
+  "assets_dir": "C:\\Mihomo\\assets",
+  "pinned_core_sha256": "34b3b52480a079e496e44b0058ad0b29b6e5f3c873970b2764a429837494028a"
+}
+```
+
+- Defaults are `MihomoWinService`, `\\.\pipe\mihomo-win-control` and `"session_mode":"interactive_console"`. Resolve the console session per request. The administrator can explicitly provision `"session_mode":{"exact_session":0}` for PowerShell Direct. Authentication still checks the token and binds the first logon SID. Recheck streams at least once per second while idle and before sending events.
+- `allow_firewall`, `allow_uwp_loopback` and `allow_file_providers` default to false. Reads remain available. The first two enable scoped firewall and loopback mutations respectively. Each firewall operation opens, uses and drops COM objects inside one blocking task. Loopback IDs expire at the next enumeration or disconnect. The service shares a 30-operation budget per 10-second window across the owner's connections for mutations and probes.
+- `delay_probe` defaults to `{"url":"https://www.gstatic.com/generate_204","timeout_ms":5000,"expected_status":204}`. The shared timeout is 1–32,767 ms. Both probe routes receive the expected status and group probes always forward `keep_fixed`.
+- The service copies protected assets into private preflight and live homes. Geo and MMDB files use `geoip.dat`, `geosite.dat`, `Country.mmdb` and `ASN.mmdb`. Catalog MRS files use `mrs-KEY.mrs` in the assets directory and `providers/mrs-KEY.mrs` in the runtime. The prefix avoids DOS device names. When file providers are enabled, provision additional sources under `assets_dir\providers`. Keep that protected subtree separate from runtime and limit individual files to 32 MiB.
+
+### Catalog and transaction
+
+`update_policy.catalog` defaults to an empty array. Each entry is an inline `UpdateManifest` with `asset`, `version`, `url`, `size_bytes` and `sha256`, or an object with `asset` and a remote `manifest` containing its own `url`, `size_bytes` and `sha256`. A remote manifest must fit 64 KiB and match the requested asset. Reject duplicate destinations, including MRS keys differing only by case. The client supplies only the asset. The optional `update_policy.allowed_origins` replaces the default HTTPS origins on `github.com`, `release-assets.githubusercontent.com` and `objects.githubusercontent.com`. Check the effective port and every redirect before connecting. Limit redirects to five.
+
+Updates require a running generation so the service can check the replacement and restart the old version on failure. A single background task downloads beside the destination. The actor handles the commit independently of the requesting pipe. Poll `GetUpdateStatus` even after a client timeout. The [updater](../crates/updater/src/lib.rs) limits core, Geo/MMDB and MRS bodies to 128, 64 and 32 MiB respectively. Size and SHA-256 always cover the downloaded body. Core URLs ending in `.zip` select a single-entry classic ZIP without an archive comment. The local and central names must agree on `mihomo.exe` or a flat `mihomo-windows-*.exe` release name. Extraction has a separate 128 MiB limit. The installed digest always covers the executable bytes.
+
+Stop and drain the job before backing up an existing destination. Sync the backup, atomically replace the file and atomically write the executable digest as a JSON string to `core-pin.json` next to the policy. This pin takes precedence over the bootstrap value. A malformed or untrusted pin fails closed. A failed launch or health check requires another job drain before restoring the file and pin, then another preflight and readiness check. A failed rollback is reported separately. The two file replacements are individually atomic. Unexpected machine loss between them can require administrator recovery.
 
 ## Adapter invariants and dependencies
 
@@ -141,7 +171,7 @@ Each request owns its Hyper connection driver and has a 30 s default deadline. T
 ### Windows adapter boundaries
 
 - Pin the installation and working directories with [`ProtectedDirectory`](../crates/platform/src/paths.rs). Use a fixed local drive and a protected chain owned by SYSTEM, Administrators or TrustedInstaller. On the inbox grant the enrolled SID create-file access only. Read a bounded candidate from `open_inbox` and stage it privately. Each call to `process::spawn` consumes one SHA-256-verified binary. Only service policy supplies launch arguments and environment values. Drain both captured streams concurrently. Run blocking waits off the Tokio executor.
-- Keep the [pipe listener](../crates/platform/src/pipe.rs) alive inside an I/O runtime. Reserve one of eight instances for the next accept. Call `authenticate` after each frame and `authorize` with the enrolled user, service-selected session policy and connection's bound logon SID. Clients use `connect_service` or `connect_child` before writing.
+- Keep the [pipe listener](../crates/platform/src/pipe.rs) alive inside an I/O runtime. At eight instances defer replacement until one connection ends. Reserve two slots for control by allowing at most six streams. Call `authenticate` after each frame and `authorize` with the enrolled user, service-selected session policy and connection's bound logon SID. Use `connect_service_at` for a provisioned custom name.
 - For each interactive request resolve `active_console_session_id()`, deny on `None` and use `SessionPolicy::Interactive(id)` otherwise. Only a separately provisioned headless policy may use `SessionPolicy::Exact(id)`, including zero. The service chooses that ID independently of the caller. The VM harness uses its own authenticated session to exercise both console and remote execution (W-014).
 - `Autostart::with_args` takes unquoted arguments and shares Windows CRT quoting with process creation. The adapter accepts up to 1,024 UTF-16 units including the terminator. Microsoft [documents a 260-character limit for Run processing](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys). Registry read-back confirms the saved command only.
 - Keep the session mutex, COM firewall adapter and notification guard on their creating threads. Move the monitor receiver to the recovery task. Suspend cancels a pending timer. Resume and network events start a fresh recovery window. Firewall rules permit TCP and UDP from `LocalSubnet` on domain and private profiles only. A duplicate or mismatched rule blocks modification. Serialize policy changes and revalidate opaque package IDs before calling the loopback adapter.
@@ -162,6 +192,19 @@ $env:MIHOMO_VM_OS_TESTS = '1'
 
 The harness compiles an anchored selector and explicit DoH and DoT servers, then runs preflight and the live core in a kill-on-close job with the locked pipe SDDL. It checks version, proxy and group discovery, rules, routing mode, forced reload, DNS flush, connections and three live WebSocket topics. It terminates the job and waits for both process exit and an empty job. TUN and LAN sharing stay disabled.
 
+### Milestone 4 guest verification
+
+Build `cargo build -p mihomo-service --bin mihomo-service` and `cargo test -p mihomo-service --test m4_vm --no-run`. Copy the reported test executable to `target/mihomo-m4-vm-tests.exe` and inspect both executables with `dumpbin /dependents`. Place the harness and `target/debug/mihomo-service.exe` beside the protected M3 core at `C:\mihomo-test` in the guest. Use elevated PowerShell Direct in Session 0. Keep port 27890 free and start with no running cores or existing service firewall rules.
+
+Run only inside the isolated Windows 11 VM.
+
+```powershell
+$env:MIHOMO_VM_OS_TESTS = '1'
+C:\mihomo-test\mihomo-m4-vm-tests.exe --ignored --test-threads=1 --nocapture
+```
+
+The [M4 harness](../crates/service/tests/m4_vm.rs) creates its own ACL-protected fixture, installs a uniquely named service, checks the SCM and pipe PIDs, exercises the control and dedicated stream connections and checks that Stop leaves zero cores. Cleanup stops and removes the service and attempts to remove fixture firewall rules on early return. A separate test exercises verified replacement and forced rollback on a private staging copy without changing the supplied executable.
+
 ### Dependencies
 
 - **Foundation** uses Tokio I/O and timers, Serde and `serde_json` for typed wire data, `thiserror` for stable errors, `uuid` for connection IDs, `url` for parsed sources and `hex` for fixed-width digests.
@@ -169,4 +212,4 @@ The harness compiles an anchored selector and explicit DoH and DoT servers, then
 - **Config** uses `granit-parser` for bounded events, `serde-saphyr` for YAML emission and `fancy-regex` for filter and rule checks. Force `geo-auto-update: false` and `ntp.write-to-system: false`, default `find-process-mode` to `strict` and require explicit DNS upstreams. Always emit `tun.enable`, default to [`mips`](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/constant/tun.go) and accept an optional nonzero MTU. Enabled TUN forces DNS on with `dns-hijack: ["any:53"]`.
 - **Controller** uses Hyper 1 with `hyper-util` and the Tokio adapter of `async-tungstenite` over the injected stream. Drop the initial zero memory sample on each connection and require connection intervals ≥100 ms.
 - **Updater** uses streaming `reqwest` with rustls and `sha2`. Accept only approved HTTPS origins and authenticated manifests. Enforce independent size caps, exact byte count and mandatory SHA-256. Stage on the target volume, stop and wait, back up, atomically replace and health-check. Restore backup and trusted pin on failure. Never use live `/upgrade` or `/upgrade/geo`.
-- **Operations** use `tracing` for redacted structured events and `clap` for typed CLI commands. Host tests are pure. Real OS tests require both `#[ignore]` and `std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1")`, exclusively inside the Hyper-V VM.
+- **Operations** use `tracing` for redacted structured events and an exact argument match for the four service commands. Host tests are pure. Real OS tests require both `#[ignore]` and `std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1")`, exclusively inside the Hyper-V VM.

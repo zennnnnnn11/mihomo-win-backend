@@ -111,7 +111,7 @@ async fn verify(client: Client<ChildPipe>, stage: &Path) -> Result<(), Box<dyn E
 }
 
 #[test]
-#[ignore = "launches real mihomo.exe; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
+#[ignore = "installs Windows service / launches real mihomo.exe; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
 fn live_controller_over_verified_pipe() -> Result<(), Box<dyn Error>> {
     assert!(
         std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1"),

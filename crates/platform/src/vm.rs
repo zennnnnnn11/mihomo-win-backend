@@ -322,7 +322,7 @@ fn local_pipe_identity_and_server_pid() -> Result<()> {
 }
 
 #[test]
-#[ignore = "mutates/queries live Windows OS; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
+#[ignore = "installs Windows service / launches real mihomo.exe; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
 fn scm_running_own_process_only() {
     assert!(
         std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1"),

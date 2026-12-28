@@ -222,13 +222,26 @@ impl ProtectedDirectory {
         &self.0.path
     }
 
+    /// Open a protected regular file with the binary's ownership, link, ACL
+    /// and sharing checks. The name must be a single literal leaf.
+    ///
+    /// # Errors
+    /// Rejects ambiguous names, aliases, reparse points and untrusted files.
+    pub fn open_file(&self, leaf: &str) -> Result<File> {
+        if leaf.is_empty() || leaf.contains(['/', '\\', ':', '\0']) || leaf.ends_with(['.', ' ']) {
+            return Err(Error::Invalid("protected file name"));
+        }
+        let file = self.0.open(OsStr::new(leaf))?;
+        acl::check(&file, acl::Scope::Binary)?;
+        Ok(file)
+    }
+
     /// Check the service-controlled manifest pin on every launch, including preflight.
     ///
     /// # Errors
     /// Fails on unsafe files, I/O or digest mismatch.
     pub fn verify_binary(&self, expected: Sha256Digest) -> Result<VerifiedBinary<'_>> {
-        let mut file = self.0.open(OsStr::new("mihomo.exe"))?;
-        acl::check(&file, acl::Scope::Binary)?;
+        let mut file = self.open_file("mihomo.exe")?;
         let mut digest = Sha256::new();
         let mut buffer = [0; 16384];
         loop {

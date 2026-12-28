@@ -142,3 +142,14 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 - PowerShell Direct ran the VM pipe test as the enrolled user in Session 0. WinRM and OpenSSH can do the same. The previous unconditional zero-session rejection denied the authenticated harness.
 - For interactive requests use `SessionPolicy::Interactive` with the current [physical console session](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid). Treat zero and `0xFFFF_FFFF` as unavailable and deny the request. Only an explicit headless policy or the isolated harness may select `SessionPolicy::Exact(0)`. Never derive service policy from client input or fall back to Session 0 on lookup failure.
 - Both policies require the same impersonation and primary-token checks, enrolled SID and bound logon SID. An exact session ID grants no exemption from integrity, anonymous-token or AppContainer restrictions.
+
+### W-015 — SCM stop controls and service arguments
+- The pinned `windows-service` 0.8.1 bindings mark `SHUTDOWN` and `PRESHUTDOWN` acceptance as mutually exclusive. The handler also releases its callback context after Stop, Shutdown or Preshutdown. Advertise preshutdown for early notice, map all three to the same terminal path and send Stop only once when uninstalling. Report `StopPending` checkpoints while the supervisor drains.
+- `define_windows_service!` receives the SCM start arguments. The installed `--policy` argument belongs to the executable command line. Capture that path before entering the dispatcher. A caller starting the service cannot substitute an alternate policy via start parameters.
+
+### W-016 — A listening pipe consumes an instance
+- The listener normally creates the replacement before returning the accepted server. With seven clients and one pending pipe, the eighth accept cannot allocate a ninth instance. Hand out the last server without allocating another. Keep handles in the task set until joined and replenish the listener as soon as one slot is released. This preserves ownership of the name through saturation.
+
+### W-017 — Rollback needs a second job drain
+- A failed version probe can leave a replacement process running with the executable and MMDB files mapped. Terminate and wait for the child and empty job again before restoring the backup. Keep the recovery copy if that wait fails. A failed pin write also triggers rollback. Do not cancel an in-flight swap when its RPC connection closes.
+- An archive digest cannot be used as the executable pin. Verify the complete compressed stream, check the local and central member names and cap actual expanded bytes. Hash the extracted file separately. The ZIP reader indexes by name, so checking the final index length alone can miss duplicate names. Check the one-entry archive footer before building the index.
