@@ -1,0 +1,248 @@
+//! Per-connection proxy ownership. Serialize managers under the session mutex.
+//! Use a different private journal file per connection, including the default LAN connection.
+
+mod wininet;
+pub use wininet::WinInet;
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Error, Result,
+    status::{ProxyOwnership, ProxySettings, SystemProxyStatus},
+};
+
+pub trait WinInetBackend {
+    /// # Errors
+    /// Fails if any snapshot field cannot be queried losslessly.
+    fn query(&self, connection: Option<&str>) -> Result<ProxySettings>;
+    /// Apply all four fields and broadcast the change. Errors can follow partial application.
+    ///
+    /// # Errors
+    /// Propagates setting or notification failures.
+    fn apply(&mut self, connection: Option<&str>, settings: &ProxySettings) -> Result<()>;
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxyJournal {
+    connection: Option<String>,
+    previous: ProxySettings,
+    intended: ProxySettings,
+    state: ProxyOwnership,
+}
+
+impl ProxyJournal {
+    fn save(&self, path: &Path) -> Result<()> {
+        let parent = path.parent().ok_or(Error::Invalid("journal path"))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut tmp, self)?;
+        tmp.flush()?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+pub struct SystemProxyManager<B: WinInetBackend> {
+    backend: B,
+    path: PathBuf,
+    connection: Option<String>,
+    entry: Option<ProxyJournal>,
+    state: ProxyOwnership,
+    restore_on_drop: bool,
+}
+
+impl<B: WinInetBackend> SystemProxyManager<B> {
+    /// Load an existing transaction without modifying the system. Call recover at startup.
+    ///
+    /// # Errors
+    /// Rejects invalid or mismatched journals, including an empty named connection.
+    pub fn new(backend: B, path: PathBuf, connection: Option<String>) -> Result<Self> {
+        if connection
+            .as_ref()
+            .is_some_and(|c| c.is_empty() || c.contains('\0'))
+            || !path.is_absolute()
+        {
+            return Err(Error::Invalid("proxy connection or journal path"));
+        }
+        let entry = match fs::File::open(&path) {
+            Ok(file) => {
+                let record: ProxyJournal = serde_json::from_reader(file)?;
+                if record.connection != connection
+                    || !matches!(
+                        record.state,
+                        ProxyOwnership::Pending
+                            | ProxyOwnership::Owned
+                            | ProxyOwnership::RestorePending
+                    )
+                {
+                    return Err(Error::Invalid("proxy journal state or connection"));
+                }
+                Some(record)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let state = entry
+            .as_ref()
+            .map_or(ProxyOwnership::Unowned, |record| record.state);
+        Ok(Self {
+            backend,
+            path,
+            connection,
+            entry,
+            state,
+            restore_on_drop: false,
+        })
+    }
+
+    #[must_use]
+    pub fn ownership(&self) -> ProxyOwnership {
+        self.state
+    }
+
+    fn current(&self) -> Result<ProxySettings> {
+        self.backend.query(self.connection.as_deref())
+    }
+
+    /// # Errors
+    /// Propagates failures to query the live snapshot.
+    pub fn status(&self) -> Result<SystemProxyStatus> {
+        let current = self.current()?;
+        let ownership = match &self.entry {
+            Some(entry) if self.state == ProxyOwnership::Owned && current != entry.intended => {
+                ProxyOwnership::ExternallyChanged
+            }
+            _ => self.state,
+        };
+        Ok(SystemProxyStatus {
+            connection: self.connection.clone(),
+            current,
+            ownership,
+        })
+    }
+
+    /// Commit intent before touching the OS. An uncertain failure immediately starts recovery.
+    ///
+    /// # Errors
+    /// Refuses to overwrite an outstanding transaction. Propagates I/O and verification errors.
+    pub fn enable(&mut self, intended: ProxySettings) -> Result<()> {
+        if let Some(record) = &self.entry {
+            if self.state == ProxyOwnership::Owned
+                && intended == record.intended
+                && self.current()? == intended
+            {
+                return Ok(());
+            }
+            return Err(Error::Conflict(
+                "recover or disable current proxy transaction first",
+            ));
+        }
+        let mut entry = ProxyJournal {
+            connection: self.connection.clone(),
+            previous: self.current()?,
+            intended,
+            state: ProxyOwnership::Pending,
+        };
+        entry.save(&self.path)?;
+        self.state = entry.state;
+        self.entry = Some(entry.clone());
+        // We haven't written anything yet. Even an exact match with our intended
+        // settings at this point belongs to another writer.
+        match self.current() {
+            Ok(current) if current == entry.previous => {}
+            Ok(_) => {
+                self.relinquish(ProxyOwnership::ExternallyChanged)?;
+                return Err(Error::Conflict("proxy changed before apply"));
+            }
+            Err(error) => {
+                self.relinquish(ProxyOwnership::Unowned)?;
+                return Err(error);
+            }
+        }
+        let result = (|| {
+            self.backend
+                .apply(self.connection.as_deref(), &entry.intended)?;
+            if self.current()? != entry.intended {
+                return Err(Error::Verification("proxy apply"));
+            }
+            entry.state = ProxyOwnership::Owned;
+            entry.save(&self.path)
+        })();
+        if let Err(error) = result {
+            self.recover()?;
+            return Err(error);
+        }
+        self.state = entry.state;
+        self.entry = Some(entry);
+        self.restore_on_drop = true;
+        Ok(())
+    }
+
+    fn relinquish(&mut self, state: ProxyOwnership) -> Result<ProxyOwnership> {
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        self.entry = None;
+        self.state = state;
+        Ok(state)
+    }
+
+    /// Compare all fields before restoring. Failed recovery remains retryable, including
+    /// when the previous process died between writing Pending and writing Owned.
+    ///
+    /// # Errors
+    /// Leaves the transaction intact on query, write, verification or journal failure.
+    pub fn recover(&mut self) -> Result<ProxyOwnership> {
+        self.restore_on_drop = false;
+        let Some(entry) = &mut self.entry else {
+            return Ok(self.state);
+        };
+        self.state = ProxyOwnership::RestorePending;
+        entry.state = self.state;
+        entry.save(&self.path)?;
+        let current = self.backend.query(self.connection.as_deref())?;
+        if current == entry.previous {
+            return self.relinquish(ProxyOwnership::Unowned);
+        }
+        if current != entry.intended {
+            return self.relinquish(ProxyOwnership::ExternallyChanged);
+        }
+        self.backend
+            .apply(self.connection.as_deref(), &entry.previous)?;
+        let actual = self.backend.query(self.connection.as_deref())?;
+        if actual == entry.previous {
+            self.relinquish(ProxyOwnership::Unowned)
+        } else if actual != entry.intended {
+            self.relinquish(ProxyOwnership::ExternallyChanged)
+        } else {
+            Err(Error::Verification("proxy restore"))
+        }
+    }
+
+    /// Call on shutdown or loss of core so errors can be reported and retried.
+    ///
+    /// # Errors
+    /// Returns the same errors as recovery.
+    pub fn disable(&mut self) -> Result<ProxyOwnership> {
+        self.recover()
+    }
+}
+
+impl<B: WinInetBackend> Drop for SystemProxyManager<B> {
+    fn drop(&mut self) {
+        if self.restore_on_drop && self.recover().is_err() {
+            tracing::warn!("proxy restoration incomplete, retry recovery on next start");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

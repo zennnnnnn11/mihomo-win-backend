@@ -8,7 +8,7 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 
 ### P-001: Windows Named Pipe Controller Disables Auth + Exposes Local Privilege Escalation
 - **Root Cause**: In `mihomo/hub/route/server.go`, `startPipe` forces `secret = ""` (no Bearer auth). Meanwhile `adapter/inbound/listen_windows.go` defaults SDDL to `D:PAI(A;OICI;GWGR;;;BU)(A;OICI;GWGR;;;SY)` — granting read/write to **all Builtin Users (`BU`)**. When mihomo runs elevated (Administrator/SYSTEM) for TUN, any low-privilege process can reconfigure or hijack the kernel.
-- **Defense**: Always inject `LISTEN_NAMEDPIPE_SDDL` into mihomo's child environment locking access strictly to the authorized user SID + `SY` + `BA` (Administrators), and use an unpredictable per-instance pipe name (or bind `127.0.0.1:<ephemeral>` with a cryptographically random `secret`).
+- **Defense**: Inject `LISTEN_NAMEDPIPE_SDDL=D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)` into the child environment and use an unpredictable per-launch name. Only the service pipe grants access to the enrolled user SID. Verify the controller PID against the held child before dispatch.
 
 ### P-002: `PATCH /configs` Silently Disables TUN on Partial Updates
 - **Root Cause**: In `mihomo/hub/route/configs.go`, `tunSchema.Enable` is a value `bool` (not `*bool`). Patching any TUN field without `"enable": true` deserializes `enable: false` and shuts down TUN.
@@ -91,3 +91,36 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 ### W-006 — Generic write grants named pipe instance creation
 - Windows maps `FILE_APPEND_DATA` and `FILE_CREATE_PIPE_INSTANCE` to the same bit. An owner SID granted generic write on the service pipe can create additional server instances. See [Microsoft's named pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights).
 - Grant the enrolled user only `FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE` (`0x00100003`). Request the same explicit rights when opening the client handle. Protect the first instance and verify the server against SCM before sending any requests.
+
+### W-007 — Pipe client access and Tokio handle transfer
+- Tokio's [client options](https://docs.rs/tokio/latest/tokio/net/windows/named_pipe/struct.ClientOptions.html) expose generic access switches. Use `CreateFileW` for the precise W-006 mask, identification SQOS and overlapped I/O. Transfer the fresh handle to `NamedPipeClient::from_raw_handle` once. Tokio owns it even if I/O registration fails.
+- Keep the listener open while creating a replacement. The first-instance flag applies only to the initial bind.
+- [GetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation) warns against accepting an identification-level token solely because `TokenIsAppContainer` is zero. Check the container SID too. After reverting, inspect the pipe client's primary token and require it to pass the same checks and match the request identity. The PID alone never authorizes a request.
+
+### W-008 — Startup attributes borrow their values
+- [UpdateProcThreadAttribute](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) borrows its arrays through attribute-list deletion. Keep both arrays and handles alive, delete the list, then free its aligned backing buffer. The inheritance allowlist requires inheritable entries and `bInheritHandles=TRUE`. The job belongs exclusively in the job list.
+- An ordinary exit code can equal `STILL_ACTIVE` (259). Wait for the process handle to signal before querying the code. Check the job's active-process count separately before reusing the cache.
+
+### W-009 — WinINet query and set use different flags
+- [Per-connection options](https://learn.microsoft.com/en-us/windows/win32/api/wininet/ns-wininet-internet_per_conn_optionw) use `FLAGS_UI` for queries with legacy `FLAGS` fallback. The bindings expose the former as a raw DWORD. Use `FLAGS` for writes. Free each returned string with `GlobalFree` and preserve null versus empty strings.
+- A failed notification can follow a successful write. Compare all four fields before rollback. An outside change observed before the first write belongs to the other writer even when its value equals our intended settings.
+
+### W-010 — Network isolation has two allocation contracts
+- Release enumerated containers with `NetworkIsolationFreeAppContainers`. The [configuration array](https://learn.microsoft.com/en-us/windows/win32/api/networkisolation/nf-networkisolation-networkisolationgetappcontainerconfig) requires `HeapFree` on each SID followed by the array on the process heap. String SID conversion uses `LocalFree`. Keep original entries alive through the replacement call to preserve unrelated exemptions.
+
+### W-011 — Callback cancellation and COM are API-specific
+- In `windows` 0.62.2 the default `HPOWERNOTIFY` free operation calls `UnregisterPowerSettingNotification`. A suspend/resume registration needs `PowerUnregisterSuspendResumeNotification`. [CancelMibChangeNotify2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-cancelmibchangenotify2) can wait on callbacks. Cancel outside callbacks and without holding the callback-state lock.
+- Balance both `S_OK` and `S_FALSE` from [CoInitializeEx](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-coinitializeex) on the initializing thread. `RPC_E_CHANGED_MODE` leaves the existing apartment's lifetime with its original owner. Drop rule interfaces before uninitializing COM.
+
+### W-012 — Missing MSVC runtime on a clean Windows 11 VM
+- On `DESKTOP-1RDAL33` the dynamically linked test executable exited before the harness started. The loader returned `0xC0000135` (`STATUS_DLL_NOT_FOUND`, signed exit code `-1073741515`) because `vcruntime140.dll` was missing.
+- [Workspace Cargo configuration](../.cargo/config.toml) enables [static CRT linkage](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes) for x64 and ARM64 MSVC targets. Build from the workspace and check the executable with `dumpbin /dependents` before copying it to a clean VM. An import of `VCRUNTIME140*.dll` indicates that the runtime dependency remains.
+
+### W-013 — ProgramData grants metadata writes on the ancestor
+- The Windows 11 VM reported `BUILTIN\Users:(CI)(WD,AD,WEA,WA)` on `C:\ProgramData`. Rejecting every metadata write on the directory chain blocked access to an existing administrator-owned child. These [file access rights](https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants) allow sibling creation and writes to the ancestor's own attributes.
+- For untrusted trustees on ancestors, reject `GENERIC_ALL`, `GENERIC_WRITE`, `DELETE`, `WRITE_DAC`, `WRITE_OWNER` and `FILE_DELETE_CHILD`. Keep `FILE_WRITE_ATTRIBUTES` and `FILE_WRITE_EA` forbidden on the pinned directory, binary and inbox candidate. Protect the child's DACL against inherited writes. Continue checking owners, reparse points, volume and final handle paths. The VM regression creates a protected child under `FOLDERID_ProgramData` and exercises both pinning and inbox opening.
+
+### W-014 — Remote administration can run in Session 0
+- PowerShell Direct ran the VM pipe test as the enrolled user in Session 0. WinRM and OpenSSH can do the same. The previous unconditional zero-session rejection denied the authenticated harness.
+- For interactive requests use `SessionPolicy::Interactive` with the current [physical console session](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid). Treat zero and `0xFFFF_FFFF` as unavailable and deny the request. Only an explicit headless policy or the isolated harness may select `SessionPolicy::Exact(0)`. Never derive service policy from client input or fall back to Session 0 on lookup failure.
+- Both policies require the same impersonation and primary-token checks, enrolled SID and bound logon SID. An exact session ID grants no exemption from integrity, anonymous-token or AppContainer restrictions.

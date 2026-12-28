@@ -1,6 +1,6 @@
 # Windows backend architecture
 
-Milestone 1 implements `mihomo-contract` and scaffolds seven crates for mihomo v1.19.36+ on Rust 1.101, edition 2024. Windows behavior below is the design for subsequent milestones.
+Milestones 1 and 2 implement `mihomo-contract` and `mihomo-platform` for mihomo v1.19.36+ on Rust 1.101, edition 2024. The remaining six crates are scaffolds. The supervision and policy flows below describe their integration points.
 
 ## Dependency graph
 
@@ -18,6 +18,8 @@ Rows list permitted direct dependencies without the `mihomo-` prefix. A GUI link
 | `ctl` | backend | Headless CLI and VM harness using the public façade |
 
 Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
+
+The [workspace Cargo configuration](../.cargo/config.toml) sets `-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. This links the C runtime into the binaries and test harnesses so deployment does not require a separately installed VC++ Redistributable (W-012).
 
 ## Privilege boundary
 
@@ -109,6 +111,21 @@ Open one fresh pipe per topic. After hello, send `subscribe` and wait for `subsc
 **Sleep and network.** `Offline → Connecting → Ready` requires authenticated hello and status. SCM power events and `PowerRegisterSuspendResumeNotification` feed the same recovery policy. `Suspended` pauses probes and retries. Coalesce automatic resume, `NotifyIpInterfaceChange` and `NotifyRouteChange2` for 2 s, capped at 10 s. In `Recovering`, recheck desired state and generation, probe health, flush controller DNS, reconnect streams and verify listeners before `Ready`. Escalate once to serialized reload, then supervised restart with backoff. Explicit stop always wins.
 
 ## Adapter invariants and dependencies
+
+### Windows adapter boundaries
+
+- Pin the installation and working directories with [`ProtectedDirectory`](../crates/platform/src/paths.rs). Use a fixed local drive and a protected chain owned by SYSTEM, Administrators or TrustedInstaller. On the inbox grant the enrolled SID create-file access only. Read a bounded candidate from `open_inbox` and stage it privately. Each call to `process::spawn` consumes one SHA-256-verified binary. Only service policy supplies launch arguments and environment values. Drain both captured streams concurrently. Run blocking waits off the Tokio executor.
+- Keep the [pipe listener](../crates/platform/src/pipe.rs) alive inside an I/O runtime. Reserve one of eight instances for the next accept. Call `authenticate` after each frame and `authorize` with the enrolled user, service-selected session policy and connection's bound logon SID. Clients use `connect_service` or `connect_child` before writing.
+- For each interactive request resolve `active_console_session_id()`, deny on `None` and use `SessionPolicy::Interactive(id)` otherwise. Only a separately provisioned headless policy may use `SessionPolicy::Exact(id)`, including zero. The service chooses that ID independently of the caller. The VM harness uses its own authenticated session to exercise both console and remote execution (W-014).
+- `Autostart::with_args` takes unquoted arguments and shares Windows CRT quoting with process creation. The adapter accepts up to 1,024 UTF-16 units including the terminator. Microsoft [documents a 260-character limit for Run processing](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys). Registry read-back confirms the saved command only.
+- Keep the session mutex, COM firewall adapter and notification guard on their creating threads. Move the monitor receiver to the recovery task. Suspend cancels a pending timer. Resume and network events start a fresh recovery window. Firewall rules permit TCP and UDP from `LocalSubnet` on domain and private profiles only. A duplicate or mismatched rule blocks modification. Serialize policy changes and revalidate opaque package IDs before calling the loopback adapter.
+- Give each [proxy manager](../crates/platform/src/proxy.rs) a private absolute journal path for one WinINet connection. Call `recover` before first use and `disable` on shutdown or loss of core. The drop guard is a fallback for a successfully enabled manager. Retry `RestorePending` after I/O failures. WinINet offers no atomic compare-and-set with other applications.
+
+### VM verification
+
+Build with `cargo test -p mihomo-platform --no-run`. Copy the reported test executable to `DESKTOP-1RDAL33`. In an elevated user session **inside that isolated VM only**, set `MIHOMO_VM_OS_TESTS=1` and run the executable with `--ignored --test-threads=1`. The harness supports interactive execution and PowerShell Direct in Session 0. It needs a loaded user profile, a running own-process service such as Spooler or Windows Search, and an NTFS system drive. Tests exercise protected fixtures at the drive root and under ProgramData, live LAN proxy settings, a temporary Run entry, firewall rules and an installed AppContainer. The job fixture copies the test harness into a private directory and runs only its child test. No external kernel download is needed.
+
+### Dependencies
 
 - **Foundation** uses Tokio I/O and timers, Serde and `serde_json` for typed wire data, `thiserror` for stable errors, `uuid` for connection IDs, `url` for parsed sources and `hex` for fixed-width digests.
 - **Windows** uses `windows` for generated bindings and `windows-service` for SCM. Resolve `FOLDERID_LocalAppData` via `SHGetKnownFolderPath` or detect portable `<exe_dir>/data` for user files only. Respect HKCU Run and StartupApproved. Use `INetFwPolicy2` and FirewallAPI network isolation calls for scoped, idempotent changes.

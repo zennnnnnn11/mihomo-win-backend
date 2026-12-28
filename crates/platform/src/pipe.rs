@@ -1,0 +1,250 @@
+//! Local byte pipes. Verify the server before Hello and authenticate every complete request.
+
+mod auth;
+pub use auth::{
+    ClientIdentity, SessionPolicy, active_console_session_id, authenticate, current_user_sid,
+};
+
+use std::{mem::replace, time::Duration};
+
+use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, PipeMode, ServerOptions};
+use windows::{
+    Win32::{
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_MODE, OPEN_EXISTING,
+            SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        },
+        System::{
+            Pipes::GetNamedPipeServerProcessId,
+            Services::{
+                OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_MANAGER_CONNECT,
+                SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+                SERVICE_STATUS_PROCESS, SERVICE_WIN32_OWN_PROCESS,
+            },
+        },
+    },
+    core::{Owned, PCWSTR},
+};
+
+use crate::{
+    Error, Result,
+    native::{bytes, handle, wide},
+    process::Child,
+};
+
+pub const SERVICE_PIPE: &str = r"\\.\pipe\mihomo-win-control";
+pub const MIHOMO_SDDL: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)";
+const CLIENT_ACCESS: u32 = 0x0010_0003;
+
+/// # Errors
+/// Only canonical numeric Windows user SIDs can be interpolated into the DACL.
+pub fn service_sddl(owner_sid: &str) -> Result<String> {
+    let rest = owner_sid
+        .strip_prefix("S-1-5-21-")
+        .or_else(|| owner_sid.strip_prefix("S-1-12-1-"))
+        .ok_or(Error::Invalid("owner SID authority"))?;
+    let mut fields = rest.split('-');
+    for _ in 0..4 {
+        let part = fields.next().ok_or(Error::Invalid("owner SID length"))?;
+        if !part.bytes().all(|b| b.is_ascii_digit())
+            || part.parse::<u32>().is_err()
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return Err(Error::Invalid("owner SID subauthority"));
+        }
+    }
+    if fields.next().is_some() {
+        return Err(Error::Invalid("owner SID length"));
+    }
+    Ok(format!(
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100003;;;{owner_sid})"
+    ))
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    let leaf = name
+        .strip_prefix(r"\\.\pipe\")
+        .ok_or(Error::Invalid("local pipe path"))?;
+    if leaf.is_empty() || leaf.contains(['\0', '/', '\\', ':']) || name.encode_utf16().count() > 256
+    {
+        return Err(Error::Invalid("pipe leaf"));
+    }
+    Ok(())
+}
+
+fn server(name: &str, sddl: &str, first: bool) -> Result<NamedPipeServer> {
+    let descriptor = crate::native::security_descriptor(sddl)?;
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: bytes::<SECURITY_ATTRIBUTES>()?,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let mut options = ServerOptions::new();
+    options
+        .first_pipe_instance(first)
+        .reject_remote_clients(true)
+        .max_instances(8)
+        .pipe_mode(PipeMode::Byte);
+    // SAFETY: Both the attributes and their self-relative descriptor live until CreateNamedPipeW returns.
+    Ok(unsafe { options.create_with_security_attributes_raw(name, (&raw mut attributes).cast())? })
+}
+
+/// Keep a live instance across accepts so the name cannot be reclaimed in between.
+pub struct Listener {
+    name: String,
+    sddl: String,
+    pending: NamedPipeServer,
+}
+
+impl Listener {
+    /// Call within a Tokio I/O runtime.
+    ///
+    /// # Errors
+    /// Fails on invalid input, name collision or Windows/driver failure.
+    pub fn bind(name: &str, owner_sid: &str) -> Result<Self> {
+        validate_name(name)?;
+        let sddl = service_sddl(owner_sid)?;
+        let pending = server(name, &sddl, true)?;
+        Ok(Self {
+            name: name.to_owned(),
+            sddl,
+            pending,
+        })
+    }
+
+    /// # Errors
+    /// Fails on connect or replacement error. Reserve capacity for the next listener.
+    pub async fn accept(&mut self) -> Result<NamedPipeServer> {
+        self.pending.connect().await?;
+        let next = server(&self.name, &self.sddl, false)?;
+        Ok(replace(&mut self.pending, next))
+    }
+}
+
+pub(crate) fn open(name: &str) -> Result<NamedPipeClient> {
+    validate_name(name)?;
+    let name = wide(name)?;
+    // SAFETY: Null-terminated local path. This opens an overlapped handle with no inherited security.
+    let pipe = unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            CLIENT_ACCESS,
+            FILE_SHARE_MODE(0),
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            None,
+        )?
+    };
+    // SAFETY: Tokio takes sole ownership of the fresh overlapped pipe, even on registration failure.
+    Ok(unsafe { NamedPipeClient::from_raw_handle(pipe.0)? })
+}
+
+/// # Errors
+/// Rejects an unavailable, zero or mismatched server PID.
+pub fn verify_server(client: &NamedPipeClient, expected: u32) -> Result<()> {
+    let mut pid = 0;
+    // SAFETY: The connected handle remains borrowed and pid is writable.
+    unsafe { GetNamedPipeServerProcessId(handle(client), &raw mut pid)? };
+    if pid == 0 || pid != expected {
+        return Err(Error::Denied("pipe server PID"));
+    }
+    Ok(())
+}
+
+/// # Errors
+/// Only a running, dedicated SCM service with a usable PID is accepted.
+pub fn service_pid(name: &str) -> Result<u32> {
+    let name = wide(name)?;
+    // SAFETY: Null parameters select the local active service database.
+    let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT)? };
+    // SAFETY: The returned SCM handle requires exactly one CloseServiceHandle.
+    let scm = unsafe { Owned::new(scm) };
+    // SAFETY: Manager is live and name is terminated.
+    let service = unsafe { OpenServiceW(*scm, PCWSTR(name.as_ptr()), SERVICE_QUERY_STATUS)? };
+    // SAFETY: The distinct service handle is now owned until scope exit.
+    let service = unsafe { Owned::new(service) };
+    let mut status = SERVICE_STATUS_PROCESS::default();
+    // SAFETY: This repr(C) struct contains only nine initialized DWORDs. No other access during query.
+    let buffer = unsafe {
+        std::slice::from_raw_parts_mut(
+            (&raw mut status).cast::<u8>(),
+            size_of::<SERVICE_STATUS_PROCESS>(),
+        )
+    };
+    let mut needed = 0;
+    // SAFETY: Buffer layout matches the requested class. Both output areas are disjoint.
+    unsafe {
+        QueryServiceStatusEx(
+            *service,
+            SC_STATUS_PROCESS_INFO,
+            Some(buffer),
+            &raw mut needed,
+        )?;
+    };
+    if status.dwServiceType != SERVICE_WIN32_OWN_PROCESS
+        || status.dwCurrentState != SERVICE_RUNNING
+        || status.dwProcessId == 0
+    {
+        return Err(Error::Denied("service is not running in its own process"));
+    }
+    Ok(status.dwProcessId)
+}
+
+/// # Errors
+/// Returns no transport until the running service and pipe server agree.
+pub fn connect_service(service_name: &str) -> Result<NamedPipeClient> {
+    let client = open(SERVICE_PIPE)?;
+    verify_server(&client, service_pid(service_name)?)?;
+    Ok(client)
+}
+
+/// # Errors
+/// Rejects an exited child or a server that does not belong to it.
+pub fn connect_child(name: &str, child: &Child) -> Result<NamedPipeClient> {
+    let client = open(name)?;
+    verify_server(&client, child.id())?;
+    if child.wait(Duration::ZERO)?.is_some() {
+        return Err(Error::Denied("controller exited"));
+    }
+    Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptors_grant_exact_rights() {
+        assert_eq!(
+            service_sddl("S-1-5-21-11-22-33-1001").unwrap(),
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100003;;;S-1-5-21-11-22-33-1001)"
+        );
+        assert_eq!(MIHOMO_SDDL, "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)");
+        assert_eq!(CLIENT_ACCESS, 0x0010_0003);
+        assert!(service_sddl("S-1-12-1-1-2-3-4").is_ok());
+        for sid in [
+            "WD",
+            "S-1-1-0",
+            "S-1-5-21-1-2-3-4)(A;;GA;;;WD",
+            "S-1-5-21-1-2-3-4\0",
+            "S-1-5-21-1-2-3-4294967296",
+        ] {
+            assert!(service_sddl(sid).is_err());
+        }
+    }
+
+    #[test]
+    fn local_pipes_only() {
+        assert!(validate_name(SERVICE_PIPE).is_ok());
+        for path in [
+            r"\\host\pipe\test",
+            r"\\.\pipe\",
+            r"\\.\pipe\foo\bar",
+            "\\\\.\\pipe\\x\0y",
+        ] {
+            assert!(validate_name(path).is_err());
+        }
+    }
+}
