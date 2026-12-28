@@ -24,6 +24,7 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 ### P-004: Unvalidated Regex in `filter` / `exclude-filter` Panics Mihomo
 - **Root Cause**: `adapter/outboundgroup/groupbase.go` and `parser.go` call `regexp2.MustCompile` on user/profile regex strings. One invalid regex crashes the entire kernel process.
 - **Defense**: Pre-validate regex patterns in `config-engine` AND run `mihomo -t -d <dir> -f <staged_config>` pre-flight validation before activating or hot-reloading any config.
+- Both [groups](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/adapter/outboundgroup/groupbase.go) and [providers](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/adapter/provider/provider.go) split both filter fields at backticks. A whole string can compile even when its individual parts fail. Validate each part separately. [Regex rules](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/rules/common/base.go) can contain commas, including in counted repetitions. Only the last field names the target.
 
 ### P-005: `POST /restart` Is Unsafe on Windows
 - **Root Cause**: `hub/route/restart.go` spawns a detached child before exiting without closing controller listeners or `cache.db` (bbolt exclusive lock on Windows). This races on locks/ports and breaks parent process/Job Object supervision.
@@ -39,14 +40,15 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 - **Root Cause**:
   1. `/memory` intentionally emits `inuse: 0` on tick #0 (`hub/route/server.go:445`).
   2. `/connections?interval=0` or negative panics `time.NewTicker` (`hub/route/connections.go`).
-  3. Server never runs a WS read loop (no Pong/Close handling) and leaks sockets until write failure.
-- **Defense**: Drop/ignore initial `inuse == 0` sample on `/memory`; enforce `interval >= 100`ms on `/connections`; implement client-side read timeout + reconnect backoff + explicit drop cleanup.
+  3. The [log handler](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/hub/route/server.go#L454-L538) waits for matching events and has no WebSocket read loop. Reconnecting every 10 s during normal silence can leave a handler and subscription behind for each abandoned connection until a write fails.
+- Drop the first zero `/memory` sample and enforce `interval >= 100` ms on `/connections`. Apply `Timeouts.idle` only to periodic streams. Default `Timeouts.log_idle` to `None` so a quiet `/logs` socket stays connected. EOF and transport failures still trigger bounded backoff. Dropping the final receiver cancels pending reads, including indefinite log reads.
 
 ### P-008: Windows Power/Sleep & System DNS Blind Spots
 - **Root Cause**:
   1. `component/power/event_windows.go` is dead code (never imported) and mischecks `LazyProc.Call` error return. Mihomo does nothing on Windows sleep/resume.
   2. `dns/system_common.go` has an empty `ResetConnection()`, leaving system DNS stale for 5 minutes after Wi-Fi switches; `dns/system.go` falls back silently to `114.114.114.114` and `8.8.8.8`.
-- **Defense**: Implement native Windows power (`PowerRegisterSuspendResumeNotification` / SCM `SERVICE_CONTROL_POWEREVENT`) and network change (`NotifyIpInterfaceChange` / `NotifyRouteChange2`) monitoring with debounce, actively triggering DNS cache flush / health verification / controlled recovery. Always emit explicit DNS servers rather than relying solely on `system`.
+- Monitor Windows power (`PowerRegisterSuspendResumeNotification` / SCM `SERVICE_CONTROL_POWEREVENT`) and network changes (`NotifyIpInterfaceChange` / `NotifyRouteChange2`). Debounce notifications before DNS flush, health verification and controlled recovery.
+- An IP-only check excludes valid [encrypted and port-qualified upstreams](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/config/config.go#L1138-L1183). Preserve explicit upstreams and their routing fragments. Reject empty lists, whitespace, control characters and any `system` or `system://` entries, including in mixed lists. Validate `default-nameserver` separately because [bootstrap requires an IP host](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/config/config.go#L1388-L1408).
 
 ### P-009: Windows NTP & Process Matching Quirks
 - **Root Cause**:
@@ -61,6 +63,22 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 ### P-011 — Group delay probes can clear a fixed selection
 - The [v1.19.36 group handler](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/hub/route/groups.go) clears the current choice and cached selection for selectable non-selector groups unless the query contains `keep-fixed=true`. This occurs before the probe runs.
 - Require `keep_fixed` in IPC. Forward it explicitly as `keep-fixed`. Use `true` for passive measurements. Serialize probes that clear a selection with other mutations.
+
+### P-012 — Delay timeouts have different integer widths
+- The [single-proxy handler](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/hub/route/proxies.go) parses milliseconds as signed 16-bit integers. The [group handler](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/hub/route/groups.go) accepts signed 32-bit values. Both use `expected` for the status range.
+- Reject zero and out-of-range durations before connecting. Treat a missing or zero proxy delay as unavailable. A probe can also return HTTP 503 with different error bodies or 504 on timeout. Preserve the HTTP status without decoding an error body as a measurement.
+
+### P-013 — Case folding in option decoding
+- Mihomo's [structure decoder](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/common/structure/structure.go) falls back to case-insensitive matching and can replace underscores with hyphens. A policy that checks only literal lowercase spelling can miss a provider path, private key or filter.
+- Resolve YAML merges before checking option names. Reject ambiguous provider field spellings and check normalized names for nested file options and regexes. Restrict filesystem access separately through protected directories and service policy.
+
+### P-014 — Rule patch success does not prove every index was applied
+- The [rules handler](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/hub/route/rules.go) reports disabled state under `extra.disabled` and accepts a JSON object mapping index strings to booleans. It silently skips out-of-range indexes and still returns 204.
+- Reject duplicate changes before serialization. The service must bind indexes to the current rules snapshot and serialize mutations against reload.
+
+### P-015 — Small YAML templates can expand beyond the input limit
+- An alias can duplicate a tree or a large scalar many times. Checking input bytes or counting alias tokens alone does not bound allocations. Even a merge that contributes no new fields can consume resources.
+- Register only completed anchors and charge each subtree before copying it. Limit expansion to 200,000 nodes, 8 MiB of scalar and key data, and 32 levels at the destination. Charge discarded entries too. Reject explicit duplicates and unresolved or recursive references. Resolve [merge precedence](https://yaml.org/type/merge.html) once in Rust, strip top-level `x-*` helpers, then validate the materialized fields and emit at most 8 MiB of plain YAML.
 
 ---
 

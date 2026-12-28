@@ -10,3 +10,13 @@ workspace = true
 
 [dependencies]
 mihomo-contract.workspace = true
+fancy-regex = "0.19"
+getrandom = "0.4"
+hex.workspace = true
+serde_json.workspace = true
+granit-parser = "2.2"
+serde-saphyr = { version = "2.2", default-features = false, features = ["serialize"] }
+sha2 = "0.11"
+tempfile = "3"
+thiserror.workspace = true
+url.workspace = true

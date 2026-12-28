@@ -1,6 +1,6 @@
 # Windows backend architecture
 
-Milestones 1 and 2 implement `mihomo-contract` and `mihomo-platform` for mihomo v1.19.36+ on Rust 1.101, edition 2024. The remaining six crates are scaffolds. The supervision and policy flows below describe their integration points.
+Milestones 1–3 implement `mihomo-contract`, `mihomo-platform`, `mihomo-config` and `mihomo-controller` for mihomo v1.19.36 on Rust 1.101, edition 2024. The remaining four crates are scaffolds. The supervision and policy flows below describe their integration points.
 
 ## Dependency graph
 
@@ -112,6 +112,32 @@ Open one fresh pipe per topic. After hello, send `subscribe` and wait for `subsc
 
 ## Adapter invariants and dependencies
 
+### Profile storage and compilation
+
+[`ProfileStore`](../crates/config/src/store.rs) keeps original UTF-8 YAML bytes by SHA-256 under `<data>/profiles`. The sorted `index.json` maps each validated `ConfigName` to its metadata. A file lock serializes transactions across handles. Import flushes and syncs the content before replacing the index. Replacement and deletion reclaim unreferenced content after commit. An interrupted write can leave an unindexed file. Reads verify the digest. `export_candidate` publishes a compiled candidate by same-directory replacement in a provisioned inbox.
+
+The [YAML reader](../crates/config/src/yaml.rs) accepts one mapping per input, with scalar keys, at most 8 MiB and 300,000 parser events. Each document has its own anchor IDs. The reader resolves aliases and [YAML 1.1 merges](https://yaml.org/type/merge.html) into plain values. Explicit keys take precedence regardless of position. In `<<: [*a, *b]`, the first source wins on conflicts. Merges are shallow. Duplicate explicit keys, unresolved or cyclic aliases, tags and invalid merge sources fail compilation.
+
+The profile and override share an expansion budget of 200,000 nodes and 8 MiB of scalar and key data. Original nodes, retained anchor copies, aliases and discarded merge entries all count. Before copying a subtree, the reader checks its cost and the 32-level depth limit at its destination. The writer caps even escaped output at 8 MiB. Staged YAML contains no anchor, alias or merge syntax.
+
+[`compile`](../crates/config/src/compiler.rs) recursively merges the expanded profile, settings and optional overrides. Sequences and scalars replace their predecessors. The final pass removes top-level `x-*` template helpers before checking the allowlist. Materialized fields still undergo policy and regex checks at every destination.
+
+Explicit `dns.nameserver` lists survive settings, with overrides taking precedence. When absent, the compiler emits `primary_dns` followed by `additional_dns`. If the profile or override selects different upstreams, those runtime IPs supply a missing `default-nameserver` for bootstrap. This keeps plaintext addresses out of encrypted upstream lists. Both lists must be nonempty when present and reject `system`. The service requires `nameserver` in the candidate.
+
+Accepted upstreams include IP literals, IPs with a port, and `udp://`, `tcp://`, `tls://`, `https://` or `quic://` URLs with optional routing or HTTP/3 fragments. Use brackets for IPv6 with a port. The [v1.19.36 DNS parser](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/config/config.go#L1388-L1408) requires an IP host for bootstrap servers, including encrypted URLs.
+
+The service reads at most 8 MiB plus one byte from the verified inbox handle and calls `compile_for_service` with its own `Policy` and a fresh `ControllerInjection`. Both entry points enforce the [same final policy](../crates/config/src/policy.rs). It strips external listeners, UI settings and secrets, rejects unsupported root fields, TLS files and geo sources, and confines explicit provider paths to private relative subtrees. File providers require opt-in and a pinned `providers/` tree. HTTP providers may omit the cache path or use `proxies/`, `rules/` or `providers/`. The service must control those directories and prevent reparse points and links. The compiler checks supplied YAML only. Remote provider contents require separate trust decisions.
+
+`ControllerInjection::named_pipe` and `::loopback` generate 256 random bits per launch. Keep the injection for same-child reloads. Only the service stages controller credentials. Never log staged YAML. Run `-t` against identical bytes in a separate private working directory. Syntax checks with `fancy-regex` cannot guarantee identical behavior in Go's `regexp2`.
+
+### Controller ownership
+
+Create one [`Client`](../crates/controller/src/transport.rs) per child and clone it to share the reload mutex. `Client::named_pipe` takes a `Connector` that reopens and verifies the pipe with `connect_child` on every request and reconnect. The HTTP host is `localhost` and carries no credentials. `Client::loopback` connects only to `127.0.0.1` and sends a sensitive bearer header. The same header rules apply to WebSocket handshakes.
+
+Each request owns its Hyper connection driver and has a 30 s default deadline. The body and WebSocket message limits are 4 MiB. The [stream adapters](../crates/controller/src/streams.rs) keep the latest snapshot or 32 log messages and report dropped items via `RecvError::Lagged`. The service should resume at the latest snapshot after lag and disconnect lagging log subscribers.
+
+`Timeouts.idle` defaults to 10 s for `/traffic` and `/memory`. `/connections` adds its requested interval. `/logs` is event-driven and uses `Timeouts.log_idle`, which defaults to `None`. A quiet log socket stays open until EOF, a close frame, an error or cancellation. Set `Some(duration)` only when a log silence deadline is intentional. All streams retain a handshake deadline and reconnect with delays doubling from 250 ms to 8 s. Dropping the final receiver interrupts connection setup, reads and backoff.
+
 ### Windows adapter boundaries
 
 - Pin the installation and working directories with [`ProtectedDirectory`](../crates/platform/src/paths.rs). Use a fixed local drive and a protected chain owned by SYSTEM, Administrators or TrustedInstaller. On the inbox grant the enrolled SID create-file access only. Read a bounded candidate from `open_inbox` and stage it privately. Each call to `process::spawn` consumes one SHA-256-verified binary. Only service policy supplies launch arguments and environment values. Drain both captured streams concurrently. Run blocking waits off the Tokio executor.
@@ -125,11 +151,22 @@ Open one fresh pipe per topic. After hello, send `subscribe` and wait for `subsc
 
 Build with `cargo test -p mihomo-platform --no-run`. Copy the reported test executable to `DESKTOP-1RDAL33`. In an elevated user session **inside that isolated VM only**, set `MIHOMO_VM_OS_TESTS=1` and run the executable with `--ignored --test-threads=1`. The harness supports interactive execution and PowerShell Direct in Session 0. It needs a loaded user profile, a running own-process service such as Spooler or Windows Search, and an NTFS system drive. Tests exercise protected fixtures at the drive root and under ProgramData, live LAN proxy settings, a temporary Run entry, firewall rules and an installed AppContainer. The job fixture copies the test harness into a private directory and runs only its child test. No external kernel download is needed.
 
+For M3, build with `cargo test -p mihomo-controller --test m3_vm --no-run`. Check the reported executable with `dumpbin /dependents` and copy it as `target/mihomo-m3-vm-tests.exe`. The [VM harness](../crates/controller/tests/m3_vm.rs) requires the supplied `test-assets/mihomo.exe` at `C:\mihomo-test\mihomo.exe` in the guest. The executable and directory must have trusted owners and only Administrators and SYSTEM should have write access. Apply those permissions to children so the two private temporary working directories also pass `ProtectedDirectory::pin`. The harness pins SHA-256 `34b3b52480a079e496e44b0058ad0b29b6e5f3c873970b2764a429837494028a` before each launch. Keep port 27890 available.
+
+Run the following only in elevated PowerShell **inside the isolated VM** after copying the test executable there.
+
+```powershell
+$env:MIHOMO_VM_OS_TESTS = '1'
+.\mihomo-m3-vm-tests.exe --ignored --test-threads=1 --nocapture
+```
+
+The harness compiles an anchored selector and explicit DoH and DoT servers, then runs preflight and the live core in a kill-on-close job with the locked pipe SDDL. It checks version, proxy and group discovery, rules, routing mode, forced reload, DNS flush, connections and three live WebSocket topics. It terminates the job and waits for both process exit and an empty job. TUN and LAN sharing stay disabled.
+
 ### Dependencies
 
 - **Foundation** uses Tokio I/O and timers, Serde and `serde_json` for typed wire data, `thiserror` for stable errors, `uuid` for connection IDs, `url` for parsed sources and `hex` for fixed-width digests.
 - **Windows** uses `windows` for generated bindings and `windows-service` for SCM. Resolve `FOLDERID_LocalAppData` via `SHGetKnownFolderPath` or detect portable `<exe_dir>/data` for user files only. Respect HKCU Run and StartupApproved. Use `INetFwPolicy2` and FirewallAPI network isolation calls for scoped, idempotent changes.
-- **Config** uses `serde-saphyr` with parse limits and `fancy-regex` for preliminary filter/exclude-filter checks. Merge raw YAML → settings → optional overrides → mandatory policy. Force `geo-auto-update: false` and `ntp.write-to-system: false`, strip `external-ui-url`, default `find-process-mode` to `strict` and require explicit DNS. TUN settings require explicit `enable`, default to [`mips`](https://github.com/MetaCubeX/Meta-Docs/blob/main/docs/config/inbound/tun.md) and accept an optional nonzero MTU. Flush temporary files and replace atomically.
-- **Controller** uses Hyper over either transport and `tokio-tungstenite` for streams. Drop the initial zero memory sample, require connection intervals ≥100 ms and bound queues. On idle timeout drop sockets and reconnect with capped backoff. Cancellation releases sockets immediately.
+- **Config** uses `granit-parser` for bounded events, `serde-saphyr` for YAML emission and `fancy-regex` for filter and rule checks. Force `geo-auto-update: false` and `ntp.write-to-system: false`, default `find-process-mode` to `strict` and require explicit DNS upstreams. Always emit `tun.enable`, default to [`mips`](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/constant/tun.go) and accept an optional nonzero MTU. Enabled TUN forces DNS on with `dns-hijack: ["any:53"]`.
+- **Controller** uses Hyper 1 with `hyper-util` and the Tokio adapter of `async-tungstenite` over the injected stream. Drop the initial zero memory sample on each connection and require connection intervals ≥100 ms.
 - **Updater** uses streaming `reqwest` with rustls and `sha2`. Accept only approved HTTPS origins and authenticated manifests. Enforce independent size caps, exact byte count and mandatory SHA-256. Stage on the target volume, stop and wait, back up, atomically replace and health-check. Restore backup and trusted pin on failure. Never use live `/upgrade` or `/upgrade/geo`.
 - **Operations** use `tracing` for redacted structured events and `clap` for typed CLI commands. Host tests are pure. Real OS tests require both `#[ignore]` and `std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1")`, exclusively inside the Hyper-V VM.

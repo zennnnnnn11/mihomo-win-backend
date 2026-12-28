@@ -2,4 +2,42 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compiler;
+mod policy;
+mod regex;
+pub mod store;
+mod yaml;
+
+pub use compiler::{
+    ControllerInjection, Policy, compile, compile_for_service, compile_with_policy,
+};
 pub use mihomo_contract::config::{ConfigName, ProfileMetadata, RuntimeSettings};
+pub use store::{ProfileStore, write_atomic};
+use thiserror::Error;
+
+pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("profile I/O failed")]
+    Io(#[from] std::io::Error),
+    #[error("profile index or content is inconsistent")]
+    CorruptStore,
+    #[error("profile not found")]
+    NotFound,
+    #[error("configuration exceeds the byte limit")]
+    TooLarge,
+    #[error("invalid YAML mapping, alias, merge, duplicate key or expansion limit")]
+    InvalidYaml,
+    #[error("invalid or prohibited configuration field: {0}")]
+    Policy(&'static str),
+    #[error("invalid regular expression at {location}")]
+    InvalidRegex { location: String },
+    #[error("configuration serialization failed")]
+    Encoding,
+}
+
+pub type Result<T> = std::result::Result<T, ConfigError>;
+
+#[cfg(test)]
+mod tests;
