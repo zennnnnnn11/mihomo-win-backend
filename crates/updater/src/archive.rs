@@ -49,7 +49,7 @@ pub(super) fn extract(path: &Path, cap: u64) -> Result<(TempPath, Sha256Digest)>
         return Err(Failure::SourceRejected);
     }
     let mut member = zip.by_index(0).map_err(|_| Failure::Install)?;
-    let name = member.name();
+    let name = member.name().map_err(|_| Failure::SourceRejected)?;
     if !member.is_file()
         || member.encrypted()
         || member.header_start() != 0
@@ -60,12 +60,13 @@ pub(super) fn extract(path: &Path, cap: u64) -> Result<(TempPath, Sha256Digest)>
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         || !(name == "mihomo.exe"
             || (name.starts_with("mihomo-windows-")
-                && Path::new(name)
+                && Path::new(name.as_ref())
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))))
     {
         return Err(Failure::SourceRejected);
     }
+    drop(name);
     let size = member.size();
     if size == 0 || size > cap {
         return Err(Failure::SizeMismatch);
