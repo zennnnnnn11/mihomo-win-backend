@@ -74,8 +74,9 @@ fn cut(text: &str, separator: char) -> (&str, Option<&str>) {
 #[derive(Clone, Copy)]
 pub(super) struct ShareUri<'a> {
     pub(super) user_raw: Option<&'a str>,
-    host: &'a str,
-    port: &'a str,
+    pub(super) host: &'a str,
+    pub(super) port_raw: &'a str,
+    pub(super) path: &'a str,
 }
 
 impl<'a> ShareUri<'a> {
@@ -92,7 +93,7 @@ impl<'a> ShareUri<'a> {
     }
 
     pub(super) fn read(endpoint: &'a str, base64_user_info: bool) -> Option<Self> {
-        let (authority, _) = Self::split_path(endpoint, base64_user_info);
+        let (authority, path) = Self::split_path(endpoint, base64_user_info);
         let (user_raw, address) = authority
             .rsplit_once('@')
             .map_or((None, authority), |(user, address)| (Some(user), address));
@@ -119,7 +120,8 @@ impl<'a> ShareUri<'a> {
         Some(Self {
             user_raw,
             host,
-            port,
+            port_raw: port,
+            path,
         })
     }
 
@@ -128,7 +130,19 @@ impl<'a> ShareUri<'a> {
     }
 
     pub(super) fn port(self) -> Option<i64> {
-        integer(self.port)
+        integer(self.port_raw)
+    }
+
+    pub(super) fn hopping(self) -> (Option<i64>, Option<String>) {
+        let raw = self.port_raw;
+        let port = self.port();
+        if port.is_none()
+            && let Some(i) = raw.find([',', ';', '-'])
+            && i > 0
+        {
+            return (integer(&raw[..i]), Some(raw.replace(';', ",")));
+        }
+        (port, None)
     }
 
     pub(super) fn user_info(self) -> Option<String> {
@@ -237,6 +251,23 @@ impl ShareParameter<'_> {
         integer(&self.scalar())
     }
 
+    pub(super) fn unsigned(&self) -> Option<u64> {
+        let raw = self.scalar();
+        let digits = raw.trim_end_matches('\0');
+        if digits.starts_with('+') {
+            return None;
+        }
+        digits.parse().ok()
+    }
+
+    pub(super) fn seconds(&self) -> Option<i64> {
+        duration(&self.scalar(), false)
+    }
+
+    pub(super) fn milliseconds(&self) -> Option<i64> {
+        duration(&self.scalar(), true)
+    }
+
     pub(super) fn list(&self) -> Vec<String> {
         list(&self.text())
     }
@@ -340,6 +371,90 @@ pub(super) fn integer(value: &str) -> Option<i64> {
         .trim_matches(|c| matches!(c, ' ' | '\t'..='\r'))
         .parse()
         .ok()
+}
+
+// The reference parses an invariant Decimal before unit conversion. Keep
+// the 96-bit coefficient and scale separate so no f64 approximation can turn
+// a fractional duration into a whole tick.
+const MAX_DECIMAL: u128 = (1 << 96) - 1;
+
+fn decimal(value: &str) -> Option<(u128, u32)> {
+    let value = value.trim_end_matches('\0');
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !value.bytes().all(|b| b == b'.' || b.is_ascii_digit())
+        || fraction.contains('.')
+    {
+        return None;
+    }
+    let mut coefficient = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u128>().ok()?
+    };
+    if coefficient > MAX_DECIMAL {
+        return None;
+    }
+    let mut scale = 0;
+    let mut digits = fraction.bytes();
+    while let Some(digit) = digits.next() {
+        let next = coefficient * 10 + u128::from(digit - b'0');
+        if scale == 28 || next > MAX_DECIMAL {
+            if digit > b'5'
+                || (digit == b'5' && (coefficient % 2 == 1 || digits.any(|b| b != b'0')))
+            {
+                coefficient += 1;
+            }
+            break;
+        }
+        coefficient = next;
+        scale += 1;
+    }
+    Some((coefficient, scale))
+}
+
+fn rounded(value: u128, divisor: u128) -> u128 {
+    let (quotient, remainder) = (value / divisor, value % divisor);
+    quotient
+        + u128::from(remainder * 2 > divisor || (remainder * 2 == divisor && quotient % 2 == 1))
+}
+
+pub(super) fn duration(value: &str, milliseconds: bool) -> Option<i64> {
+    let value = value.trim();
+    if let Some(raw) = integer(value) {
+        return Some(raw);
+    }
+    let amount = value.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
+    let (factor, more_scale) = match (&value[amount.len()..], milliseconds) {
+        ("ms", false) => (1, 3),
+        ("ms", true) | ("s", false) => (1, 0),
+        ("s", true) => (1_000, 0),
+        ("m", false) => (60, 0),
+        ("m", true) => (60_000, 0),
+        ("h", false) => (3_600, 0),
+        ("h", true) => (3_600_000, 0),
+        _ => return None,
+    };
+    let negative = amount.starts_with('-');
+    let (coefficient, scale) = decimal(amount.strip_prefix(['+', '-']).unwrap_or(amount))?;
+    let limit = (1_u128 << 63) - u128::from(!negative);
+    if coefficient > limit.saturating_mul(10_u128.pow(scale)) {
+        return None;
+    }
+    let product = coefficient * factor;
+    let scale = scale + more_scale;
+    // Discard only as many decimal places as required by Decimal precision.
+    let mut places = scale.saturating_sub(28);
+    while places < scale && rounded(product, 10_u128.pow(places)) > MAX_DECIMAL {
+        places += 1;
+    }
+    let ticks = rounded(product, 10_u128.pow(places));
+    let divisor = 10_u128.pow(scale - places);
+    if !ticks.is_multiple_of(divisor) {
+        return None;
+    }
+    let count = i128::try_from(ticks / divisor).ok()?;
+    i64::try_from(if negative { -count } else { count }).ok()
 }
 
 pub(super) fn boolean(value: &str) -> Option<bool> {

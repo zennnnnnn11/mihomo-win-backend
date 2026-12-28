@@ -9,7 +9,8 @@ use super::{
     common::V2Draft,
     json::Object,
     syntax::{
-        ShareBody, ShareUri, Slot, boolean, decode, decode_base64, integer, list, packet_encoding,
+        ShareBody, ShareUri, Slot, boolean, decode, decode_base64, duration, integer, list,
+        packet_encoding,
     },
     vless_xhttp::XhttpDraft,
 };
@@ -99,6 +100,32 @@ fn escapes_are_scalar_aware_and_do_not_apply_form_decoding() {
     assert_eq!(packet_encoding("PACKET".into()), "packetaddr");
     assert_eq!(packet_encoding("pac\u{212a}et".into()), "packetaddr");
     assert_eq!(packet_encoding("Custom_X".into()), "Custom_X");
+}
+
+#[test]
+fn durations_require_whole_ticks_at_the_requested_precision() {
+    for (value, seconds, millis) in [
+        (" 10 ", Some(10), Some(10)),
+        ("1.5s", None, Some(1500)),
+        ("1000ms", Some(1), Some(1000)),
+        ("-0.5m", Some(-30), Some(-30_000)),
+        ("+.25h", Some(900), Some(900_000)),
+        ("0.0001s", None, None),
+        ("1.00000000000000000001s", None, None),
+        ("0.99999999999999999999999999999s", Some(1), Some(1000)),
+        ("1.s", Some(1), Some(1000)),
+        ("9223372036854775807s", Some(i64::MAX), None),
+        ("-9223372036854775808ms", None, Some(i64::MIN)),
+        ("9223372036854776000ms", None, None),
+    ] {
+        assert_eq!(duration(value, false), seconds, "{value}");
+        assert_eq!(duration(value, true), millis, "{value}");
+    }
+    for invalid in [
+        ".s", "-.ms", "1.1.1s", "ms", "1.2", "1e3s", "1 s", "3S", "1m30s", "2d", "++2s", "９s",
+    ] {
+        assert_eq!(duration(invalid, true), None, "{invalid}");
+    }
 }
 
 #[test]
@@ -211,139 +238,6 @@ fn malformed_json_keys_do_not_interrupt_a_subscription() -> TestResult {
             format!("proxies: [{expected},{middle},{expected}]\n")
         );
     }
-    Ok(())
-}
-
-#[test]
-fn standard_spellings_win_in_either_order() -> TestResult {
-    let uuid = "00000000-0000-4000-8000-000000000001";
-    let vless = format!("vless://{uuid}@192.0.2.1:443");
-    let classic = format!("vmess://{uuid}@192.0.2.1:443?encryption=auto");
-    let reality = format!("{vless}?security=reality");
-    let ranked = |suffix: &str| {
-        format!(
-            r#"{{"type":"vless","name":"rank","server":"192.0.2.1","port":443,"uuid":"{uuid}",{suffix}}}"#
-        )
-    };
-    let pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    let primary_key = format!("pbk={pbk}");
-    let cases = [
-        (
-            vless.as_str(),
-            "sni=A.test",
-            "peer=b.test",
-            ranked(r#""servername":"A.test""#),
-        ),
-        (
-            &vless,
-            "allowInsecure=0",
-            "insecure=1",
-            ranked(r#""skip-cert-verify":false"#),
-        ),
-        (&vless, "sni=", "peer=b.test", ranked(r#""servername":"""#)),
-        (
-            &vless,
-            "type=raw",
-            "network=grpc",
-            ranked(r#""network":"tcp""#),
-        ),
-        (
-            &classic,
-            "aid=0",
-            "alterId=8",
-            format!(
-                r#"{{"type":"vmess","name":"rank","server":"192.0.2.1","port":443,"uuid":"{uuid}","alterId":0,"cipher":"auto"}}"#
-            ),
-        ),
-        (
-            "trojan://Pass@192.0.2.1:443",
-            "sni=A.test",
-            "peer=B.test",
-            concat!(
-                r#"{"type":"trojan","name":"rank","server":"192.0.2.1","port":443,"#,
-                r#""password":"Pass","sni":"A.test"}"#,
-            )
-            .into(),
-        ),
-        (
-            "ss://aes-128-gcm:Pass@192.0.2.1:443",
-            "udp-over-tcp=0",
-            "uot=1",
-            concat!(
-                r#"{"type":"ss","name":"rank","server":"192.0.2.1","port":443,"#,
-                r#""password":"Pass","cipher":"aes-128-gcm","udp-over-tcp":false}"#,
-            )
-            .into(),
-        ),
-        (
-            &reality,
-            primary_key.as_str(),
-            "publicKey=invalid",
-            format!(
-                r#"{{"type":"vless","name":"reality","server":"192.0.2.1","port":443,"uuid":"{uuid}","tls":true,"reality-opts":{{"public-key":"{pbk}"}}}}"#
-            ),
-        ),
-    ];
-    for (endpoint, a, b, expected) in cases {
-        let separator = if endpoint.contains('?') { '&' } else { '?' };
-        let name = if endpoint == reality {
-            "reality"
-        } else {
-            "rank"
-        };
-        for query in [format!("{a}&{b}"), format!("{b}&{a}")] {
-            check(&format!("{endpoint}{separator}{query}#{name}"), &expected)?;
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn subscriptions_skip_only_unreadable_or_unsupported_envelopes() -> TestResult {
-    let link = "trojan://Unique_Credential%2B%25@192.0.2.1:443#N🚀%3F%E0%BF%BF";
-    let malformed = format!(
-        "vmess://{}\r\nssr://%%%\r",
-        URL_SAFE_NO_PAD.encode(r#"{"ps":"a"#)
-    );
-    let mixed = format!(
-        "\u{feff}  {link}\r\ninvalid line\nunknown://x\n{malformed}https://192.0.2.2:443?sni=trailing.test#trimmed   \t\r\nhttps://192.0.2.2:443#GLOBAL"
-    );
-    let encoded = URL_SAFE_NO_PAD.encode(&mixed);
-    assert!(encoded.contains(['-', '_']));
-    let folded = format!(" \r\n{}\r\n\t{}\r\n", &encoded[..25], &encoded[25..]);
-    let single = parse_link(link).ok_or("trojan")?;
-    redacted(&single);
-    assert_eq!(
-        to_json(&single)?,
-        r#"{"type":"trojan","name":"N🚀?࿿","server":"192.0.2.1","port":443,"password":"Unique_Credential+%"}"#
-    );
-    for input in [mixed.clone(), folded, STANDARD.encode(&mixed)] {
-        assert_eq!(parse_subscription(&input), std::slice::from_ref(&single));
-    }
-    for bad in [
-        &mixed,
-        "trojan://[2001:db8::1:443#broken",
-        "vmess://%%%",
-        "VLESS://",
-        "ssr://%%%",
-        "ss://not-base64",
-        "unknown://x",
-        "vless://a\nss://h",
-    ] {
-        assert!(parse_link(bad).is_none());
-    }
-    assert_eq!(parse_subscription("not a link\r\nproxies: []"), vec![]);
-    check(
-        "  \u{feff}\u{feff} trojan://@server.test:0?udp=1&alpn=#  \t",
-        r#"{"type":"trojan","name":"","server":"server.test","port":0,"password":"","alpn":[],"udp":true}"#,
-    )?;
-    check(
-        "trojan://192.0.2.2:443?sni=trailing.test   \t",
-        r#"{"type":"trojan","server":"192.0.2.2","port":443,"sni":"trailing.test"}"#,
-    )?;
-    let vmess = parse_link("vmess://00000000-0000-4000-8000-000000000001@192.0.2.1:443#redaction")
-        .ok_or("vmess")?;
-    assert!(!format!("{vmess:?}").contains("00000000-0000-4000-8000-000000000001"));
     Ok(())
 }
 

@@ -1,5 +1,11 @@
 //! Strongly typed outbound configuration for mihomo v1.19.36.
 //!
+//! [`parse_link`] reads one URI and [`parse_subscription`] expands a plain
+//! or Base64 subscription. They support VLESS, `VMess`, Trojan, Shadowsocks,
+//! `ShadowsocksR`, Hysteria, Hysteria 2 (including realm), TUIC, `AnyTLS`,
+//! SOCKS5, HTTP(S), Mieru, `WireGuard` and Naive. See [`parse_link`] for all
+//! scheme aliases, including `naive+https` and `naive+quic`.
+//!
 //! Use `None` to omit a key and `Some` to send a value, including an empty one.
 //! Models can represent incomplete configurations. The Go decoder enforces
 //! required fields and constructors validate combinations. Serialized documents
