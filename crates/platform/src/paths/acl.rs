@@ -52,7 +52,9 @@ fn allowed(scope: &Scope<'_>, sid: &str, mask: u32) -> bool {
         forbidden |= (FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA).0;
         match scope {
             // On a file these two creation bits mean write and append data.
-            Scope::Candidate(owner) if *owner == sid => {}
+            // Atomic replacement needs DELETE on the enrolled user's leaf.
+            // The checked live handle denies both write and delete sharing.
+            Scope::Candidate(owner) if *owner == sid => forbidden &= !DELETE.0,
             Scope::Directory(Some(owner)) if *owner == sid => forbidden |= FILE_ADD_SUBDIRECTORY.0,
             _ => forbidden |= (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY).0,
         }
@@ -158,6 +160,9 @@ mod tests {
             }
         }
         assert!(allowed(&Scope::Candidate(owner), owner, FILE_ADD_FILE.0));
+        assert!(allowed(&Scope::Candidate(owner), owner, DELETE.0));
+        assert!(!allowed(&Scope::Candidate(owner), "S-1-1-0", DELETE.0));
+        assert!(!allowed(&Scope::Directory(Some(owner)), owner, DELETE.0));
     }
 
     #[test]

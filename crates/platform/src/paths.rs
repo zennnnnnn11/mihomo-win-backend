@@ -285,6 +285,54 @@ pub fn open_inbox(directory: &Path, owner_sid: &str, name: &ConfigName) -> Resul
     Ok(file)
 }
 
+/// Publish a per-user candidate in the provisioned create-only directory.
+/// Elevated tokens can otherwise create files owned by Administrators. The
+/// enrolled user needs DELETE on the leaf for subsequent atomic replacement.
+///
+/// # Errors
+/// Propagates creation, owner/DACL, sync and atomic rename failures.
+pub fn publish_inbox(directory: &Path, name: &ConfigName, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use windows::Win32::{
+        Security::{
+            DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+        },
+        Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC, WRITE_OWNER},
+    };
+    let owner = crate::pipe::current_user_sid()?;
+    let descriptor = crate::native::security_descriptor(&format!(
+        "O:{owner}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRSD;;;{owner})"
+    ))?;
+    let mut tmp = tempfile::Builder::new().make_in(directory, |path| {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .access_mode((FILE_GENERIC_WRITE | WRITE_DAC | WRITE_OWNER).0)
+            .open(path)
+    })?;
+    // SAFETY: The descriptor and exclusively created file remain live. Set
+    // security by handle before writing any potentially confidential data.
+    unsafe {
+        SetKernelObjectSecurity(
+            handle(tmp.as_file()),
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR(descriptor.0),
+        )?;
+    }
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    // This file has no temporary attribute. TempPath::persist would require
+    // FILE_WRITE_ATTRIBUTES on the sealed leaf to clear that attribute.
+    let mut path = tmp.into_temp_path();
+    std::fs::rename(&path, directory.join(name))?;
+    path.disable_cleanup(true);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

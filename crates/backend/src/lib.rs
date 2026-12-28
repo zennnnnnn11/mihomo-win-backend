@@ -2,9 +2,63 @@
 
 #![forbid(unsafe_code)]
 
-pub use mihomo_config::{ConfigName, ProfileMetadata, RuntimeSettings};
-pub use mihomo_contract::{controller, lifecycle, update};
-pub use mihomo_platform::status as windows;
+mod commands;
+mod facade;
+mod monitor;
+mod rpc;
+mod state;
+mod streams;
+
+pub use facade::Backend;
+pub use mihomo_config::{
+    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, RuntimeSettings,
+};
+pub use mihomo_contract::{config, controller, ipc::ErrorCode, lifecycle, update, windows};
+pub use mihomo_platform::{Error as PlatformError, monitor::Event, proxy::WinInetBackend};
+pub use rpc::{AppContainerId, LoopbackEntry, ServiceTransport};
+pub use state::{BackendConfig, Settings};
+pub use streams::Subscription;
 
 /// Protocol version required by this backend build.
 pub const IPC_VERSION: u16 = mihomo_contract::ipc::VERSION;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Platform(#[from] PlatformError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("backend I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid backend state: {0}")]
+    State(#[from] serde_json::Error),
+    #[error("another session or lifecycle transaction is active")]
+    Busy,
+    #[error("service rejected operation: {0}")]
+    Service(#[from] ErrorCode),
+    #[error(transparent)]
+    Frame(#[from] mihomo_contract::ipc::FrameError),
+    #[error(transparent)]
+    Protocol(#[from] mihomo_contract::ipc::SessionError),
+    #[error("service disconnected")]
+    Disconnected,
+    #[error("operation may have committed, check status before retrying: {0}")]
+    Ambiguous(#[source] Box<Self>),
+    #[error("stale AppContainer ID, enumerate again")]
+    StaleAppContainer,
+    #[error("no active profile")]
+    NoProfile,
+    #[error("running profile has no confirmed mixed listener")]
+    NoListener,
+    #[error("invalid proxy bypass list")]
+    InvalidBypass,
+    #[error("stream closed or subscriber lagged")]
+    StreamClosed,
+    #[error("background task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+#[cfg(test)]
+mod tests;

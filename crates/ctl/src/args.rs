@@ -1,0 +1,348 @@
+use clap::{Args, Parser, Subcommand};
+use mihomo_backend::{
+    ConfigName, RuntimeSettings,
+    config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
+    controller::{ConnectionId, ConnectionIntervalMs, DnsRecordType, RuleChange},
+    update::Asset,
+};
+use serde_json::Value;
+use std::{
+    net::IpAddr,
+    num::{NonZeroU16, NonZeroUsize},
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "mihomo-ctl",
+    version,
+    about = "Manage the Windows Mihomo backend",
+    arg_required_else_help = true
+)]
+pub(crate) struct Cli {
+    #[arg(long, global = true)]
+    pub service_name: Option<String>,
+    #[arg(long, global = true)]
+    pub pipe_name: Option<String>,
+    #[arg(long, global = true)]
+    pub data_dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    pub inbox_dir: Option<PathBuf>,
+    /// Emit compact JSON. Streams emit one JSON object per line.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[arg(long, hide = true)]
+    pub silent: bool,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Status,
+    #[command(subcommand)]
+    Profile(Profile),
+    #[command(subcommand)]
+    Settings(Settings),
+    #[command(subcommand)]
+    Core(Core),
+    #[command(subcommand)]
+    Proxy(Proxy),
+    #[command(subcommand)]
+    Rules(Rules),
+    #[command(subcommand)]
+    Connections(Connections),
+    #[command(subcommand)]
+    Dns(Dns),
+    Stream {
+        #[command(subcommand)]
+        topic: Topic,
+        #[arg(long, global = true)]
+        count: Option<NonZeroUsize>,
+    },
+    #[command(subcommand)]
+    Sysproxy(Sysproxy),
+    #[command(subcommand)]
+    Autostart(Autostart),
+    #[command(subcommand)]
+    Firewall(Firewall),
+    #[command(subcommand)]
+    Uwp(Uwp),
+    #[command(subcommand)]
+    Update(Update),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Profile {
+    List,
+    Import {
+        name: ConfigName,
+        display_name: String,
+        file: PathBuf,
+    },
+    Show {
+        name: ConfigName,
+    },
+    Rename {
+        name: ConfigName,
+        display_name: String,
+    },
+    Delete {
+        name: ConfigName,
+    },
+    Compile {
+        name: ConfigName,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Settings {
+    Show,
+    Set(Patch),
+    SetOverride {
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+fn mode(s: &str) -> Result<RoutingMode, serde_json::Error> {
+    serde_json::from_value(Value::from(s))
+}
+fn level(s: &str) -> Result<LogLevel, serde_json::Error> {
+    serde_json::from_value(Value::from(s))
+}
+fn process(s: &str) -> Result<FindProcessMode, serde_json::Error> {
+    serde_json::from_value(Value::from(s))
+}
+fn stack(s: &str) -> Result<TunStack, serde_json::Error> {
+    serde_json::from_value(Value::from(s))
+}
+fn record(s: &str) -> Result<DnsRecordType, serde_json::Error> {
+    serde_json::from_value(Value::from(s.to_ascii_uppercase()))
+}
+fn interval(s: &str) -> Result<ConnectionIntervalMs, String> {
+    s.parse::<u32>()
+        .map_err(|e| e.to_string())?
+        .try_into()
+        .map_err(|e: mihomo_backend::controller::IntervalTooShort| e.to_string())
+}
+
+#[derive(Args)]
+pub(crate) struct Patch {
+    #[arg(long)]
+    mixed_port: Option<NonZeroU16>,
+    #[arg(long)]
+    primary_dns: Option<IpAddr>,
+    /// Comma-separated IPs. Specify without a value to clear.
+    #[arg(long, num_args=0.., value_delimiter=',')]
+    additional_dns: Option<Vec<IpAddr>>,
+    #[arg(long, value_parser=mode)]
+    mode: Option<RoutingMode>,
+    #[arg(long, value_parser=level)]
+    log_level: Option<LogLevel>,
+    #[arg(long, value_parser=process)]
+    find_process_mode: Option<FindProcessMode>,
+    #[arg(long)]
+    allow_lan: Option<bool>,
+    #[arg(long)]
+    ipv6: Option<bool>,
+    #[arg(long)]
+    tun_enable: Option<bool>,
+    #[arg(long, value_parser=stack)]
+    tun_stack: Option<TunStack>,
+    #[arg(long)]
+    tun_auto_route: Option<bool>,
+    #[arg(long)]
+    tun_strict_route: Option<bool>,
+    #[arg(long)]
+    tun_mtu: Option<NonZeroU16>,
+    #[arg(long)]
+    proxy_bypass: Option<String>,
+}
+
+impl Patch {
+    pub(crate) fn apply(self, r: &mut RuntimeSettings, bypass: &mut String) {
+        if let Some(v) = self.mixed_port {
+            r.mixed_port = v;
+        }
+        if let Some(v) = self.primary_dns {
+            r.primary_dns = v;
+        }
+        if let Some(v) = self.additional_dns {
+            r.additional_dns = v;
+        }
+        if let Some(v) = self.mode {
+            r.mode = v;
+        }
+        if let Some(v) = self.log_level {
+            r.log_level = v;
+        }
+        if let Some(v) = self.find_process_mode {
+            r.find_process_mode = v;
+        }
+        if let Some(v) = self.allow_lan {
+            r.allow_lan = v;
+        }
+        if let Some(v) = self.ipv6 {
+            r.ipv6 = v;
+        }
+        if let Some(v) = self.tun_enable {
+            r.tun.enable = v;
+        }
+        if let Some(v) = self.tun_stack {
+            r.tun.stack = v;
+        }
+        if let Some(v) = self.tun_auto_route {
+            r.tun.auto_route = v;
+        }
+        if let Some(v) = self.tun_strict_route {
+            r.tun.strict_route = v;
+        }
+        if let Some(v) = self.tun_mtu {
+            r.tun.mtu = Some(v);
+        }
+        if let Some(v) = self.proxy_bypass {
+            *bypass = v;
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Core {
+    Validate { name: ConfigName },
+    Start { name: Option<ConfigName> },
+    Reload { name: Option<ConfigName> },
+    Restart,
+    Stop,
+    Version,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Proxy {
+    List,
+    Groups,
+    Select {
+        group: String,
+        proxy: String,
+    },
+    Unfix {
+        group: String,
+    },
+    Delay {
+        proxy: String,
+    },
+    GroupDelay {
+        group: String,
+        #[arg(long)]
+        keep_fixed: bool,
+    },
+    Mode {
+        #[arg(value_parser=mode)]
+        mode: RoutingMode,
+    },
+}
+
+fn rule(s: &str) -> Result<RuleChange, &'static str> {
+    let (index, value) = s.split_once(':').ok_or("expected index:bool")?;
+    Ok(RuleChange {
+        index: index.parse().map_err(|_| "invalid rule index")?,
+        disabled: value.parse().map_err(|_| "expected true or false")?,
+    })
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Rules {
+    List,
+    SetDisabled {
+        #[arg(required=true, value_parser=rule)]
+        changes: Vec<RuleChange>,
+    },
+}
+#[derive(Subcommand)]
+pub(crate) enum Connections {
+    List,
+    Close { id: ConnectionId },
+    CloseAll,
+}
+#[derive(Subcommand)]
+pub(crate) enum Dns {
+    Query {
+        name: String,
+        #[arg(value_parser=record, value_name="TYPE")]
+        record_type: DnsRecordType,
+    },
+    Flush,
+    FlushFakeip,
+}
+#[derive(Subcommand)]
+pub(crate) enum Topic {
+    Traffic,
+    Memory,
+    Connections {
+        #[arg(long, default_value="1000", value_name="MS", value_parser=interval)]
+        interval: ConnectionIntervalMs,
+    },
+    Logs {
+        #[arg(long,default_value="info",value_parser=level)]
+        level: LogLevel,
+    },
+    Lifecycle,
+}
+#[derive(Subcommand)]
+pub(crate) enum Sysproxy {
+    Status,
+    Enable,
+    Disable,
+    Recover,
+}
+#[derive(Subcommand)]
+pub(crate) enum Autostart {
+    Status,
+    Enable,
+    Disable,
+}
+#[derive(Subcommand)]
+pub(crate) enum Firewall {
+    Status,
+    Apply,
+    Remove,
+}
+#[derive(Subcommand)]
+pub(crate) enum Uwp {
+    List,
+    /// Use the package SID printed as id by uwp list.
+    Set {
+        id: String,
+        #[arg(action=clap::ArgAction::Set)]
+        exempt: bool,
+    },
+}
+fn asset(s: &str) -> Result<Asset, &'static str> {
+    Ok(match s {
+        "core" => Asset::Core,
+        "geo-ip" => Asset::GeoIp,
+        "geo-site" => Asset::GeoSite,
+        "country-mmdb" => Asset::CountryMmdb,
+        "asn-mmdb" => Asset::AsnMmdb,
+        _ => Asset::Mrs {
+            key: s
+                .strip_prefix("mrs:")
+                .ok_or("unknown asset")?
+                .parse()
+                .map_err(|_| "invalid MRS key")?,
+        },
+    })
+}
+#[derive(Subcommand)]
+pub(crate) enum Update {
+    Status,
+    Trigger {
+        #[arg(value_parser=asset)]
+        asset: Asset,
+    },
+}
+
+#[cfg(test)]
+mod tests;

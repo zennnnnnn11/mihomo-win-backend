@@ -1,0 +1,268 @@
+use crate::config::{FindProcessMode, LogLevel, RoutingMode, TunSettings};
+use crate::{
+    ConfigName, Error, MAX_CONFIG_BYTES, Result, RuntimeSettings, WinInetBackend,
+    windows::{ProxyOwnership, ProxySettings, SystemProxyStatus},
+};
+use mihomo_config::{ProfileStore, write_atomic};
+use mihomo_platform::{paths, pipe, proxy::SystemProxyManager};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    net::Ipv4Addr,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone, Debug)]
+pub struct BackendConfig {
+    pub service_name: String,
+    pub pipe_name: String,
+    pub data_dir: PathBuf,
+    pub inbox_dir: PathBuf,
+    pub autostart_name: String,
+    pub autostart_exe: PathBuf,
+    pub single_instance_name: Option<String>,
+}
+
+impl BackendConfig {
+    /// Installed or portable user data and an administrator-provisioned inbox.
+    /// # Errors
+    /// Propagates Known Folder and executable lookup errors.
+    pub fn discover() -> Result<Self> {
+        Ok(Self {
+            service_name: "MihomoWinService".into(),
+            pipe_name: pipe::SERVICE_PIPE.into(),
+            data_dir: paths::user_data()?,
+            inbox_dir: paths::program_data()?.join("Mihomo").join("inbox"),
+            autostart_name: "Mihomo".into(),
+            autostart_exe: std::env::current_exe()?,
+            single_instance_name: None,
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub runtime: RuntimeSettings,
+    pub active_profile: Option<ConfigName>,
+    /// Last confirmed listener, independent of edits awaiting reload.
+    #[serde(default)]
+    pub active_port: Option<NonZeroU16>,
+    pub override_yaml: Option<String>,
+    pub system_proxy_enabled: bool,
+    pub system_proxy_bypass: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            runtime: RuntimeSettings {
+                mixed_port: NonZeroU16::new(7890).unwrap_or(NonZeroU16::MIN),
+                primary_dns: Ipv4Addr::new(1, 1, 1, 1).into(),
+                additional_dns: Vec::new(),
+                mode: RoutingMode::Rule,
+                log_level: LogLevel::Info,
+                find_process_mode: FindProcessMode::Strict,
+                allow_lan: false,
+                ipv6: false,
+                tun: TunSettings::default(),
+            },
+            active_profile: None,
+            active_port: None,
+            override_yaml: None,
+            system_proxy_enabled: false,
+            system_proxy_bypass: concat!(
+                "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;",
+                "172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;",
+                "172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>"
+            )
+            .into(),
+        }
+    }
+}
+
+pub(crate) struct Data<B> {
+    pub(crate) config: BackendConfig,
+    pub(crate) profiles: ProfileStore,
+    pub(crate) inet: B,
+    pub(crate) publish: fn(&Path, &ConfigName, &[u8]) -> Result<()>,
+    pub(crate) verify_listener: fn(NonZeroU16) -> Result<()>,
+    pub(crate) shutting_down: AtomicBool,
+}
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+impl<B: WinInetBackend + Clone> Data<B> {
+    // Never hold the state/journal lock across an await. The separate lifecycle
+    // lease excludes competing exports without blocking emergency restoration.
+    pub(crate) fn lease(&self) -> Result<File> {
+        let lock = lock_file(&self.config.data_dir.join("lifecycle.lock"))?;
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => Error::Busy,
+            fs::TryLockError::Error(e) => Error::Io(e),
+        })?;
+        Ok(lock)
+    }
+
+    fn lock(&self) -> Result<File> {
+        let lock = lock_file(&self.config.data_dir.join("backend.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.config.data_dir.join("backend-state.json")
+    }
+
+    pub(crate) fn settings(&self) -> Result<Settings> {
+        match File::open(self.path()) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take((MAX_CONFIG_BYTES * 8) as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_CONFIG_BYTES * 8 {
+                    return Err(crate::ConfigError::TooLarge.into());
+                }
+                Ok(serde_json::from_slice(&bytes)?)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn save(&self, s: &Settings) -> Result<()> {
+        if s.system_proxy_bypass.contains('\0') || s.system_proxy_bypass.len() > 32767 {
+            return Err(Error::InvalidBypass);
+        }
+        let bytes = serde_json::to_vec(s)?;
+        if bytes.len() > MAX_CONFIG_BYTES * 8 {
+            return Err(crate::ConfigError::TooLarge.into());
+        }
+        Ok(write_atomic(&self.path(), &bytes)?)
+    }
+
+    pub(crate) fn edit(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
+        let _lock = self.lock()?;
+        let mut s = self.settings()?;
+        f(&mut s)?;
+        self.save(&s)?;
+        Ok(s)
+    }
+
+    pub(crate) fn compile(&self, name: &ConfigName) -> Result<String> {
+        let s = self.settings()?;
+        Ok(mihomo_config::compile(
+            &self.profiles.read_raw(name)?,
+            &s.runtime,
+            s.override_yaml.as_deref().map(str::as_bytes),
+        )?)
+    }
+
+    fn manager(&self) -> Result<SystemProxyManager<B>> {
+        Ok(SystemProxyManager::new(
+            self.inet.clone(),
+            self.config.data_dir.join("proxy-journal.json"),
+            None,
+        )?)
+    }
+
+    pub(crate) fn status(&self) -> Result<SystemProxyStatus> {
+        let _lock = self.lock()?;
+        Ok(self.manager()?.status()?)
+    }
+
+    pub(crate) fn ownership(&self) -> Result<ProxyOwnership> {
+        let _lock = self.lock()?;
+        Ok(self.manager()?.ownership())
+    }
+
+    pub(crate) fn restore(&self, forget: bool) -> Result<ProxyOwnership> {
+        let _lock = self.lock()?;
+        let mut manager = self.manager()?;
+        let recovery = manager.recover();
+        // Always attempt recovery even if the preferences file is unreadable.
+        // Keep an explicit opt-out even if the OS needs a later restore retry.
+        if forget || matches!(recovery, Ok(ProxyOwnership::ExternallyChanged)) {
+            let save = self.settings().and_then(|mut s| {
+                s.system_proxy_enabled = false;
+                self.save(&s)
+            });
+            if let Err(error) = save {
+                if let Err(e) = recovery {
+                    tracing::error!(error=%e, "proxy restoration remains pending");
+                }
+                return Err(error);
+            }
+        }
+        Ok(recovery?)
+    }
+
+    pub(crate) fn apply(&self, config: &ConfigName, explicit: bool) -> Result<()> {
+        let _lock = self.lock()?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(Error::Disconnected);
+        }
+        let mut s = self.settings()?;
+        if !explicit && !s.system_proxy_enabled {
+            self.manager()?.recover()?;
+            return Ok(());
+        }
+        let port = s
+            .active_port
+            .filter(|_| s.active_profile.as_ref() == Some(config))
+            .ok_or(Error::NoListener)?;
+        let mut manager = self.manager()?;
+        let status = manager.status()?;
+        if status.ownership == ProxyOwnership::ExternallyChanged {
+            manager.recover()?;
+            s.system_proxy_enabled = false;
+            self.save(&s)?;
+            return Err(crate::PlatformError::Conflict("proxy changed externally").into());
+        }
+        if matches!(
+            status.ownership,
+            ProxyOwnership::Pending | ProxyOwnership::RestorePending
+        ) {
+            manager.recover()?;
+            return Err(crate::PlatformError::Conflict("recovered pending proxy change").into());
+        }
+        let intended = ProxySettings {
+            flags: 3, // PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
+            server: Some(format!("127.0.0.1:{port}")),
+            bypass: Some(s.system_proxy_bypass.clone()),
+            auto_config_url: status.current.auto_config_url.clone(),
+        };
+        if explicit || status.ownership != ProxyOwnership::Owned || status.current != intended {
+            (self.verify_listener)(port)?;
+        }
+        let commit = if status.ownership == ProxyOwnership::Owned {
+            manager.replace_owned(intended)
+        } else {
+            manager.enable(intended)
+        };
+        if manager.ownership() == ProxyOwnership::ExternallyChanged {
+            s.system_proxy_enabled = false;
+            self.save(&s)?;
+        }
+        commit?;
+        if explicit && !s.system_proxy_enabled {
+            s.system_proxy_enabled = true;
+            if let Err(error) = self.save(&s) {
+                manager.recover()?;
+                return Err(error);
+            }
+        }
+        manager.handoff();
+        Ok(())
+    }
+}

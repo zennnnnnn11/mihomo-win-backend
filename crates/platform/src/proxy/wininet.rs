@@ -19,6 +19,7 @@ use windows::{
 };
 
 /// Current user's `WinINet` settings. Never use from the service.
+#[derive(Clone, Copy)]
 pub struct WinInet;
 
 fn options(flags: INTERNET_PER_CONN) -> [INTERNET_PER_CONN_OPTIONW; 4] {

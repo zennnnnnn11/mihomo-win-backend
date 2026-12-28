@@ -34,6 +34,10 @@ struct ProxyJournal {
     connection: Option<String>,
     previous: ProxySettings,
     intended: ProxySettings,
+    // Both endpoints are ours across a live port change, including a crash
+    // between writing the pending journal and calling InternetSetOption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacing: Option<ProxySettings>,
     state: ProxyOwnership,
 }
 
@@ -144,25 +148,61 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
                 "recover or disable current proxy transaction first",
             ));
         }
-        let mut entry = ProxyJournal {
+        self.commit(ProxyJournal {
             connection: self.connection.clone(),
             previous: self.current()?,
             intended,
+            replacing: None,
             state: ProxyOwnership::Pending,
-        };
+        })
+    }
+
+    /// Change an owned endpoint in one OS write, retaining the original snapshot.
+    ///
+    /// # Errors
+    /// Refuses lost ownership. An uncertain write recovers either owned endpoint.
+    pub fn replace_owned(&mut self, intended: ProxySettings) -> Result<()> {
+        let entry = self
+            .entry
+            .as_ref()
+            .filter(|_| self.state == ProxyOwnership::Owned)
+            .ok_or(Error::Conflict("proxy is not owned"))?;
+        if entry.intended == intended {
+            return self.enable(intended);
+        }
+        self.commit(ProxyJournal {
+            connection: self.connection.clone(),
+            previous: entry.previous.clone(),
+            replacing: Some(entry.intended.clone()),
+            intended,
+            state: ProxyOwnership::Pending,
+        })
+    }
+
+    /// Transfer recovery responsibility to the next journal reader (e.g. a CLI
+    /// command or a supervisor). Only committed transactions can be handed off.
+    pub fn handoff(mut self) {
+        if self.state == ProxyOwnership::Owned {
+            self.restore_on_drop = false;
+        }
+    }
+
+    fn commit(&mut self, mut entry: ProxyJournal) -> Result<()> {
         entry.save(&self.path)?;
         self.state = entry.state;
         self.entry = Some(entry.clone());
         // We haven't written anything yet. Even an exact match with our intended
         // settings at this point belongs to another writer.
         match self.current() {
-            Ok(current) if current == entry.previous => {}
+            Ok(current) if &current == entry.replacing.as_ref().unwrap_or(&entry.previous) => {}
             Ok(_) => {
                 self.relinquish(ProxyOwnership::ExternallyChanged)?;
                 return Err(Error::Conflict("proxy changed before apply"));
             }
             Err(error) => {
-                self.relinquish(ProxyOwnership::Unowned)?;
+                if entry.replacing.is_none() {
+                    self.relinquish(ProxyOwnership::Unowned)?;
+                }
                 return Err(error);
             }
         }
@@ -173,6 +213,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
                 return Err(Error::Verification("proxy apply"));
             }
             entry.state = ProxyOwnership::Owned;
+            entry.replacing = None;
             entry.save(&self.path)
         })();
         if let Err(error) = result {
@@ -212,7 +253,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         if current == entry.previous {
             return self.relinquish(ProxyOwnership::Unowned);
         }
-        if current != entry.intended {
+        if current != entry.intended && entry.replacing.as_ref() != Some(&current) {
             return self.relinquish(ProxyOwnership::ExternallyChanged);
         }
         self.backend
@@ -220,7 +261,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         let actual = self.backend.query(self.connection.as_deref())?;
         if actual == entry.previous {
             self.relinquish(ProxyOwnership::Unowned)
-        } else if actual != entry.intended {
+        } else if actual != entry.intended && entry.replacing.as_ref() != Some(&actual) {
             self.relinquish(ProxyOwnership::ExternallyChanged)
         } else {
             Err(Error::Verification("proxy restore"))

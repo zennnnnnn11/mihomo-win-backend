@@ -23,7 +23,7 @@ pub enum ServiceError {
     #[error("supervisor failed to shut down cleanly")]
     Supervisor,
     #[error(
-        "usage: run-service|run-console --policy PATH | install --name NAME --policy PATH | uninstall --name NAME"
+        "usage: run-service|run-console --policy PATH | install --name NAME --policy PATH [--auto-start] | uninstall --name NAME"
     )]
     Usage,
 }

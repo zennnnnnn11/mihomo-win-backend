@@ -25,6 +25,7 @@ mihomo-controller = { path = "crates/controller" }
 mihomo-updater = { path = "crates/updater" }
 mihomo-backend = { path = "crates/backend" }
 
+clap = { version = "4", features = ["derive"] }
 hex = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

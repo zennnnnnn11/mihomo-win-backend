@@ -181,7 +181,7 @@ fn run(
     })
 }
 
-fn install(name: &str, policy: &Path) -> Result<()> {
+fn install(name: &str, policy: &Path, start_type: ServiceStartType) -> Result<()> {
     let ctx = Context::load(policy)?;
     if name != ctx.policy.service_name {
         return Err(ServiceError::Policy);
@@ -202,7 +202,7 @@ fn install(name: &str, policy: &Path) -> Result<()> {
             name: name.into(),
             display_name: name.into(),
             service_type: ServiceType::OWN_PROCESS,
-            start_type: ServiceStartType::OnDemand,
+            start_type,
             error_control: ServiceErrorControl::Normal,
             executable_path: exe,
             launch_arguments: vec!["run-service".into(), "--policy".into(), policy.into()],
@@ -279,8 +279,15 @@ pub fn execute(args: &[OsString]) -> Result<()> {
             let (_tx, rx) = mpsc::unbounded_channel();
             run(Context::load(Path::new(path))?, None, rx)
         }
-        [cmd, n, name, p, path] if cmd == "install" && n == "--name" && p == "--policy" => {
-            install(name.to_str().ok_or(usage)?, Path::new(path))
+        [cmd, n, name, p, path, options @ ..]
+            if cmd == "install" && n == "--name" && p == "--policy" =>
+        {
+            let start_type = match options {
+                [] => ServiceStartType::OnDemand,
+                [flag] if flag == "--auto-start" => ServiceStartType::AutoStart,
+                _ => return Err(usage),
+            };
+            install(name.to_str().ok_or(usage)?, Path::new(path), start_type)
         }
         [cmd, n, name] if cmd == "uninstall" && n == "--name" => {
             uninstall(name.to_str().ok_or(usage)?)

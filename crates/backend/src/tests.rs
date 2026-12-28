@@ -1,0 +1,519 @@
+use crate::{
+    lifecycle::{BackendState, CoreFailure, CoreState},
+    windows::{LoopbackStatus, ProxyOwnership, ProxySettings, ServiceState, ServiceStatus},
+    *,
+};
+use mihomo_contract::ipc::{
+    self, Envelope, Request, Response, Session, StreamEvent, StreamTopic, read_frame, write_frame,
+};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, DuplexStream, duplex},
+    sync::{broadcast, mpsc, watch},
+    time::{sleep, timeout},
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+const RAW: &[u8] = br"
+x-choice: &choice
+  type: select
+  proxies: [DIRECT, REJECT]
+proxy-groups:
+  - {<<: *choice, name: choice}
+dns:
+  nameserver: ['https://1.1.1.1/dns-query']
+rules: ['MATCH,choice']
+";
+
+#[derive(Clone)]
+struct Inet(Arc<Mutex<Vec<ProxySettings>>>);
+
+impl Inet {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(vec![ProxySettings {
+            flags: 13,
+            server: Some("corp:8080".into()),
+            bypass: None,
+            auto_config_url: Some("https://corp/pac".into()),
+        }])))
+    }
+    fn current(&self) -> ProxySettings {
+        self.query(None).unwrap()
+    }
+}
+
+impl WinInetBackend for Inet {
+    fn query(&self, _: Option<&str>) -> mihomo_platform::Result<ProxySettings> {
+        Ok(self.0.lock().unwrap().last().unwrap().clone())
+    }
+    fn apply(&mut self, _: Option<&str>, v: &ProxySettings) -> mihomo_platform::Result<()> {
+        self.0.lock().unwrap().push(v.clone());
+        Ok(())
+    }
+}
+
+struct Service {
+    core: Mutex<CoreState>,
+    requests: Mutex<Vec<Request>>,
+    events: broadcast::Sender<Option<CoreState>>,
+    traffic: AtomicUsize,
+    active: AtomicUsize,
+    lose_reply: AtomicBool,
+    stall_reply: AtomicBool,
+    unavailable: AtomicBool,
+}
+
+fn running(pid: u32) -> CoreState {
+    CoreState::Running {
+        pid: NonZeroU32::new(pid).unwrap(),
+        config: name(),
+    }
+}
+
+fn name() -> ConfigName {
+    "work.yaml".parse().unwrap()
+}
+
+impl Service {
+    fn change(&self, core: CoreState) {
+        *self.core.lock().unwrap() = core.clone();
+        let _ = self.events.send(Some(core));
+    }
+
+    fn reply(&self, req: &Request) -> Response {
+        match req {
+            Request::Hello => return Response::Hello,
+            Request::Start { .. } | Request::Reload { .. } => self.change(running(42)),
+            Request::Restart => self.change(running(43)),
+            Request::Stop => self.change(CoreState::Stopped),
+            Request::Validate { .. } => return Response::Validated,
+            Request::Status => (),
+            Request::Subscribe { .. } => return Response::Subscribed,
+            Request::ListUwpLoopback => {
+                return Response::UwpLoopback(vec![ipc::LoopbackEntry {
+                    id: ipc::AppContainerId(NonZeroU64::MIN),
+                    status: LoopbackStatus {
+                        app_container_sid: "package".into(),
+                        display_name: "App".into(),
+                        exempt: false,
+                    },
+                }]);
+            }
+            Request::GetCoreVersion => {
+                return Response::CoreVersion(controller::CoreVersion {
+                    version: "v1.19.36".into(),
+                    meta: true,
+                });
+            }
+            Request::SetUwpLoopbackExemption { .. } | Request::FlushDnsCache => {
+                return Response::Applied;
+            }
+            _ => return Response::Error(ErrorCode::InvalidRequest),
+        }
+        Response::Status(ServiceStatus {
+            state: ServiceState::Running,
+            core: Some(self.core.lock().unwrap().clone()),
+        })
+    }
+
+    async fn serve(&self, mut io: DuplexStream) -> Result<()> {
+        let mut session = Session::default();
+        while let Some(frame) = read_frame::<Request>(&mut io, Duration::MAX).await? {
+            session.on_request(&frame)?;
+            self.requests.lock().unwrap().push(frame.body.clone());
+            let reply = Envelope::new(frame.id, self.reply(&frame.body));
+            if frame.body != Request::Hello && self.lose_reply.swap(false, SeqCst) {
+                break;
+            }
+            if frame.body != Request::Hello && self.stall_reply.swap(false, SeqCst) {
+                let _ = io.read_u8().await;
+                break;
+            }
+            let mut events = self.events.subscribe();
+            session.on_response(&reply)?;
+            write_frame(&mut io, &reply).await?;
+            if let Request::Subscribe { topic } = frame.body {
+                loop {
+                    let event = match topic {
+                        StreamTopic::LifecycleEvents => tokio::select! {
+                            _ = io.read_u8() => break,
+                            event = events.recv() => match event {
+                                Ok(Some(core)) => StreamEvent::Lifecycle(core),
+                                _ => break,
+                            }
+                        },
+                        StreamTopic::Traffic => {
+                            let n = self.traffic.fetch_add(1, SeqCst) + 1;
+                            StreamEvent::Traffic(controller::Traffic {
+                                upload_bytes_per_second: n as u64,
+                                download_bytes_per_second: 0,
+                            })
+                        }
+                        _ => {
+                            let _ = io.read_u8().await;
+                            break;
+                        }
+                    };
+                    let frame = Envelope::new(frame.id, event);
+                    session.on_event(&frame)?;
+                    write_frame(&mut io, &frame).await?;
+                    if topic == StreamTopic::Traffic {
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn count(&self, request: &Request) -> usize {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&r| r == request)
+            .count()
+    }
+}
+
+#[derive(Clone)]
+struct Mock(Arc<Service>);
+
+impl ServiceTransport for Mock {
+    type Stream = DuplexStream;
+    fn connect(&self) -> impl Future<Output = Result<DuplexStream>> {
+        if self.0.unavailable.load(SeqCst) {
+            return std::future::ready(Err(Error::Disconnected));
+        }
+        let (local, remote) = duplex(256);
+        let server = self.0.clone();
+        server.active.fetch_add(1, SeqCst);
+        tokio::spawn(async move {
+            let result = server.serve(remote).await;
+            server.active.fetch_sub(1, SeqCst);
+            if let Err(e) = result {
+                assert!(matches!(e, Error::Frame(ipc::FrameError::Io(_))));
+            }
+        });
+        std::future::ready(Ok(local))
+    }
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    config: BackendConfig,
+    service: Arc<Service>,
+    inet: Inet,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let config = BackendConfig {
+            data_dir: dir.path().to_owned(),
+            inbox_dir: dir.path().join("inbox"),
+            service_name: "mock".into(),
+            pipe_name: "mock".into(),
+            autostart_name: "mock".into(),
+            autostart_exe: dir.path().join("mock.exe"),
+            single_instance_name: None,
+        };
+        std::fs::create_dir(&config.inbox_dir).unwrap();
+        Self {
+            _tmp: dir,
+            config,
+            inet: Inet::new(),
+            service: Arc::new(Service {
+                core: Mutex::new(CoreState::Stopped),
+                requests: Mutex::default(),
+                events: broadcast::channel(16).0,
+                traffic: AtomicUsize::default(),
+                active: AtomicUsize::default(),
+                lose_reply: AtomicBool::default(),
+                stall_reply: AtomicBool::default(),
+                unavailable: AtomicBool::default(),
+            }),
+        }
+    }
+    async fn open(&self) -> Backend<Inet> {
+        Backend::with_adapters(
+            self.config.clone(),
+            Mock(self.service.clone()),
+            self.inet.clone(),
+        )
+        .await
+        .unwrap()
+    }
+    async fn start(&self) -> Backend<Inet> {
+        let b = self.open().await;
+        b.import_profile(&name(), "Work", RAW).unwrap();
+        b.start_profile(&name()).await.unwrap();
+        b.enable_system_proxy().await.unwrap();
+        b
+    }
+}
+
+async fn until(f: impl Fn() -> bool) {
+    timeout(WAIT, async {
+        while !f() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn state(rx: &mut watch::Receiver<BackendState>, expected: BackendState) {
+    timeout(WAIT, rx.wait_for(|s| *s == expected))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn profile_staging_cli_handoff_and_atomic_port_change() -> Result<()> {
+    let f = Fixture::new();
+    let initial = f.inet.current();
+    let b = f.open().await;
+    let s = b.settings()?;
+    assert_eq!(s.runtime.mixed_port.get(), 7890);
+    assert!(!s.runtime.tun.enable);
+    assert_eq!(s.runtime.tun.stack, config::TunStack::Mips);
+    b.import_profile(&name(), "Old", RAW)?;
+    b.rename_profile(&name(), "Work")?;
+    assert_eq!(b.list_profiles()?[0].display_name, "Work");
+    assert_eq!(b.read_profile(&name())?, RAW);
+    b.set_override_yaml(Some("mode: direct".into()))?;
+    let preview = b.compile_preview(&name())?;
+    assert!(!preview.contains("x-choice") && preview.contains("https://1.1.1.1/dns-query"));
+    let inbox = f.config.inbox_dir.join(name());
+    assert!(!inbox.exists());
+    b.validate_profile(&name()).await?;
+    assert_eq!(std::fs::read_to_string(&inbox)?, preview);
+    b.start_profile(&name()).await?;
+    b.enable_system_proxy().await?;
+    drop(b);
+    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:7890"));
+    let b = f.open().await;
+    b.update_settings(|r, _| r.mixed_port = 8181.try_into().unwrap())?;
+    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:7890"));
+    b.reload_active().await?;
+    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:8181"));
+    assert_eq!(f.inet.0.lock().unwrap().len(), 3);
+    b.set_override_yaml(Some("mixed-port: 9191".into()))?;
+    b.reload_active().await?;
+    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:9191"));
+    b.stop_core().await?;
+    assert_eq!(f.inet.current(), initial);
+    b.start_profile(&name()).await?;
+    assert_eq!(b.system_proxy_status()?.ownership, ProxyOwnership::Owned);
+    b.stop_core().await?;
+    b.delete_profile(&name()).await?;
+    assert!(b.settings()?.active_profile.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_recovers_orphan_even_when_pipe_is_unavailable() {
+    let f = Fixture::new();
+    let initial = f.inet.current();
+    drop(f.start().await);
+    f.service.unavailable.store(true, SeqCst);
+    drop(f.open().await);
+    assert_eq!(f.inet.current(), initial);
+    assert!(!f.config.data_dir.join("proxy-journal.json").exists());
+}
+
+#[tokio::test]
+async fn watchdog_restores_on_crash_failure_and_lost_stream_then_reapplies() -> Result<()> {
+    let f = Fixture::new();
+    let initial = f.inet.current();
+    let mut b = f.start().await;
+    let owned = f.inet.current();
+    let (_tx, rx) = mpsc::channel(4);
+    let mut states = b.backend_state();
+    b.start_monitor_with(rx)?;
+    state(&mut states, BackendState::Ready).await;
+    for failure in [
+        CoreState::Stopped,
+        CoreState::Backoff {
+            attempt: NonZeroU32::MIN,
+            retry_after_ms: 1000,
+        },
+        CoreState::Failed {
+            reason: CoreFailure::CrashLoop,
+        },
+    ] {
+        f.service.change(failure);
+        until(|| f.inet.current() == initial).await;
+        f.service.change(running(99));
+        until(|| f.inet.current() == owned).await;
+    }
+    f.service.unavailable.store(true, SeqCst);
+    f.service.events.send(None).unwrap();
+    until(|| f.inet.current() == initial).await;
+    f.service.unavailable.store(false, SeqCst);
+    until(|| f.inet.current() == owned).await;
+    b.shutdown(true).await?;
+    assert_eq!(*states.borrow(), BackendState::ShuttingDown);
+    assert_eq!(f.inet.current(), initial);
+    assert_eq!(f.service.count(&Request::Stop), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn power_and_network_recovery_are_debounced() -> Result<()> {
+    let f = Fixture::new();
+    let mut b = f.start().await;
+    let (tx, rx) = mpsc::channel(8);
+    let mut states = b.backend_state();
+    b.start_monitor_with(rx)?;
+    state(&mut states, BackendState::Ready).await;
+    tx.send(Event::Suspended).await.unwrap();
+    state(&mut states, BackendState::Suspended).await;
+    tx.send(Event::NetworkChanged).await.unwrap();
+    tx.send(Event::Resumed).await.unwrap();
+    state(&mut states, BackendState::Recovering).await;
+    assert_eq!(f.service.count(&Request::FlushDnsCache), 0);
+    tx.send(Event::RecoveryDue).await.unwrap();
+    state(&mut states, BackendState::Ready).await;
+    tx.send(Event::NetworkChanged).await.unwrap();
+    state(&mut states, BackendState::Recovering).await;
+    tx.send(Event::RecoveryDue).await.unwrap();
+    state(&mut states, BackendState::Ready).await;
+    assert_eq!(f.service.count(&Request::FlushDnsCache), 2);
+    assert_eq!(f.service.count(&Request::GetCoreVersion), 2);
+    b.shutdown(false).await?;
+    assert_eq!(f.service.count(&Request::Stop), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn capabilities_expire_on_relist_and_reconnect_even_if_wire_id_repeats() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    let one = b.list_uwp_loopback().await?[0].id;
+    let two = b.list_uwp_loopback().await?[0].id;
+    assert!(matches!(
+        b.set_uwp_loopback(one, true).await,
+        Err(Error::StaleAppContainer)
+    ));
+    b.set_uwp_loopback(two, true).await?;
+    f.service.lose_reply.store(true, SeqCst);
+    b.service_status().await?;
+    let three = b.list_uwp_loopback().await?[0].id;
+    assert!(matches!(
+        b.set_uwp_loopback(two, true).await,
+        Err(Error::StaleAppContainer)
+    ));
+    b.set_uwp_loopback(three, false).await?;
+    assert_eq!(f.service.count(&Request::Hello), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_mutation_is_never_replayed() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    f.service.lose_reply.store(true, SeqCst);
+    assert!(matches!(b.stop_core().await, Err(Error::Ambiguous(_))));
+    b.service_status().await?;
+    assert_eq!(f.service.count(&Request::Stop), 1);
+    assert_eq!(f.service.count(&Request::Hello), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_reload_drops_the_control_pipe_and_restores_proxy() -> Result<()> {
+    let f = Fixture::new();
+    let initial = f.inet.current();
+    let b = f.start().await;
+    f.service.stall_reply.store(true, SeqCst);
+    let request = Request::Reload { config: name() };
+    tokio::select! {
+        result = b.reload_active() => panic!("expected stalled reload {result:?}"),
+        () = until(|| f.service.count(&request) == 1) => (),
+    }
+    assert_eq!(f.inet.current(), initial);
+    b.service_status().await?;
+    assert_eq!(f.service.count(&Request::Hello), 2);
+    assert_eq!(f.service.count(&request), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn outside_change_survives_crash_and_watchdog_restart() -> Result<()> {
+    let f = Fixture::new();
+    let mut b = f.start().await;
+    let (_tx, rx) = mpsc::channel(4);
+    let mut states = b.backend_state();
+    b.start_monitor_with(rx)?;
+    state(&mut states, BackendState::Ready).await;
+    let outside = ProxySettings {
+        server: Some("different:3128".into()),
+        ..f.inet.current()
+    };
+    f.inet.clone().apply(None, &outside)?;
+    f.service.change(CoreState::Stopped);
+    state(&mut states, BackendState::Offline).await;
+    f.service.change(running(23));
+    state(&mut states, BackendState::Ready).await;
+    assert!(!b.settings()?.system_proxy_enabled);
+    assert_eq!(f.inet.current(), outside);
+    b.shutdown(false).await?;
+    assert_eq!(f.inet.current(), outside);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_override_preserves_settings_and_active_candidate() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.start().await;
+    let preview = b.compile_preview(&name())?;
+    assert!(b.set_override_yaml(Some("mixed-port: 0".into())).is_err());
+    assert!(
+        b.set_override_yaml(Some("proxy-groups: [{filter: '['}]".into()))
+            .is_err()
+    );
+    assert!(b.update_settings(|_, bypass| bypass.push('\0')).is_err());
+    assert_eq!(b.compile_preview(&name())?, preview);
+    assert_eq!(
+        std::fs::read_to_string(f.config.inbox_dir.join(name()))?,
+        preview
+    );
+    b.shutdown(false).await
+}
+
+#[tokio::test]
+async fn stream_reconnect_and_drop_cancel_blocked_read_and_backoff() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    let logs = b.subscribe_logs(config::LogLevel::Info);
+    let mut traffic = b.subscribe_traffic();
+    for n in 1..=2 {
+        assert_eq!(
+            timeout(WAIT, traffic.recv())
+                .await
+                .unwrap()?
+                .upload_bytes_per_second,
+            n
+        );
+    }
+    drop(traffic);
+    drop(logs);
+    until(|| f.service.active.load(SeqCst) == 0).await;
+    sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.service.traffic.load(SeqCst), 2);
+    let mut stream = b.subscribe_lifecycle();
+    b.shutdown(false).await?;
+    assert!(matches!(stream.recv().await, Err(Error::StreamClosed)));
+    Ok(())
+}

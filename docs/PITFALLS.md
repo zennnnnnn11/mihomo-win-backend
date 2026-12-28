@@ -153,3 +153,18 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 ### W-017 — Rollback needs a second job drain
 - A failed version probe can leave a replacement process running with the executable and MMDB files mapped. Terminate and wait for the child and empty job again before restoring the backup. Keep the recovery copy if that wait fails. A failed pin write also triggers rollback. Do not cancel an in-flight swap when its RPC connection closes.
 - An archive digest cannot be used as the executable pin. Verify the complete compressed stream, check the local and central member names and cap actual expanded bytes. Hash the extracted file separately. The ZIP reader indexes by name, so checking the final index length alone can miss duplicate names. Check the one-entry archive footer before building the index.
+
+### W-018 — A CLI invocation cannot retain a pipe capability
+- The service reads each control frame with a five-second deadline. A GUI can outlive many control pipes, and two CLI commands never share a pipe. The numeric UWP ID is valid only for one connection's most recent enumeration. The backend checks the enumeration epoch under the single-flight lock. The CLI accepts the exact package SID and enumerates again before setting the exemption.
+- Discard an interrupted exchange. The service may have already committed a request whose reply was lost. Surface the uncertain outcome to the caller and reconcile status before another mutation.
+
+### W-019 — The lifetime of a command differs from proxy ownership
+- Dropping a manager after a successful CLI enable would immediately undo the change. Hand the verified transaction to the next journal reader. Serialize journal readers and writers across processes. A running monitor or explicit shutdown still restores the saved snapshot. A one-shot CLI cannot observe a later crash after it exits.
+- A settings edit can precede a reload by hours. Point the proxy only at the confirmed effective port, including YAML overrides. During replacement, journal both possible owned endpoints until read-back succeeds. Restore the original snapshot if the operation fails. Stop managing the connection if another writer changes it.
+
+### W-020 — Same-directory replacement and inbox ownership
+- Windows may choose Administrators as the owner of a newly created file under an elevated token. A service candidate must belong to the enrolled user. Also, directory create-file access alone cannot replace a previous candidate. Set the owner and a protected DACL on the new file handle before writing, then sync and rename. Grant read and delete on the user's leaf. Keep delete-child forbidden on the directory. The service still opens the single-link candidate without write or delete sharing.
+- Windows tempfile persistence clears the temporary file attribute by path, which needs attribute-write access. The platform inbox publisher creates a normal file and renames it directly. The profile store and backend preferences continue to use ordinary atomic writes inside the user directory.
+
+### W-021 — Stream connection notices can evict a sample
+- The duplex reconnect test exposed a race when a server sent one sample and closed immediately. A disconnect notification in the same one-slot channel replaced the unread sample. Reserve snapshot channels for measurements. Send connection notices on the ordered lifecycle feed and cancel the whole stream task, including connect and backoff, when the receiver closes.

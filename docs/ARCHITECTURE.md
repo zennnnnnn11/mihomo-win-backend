@@ -1,6 +1,6 @@
 # Windows backend architecture
 
-Milestones 1–4 implement the contract, Windows adapters, config compiler, controller, updater and elevated service for mihomo v1.19.36 on Rust 1.101, edition 2024. The user-session backend and CLI remain scaffolds.
+Milestones 1–5 implement the contract, Windows adapters, config compiler, controller, updater, elevated service, user-session backend and CLI for mihomo v1.19.36 on Rust 1.101, edition 2024.
 
 ## Dependency graph
 
@@ -15,7 +15,7 @@ Rows list permitted direct dependencies without the `mihomo-` prefix. A GUI link
 | `updater` | contract | Bounded downloads, verification, staging, swap and rollback |
 | `service` | contract, platform, config, controller, updater | SCM executable, authorization, serialized supervision, privileged operations |
 | `backend` | contract, platform, config | User-session façade, RPC client, profiles, proxy ownership, autostart |
-| `ctl` | backend | Headless CLI and VM harness using the public façade |
+| `ctl` | backend | Headless CLI using the public façade |
 
 Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
 
@@ -110,9 +110,21 @@ Open one fresh pipe per topic. After hello, send `subscribe` and wait for `subsc
 
 **Sleep and network.** `Offline → Connecting → Ready` requires authenticated hello and status. SCM power events and `PowerRegisterSuspendResumeNotification` feed the same recovery policy. `Suspended` pauses probes and retries. Coalesce automatic resume, `NotifyIpInterfaceChange` and `NotifyRouteChange2` for 2 s, capped at 10 s. In `Recovering`, recheck desired state and generation, probe health, flush controller DNS, reconnect streams and verify listeners before `Ready`. Escalate once to serialized reload, then supervised restart with backoff. Explicit stop always wins.
 
+## User-session API and CLI
+
+Open [`Backend`](../crates/backend/src/facade.rs) on a Tokio runtime. `BackendConfig::discover()` selects the default service and pipe, the current executable for autostart, and either portable `data` or Known Folder LocalAppData under `Mihomo`. The default inbox is the ProgramData Known Folder under `Mihomo\inbox`. Override it to match the protected policy. Provision it separately from the user data directory.
+
+For a GUI, set `single_instance_name = Some("MihomoBackend".into())`, call `start_monitor()` once, and observe `backend_state()`. Native monitor registration and mutex ownership stay on their creating threads. The watchdog subscribes before querying status so an exit during startup cannot fall between a snapshot and subscription. It restores the default LAN proxy on lifecycle loss, control transport failure, stop, backoff or failure, and checks status again when the subscription returns. Resume and network recovery probe the controller and flush DNS after debounce. Telemetry reconnects independently. The service owns reload and restart escalation. Await `shutdown(stop_core)` to drain tasks, restore the proxy and optionally stop the supervised job.
+
+The [state store](../crates/backend/src/state.rs) atomically replaces `backend-state.json`. It records runtime preferences, the active profile, its last confirmed effective mixed port, optional overrides, and the desired proxy state and bypass list. A short file lock protects preference edits and `proxy-journal.json` across processes. A separate lease covers staging through the service reply. Restoration never waits for the lifecycle lease. Compilation and preview do not mutate live state. Only successful start or reload records the new port. A live port switch journals both endpoints and retains the original WinINet snapshot across a single replacement write.
+
+The [control client](../crates/backend/src/rpc.rs) takes the connection out of its slot for each exchange. Only a verified complete reply returns it to the slot. A dropped read-only exchange may reconnect once. An uncertain mutation returns `Error::Ambiguous`. Query state before any retry. UWP IDs carry an enumeration epoch and expire on refresh or reconnect. Across CLI processes, use the package SID displayed as `id` by `uwp list`. The set command resolves that SID on its own authenticated connection.
+
+`mihomo-ctl --help` lists command groups. Use full canonical names such as `work.yaml`, explicit booleans for settings, and `--json` for compact output or newline-delimited stream samples. Failures return nonzero and diagnostics go to stderr. Short commands omit the instance mutex. A successful proxy enable hands off ownership through the durable journal. `core stop` restores it while retaining the preference, and `sysproxy disable` clears the preference. Continuous crash protection requires a live monitor. The CLI autostart entry runs `--silent` as a monitor with the default configuration. A normal one-shot invocation exits after its command.
+
 ## Service provisioning and updates
 
-The [service entry point](../crates/service/src/scm.rs) supports `install --name NAME --policy PATH`, `run-service --policy PATH`, `uninstall --name NAME` and `run-console --policy PATH`. Installation requires the service executable and policy in administrator-protected directories. The name must match policy. SCM runs an on-demand, own-process `LocalSystem` service with restart delays of 5, 15 and 60 seconds. SCM supplies the service name. The image command line supplies the policy path. Console mode uses the same protection and authorization checks and handles Ctrl-C.
+The [service entry point](../crates/service/src/scm.rs) supports `install --name NAME --policy PATH [--auto-start]`, `run-service --policy PATH`, `uninstall --name NAME` and `run-console --policy PATH`. Installation requires the service executable and policy in administrator-protected directories. The name must match policy. SCM runs an own-process `LocalSystem` service with restart delays of 5, 15 and 60 seconds. The start type defaults to on-demand. Pass `--auto-start` for automatic SCM startup at boot. SCM supplies the service name. The image command line supplies the policy path. Console mode uses the same protection and authorization checks and handles Ctrl-C.
 
 Use one private policy directory per installation. Provision the install, runtime, asset and inbox directories in advance. The service checks policy ownership, DACL, single-link status and final handle location. This minimal [JSON policy](../crates/service/src/policy.rs) uses the supplied v1.19.36 fixture digest. Replace the example SID and paths with the enrolled account and local protected directories.
 
@@ -204,6 +216,33 @@ C:\mihomo-test\mihomo-m4-vm-tests.exe --ignored --test-threads=1 --nocapture
 ```
 
 The [M4 harness](../crates/service/tests/m4_vm.rs) creates its own ACL-protected fixture, installs a uniquely named service, checks the SCM and pipe PIDs, exercises the control and dedicated stream connections and checks that Stop leaves zero cores. Cleanup stops and removes the service and attempts to remove fixture firewall rules on early return. A separate test exercises verified replacement and forced rollback on a private staging copy without changing the supplied executable.
+
+### Milestone 5 guest verification
+
+Build the three static CRT executables offline from the workspace root. The test build only compiles the ignored harness.
+
+```powershell
+cargo build --offline --locked -p mihomo-service -p mihomo-ctl --bins
+$messages = cargo test --offline --locked -p mihomo-backend --test m5_e2e_vm --no-run --message-format=json
+$exe = $messages | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+    Where-Object { $_.target.name -eq 'm5_e2e_vm' -and $_.executable } |
+    Select-Object -ExpandProperty executable
+Copy-Item -LiteralPath $exe -Destination target/mihomo-m5-vm-tests.exe
+foreach ($file in 'target/debug/mihomo-service.exe','target/debug/mihomo-ctl.exe','target/mihomo-m5-vm-tests.exe') {
+    dumpbin /dependents $file
+}
+```
+
+Check each import table for dynamic CRT dependencies. The guest needs the protected M4 core in `C:\mihomo-test`, port 27891 free, no running core and no existing `MihomoM5` adapter. From an elevated Hyper-V management shell, [`scripts\Invoke-M5Vm.ps1 -Credential (Get-Credential)`](../scripts/Invoke-M5Vm.ps1) connects to the running `mihomo` VM, checks the guest name, session and elevation, copies the three binaries, and runs the ignored test through PowerShell Direct.
+
+For manual deployment, copy the three files beside the M4 core and use elevated PowerShell Direct in Session 0 on `DESKTOP-1RDAL33`. Run the following **only inside that guest**.
+
+```powershell
+$env:MIHOMO_VM_OS_TESTS = '1'
+C:\mihomo-test\mihomo-m5-vm-tests.exe --ignored --exact full_stack_windows_guest --test-threads=1 --nocapture
+```
+
+The [M5 harness](../crates/backend/tests/m5_e2e_vm.rs) installs a private automatic-start service, checks the CLI and live LAN proxy round trip, and requires the named TUN adapter to come up with IPv4 and disappear after stop. It tests malformed requests and invalid regexes against a running generation, kills only the supervised PID, observes restoration and a new healthy PID, then checks the binary pin against a modified fixture copy. The cleanup guard retries journal recovery and service removal and preserves the fixture on cleanup failure.
 
 ### Dependencies
 

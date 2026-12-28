@@ -110,6 +110,7 @@ fn crashed_transactions_recover_on_both_sides_of_apply() -> Result<()> {
             let (_temp, path, backend) = fixture();
             ProxyJournal {
                 state,
+                replacing: None,
                 connection: None,
                 previous: previous(),
                 intended: intended(),
@@ -201,6 +202,7 @@ fn invalid_or_unwritable_journal_never_applies() -> Result<()> {
     fs::write(&path, "{")?;
     assert!(SystemProxyManager::new(backend.clone(), path.clone(), None).is_err());
     ProxyJournal {
+        replacing: None,
         connection: Some("vpn".into()),
         previous: previous(),
         intended: intended(),
@@ -209,5 +211,38 @@ fn invalid_or_unwritable_journal_never_applies() -> Result<()> {
     .save(&path)?;
     assert!(SystemProxyManager::new(backend.clone(), path, None).is_err());
     assert_eq!(backend.0.borrow().writes, 0);
+    Ok(())
+}
+
+#[test]
+fn replacement_retains_original_snapshot_across_handoff_and_crash() -> Result<()> {
+    let (_dir, path, backend) = fixture();
+    let new = ProxySettings {
+        server: Some("127.0.0.1:7891".into()),
+        ..intended()
+    };
+    let open = || SystemProxyManager::new(backend.clone(), path.clone(), None);
+    let mut first = open()?;
+    first.enable(intended())?;
+    first.handoff();
+    let mut next = open()?;
+    next.replace_owned(new.clone())?;
+    assert_eq!(backend.0.borrow().writes, 2);
+    next.handoff();
+    open()?.recover()?;
+    assert_eq!(backend.query(None)?, previous());
+    for live in [intended(), new.clone()] {
+        ProxyJournal {
+            connection: None,
+            previous: previous(),
+            intended: new.clone(),
+            replacing: Some(intended()),
+            state: ProxyOwnership::Pending,
+        }
+        .save(&path)?;
+        backend.0.borrow_mut().value = live;
+        open()?.recover()?;
+        assert_eq!(backend.query(None)?, previous());
+    }
     Ok(())
 }

@@ -1,0 +1,272 @@
+use crate::{
+    Backend, Error, Event, Result, Subscription, WinInetBackend,
+    lifecycle::{BackendState as State, CoreState},
+    rpc::Rpc,
+    state::Data,
+    streams::Signal,
+};
+use mihomo_contract::ipc::Request;
+use mihomo_platform::{
+    monitor::{Events, Monitor},
+    single_instance::SingleInstance,
+};
+use std::{
+    sync::{Arc, mpsc as std_channel},
+    thread,
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, watch},
+    time,
+};
+
+/// Both native registrations and the instance mutex must drop on their
+/// creating thread. Only the event receiver crosses into the Tokio runtime.
+pub(crate) struct Guard {
+    stop: std_channel::Sender<()>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Guard {
+    fn retain<G, T: Send + 'static>(
+        acquire: impl FnOnce() -> Result<(G, T)> + Send + 'static,
+    ) -> Result<(Self, T)> {
+        let (ready, rx) = std_channel::sync_channel(1);
+        let (stop, wait) = std_channel::channel();
+        let thread = thread::Builder::new()
+            .name("mihomo-registration".into())
+            .spawn(move || match acquire() {
+                Ok((_guard, events)) => {
+                    if ready.send(Ok(events)).is_ok() {
+                        let _ = wait.recv();
+                    }
+                }
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                }
+            })?;
+        let result = rx.recv().map_err(std::io::Error::other)??;
+        Ok((
+            Self {
+                stop,
+                thread: Some(thread),
+            },
+            result,
+        ))
+    }
+
+    pub(crate) fn instance(name: String) -> Result<Self> {
+        Self::retain(move || Ok((SingleInstance::acquire(&name)?.ok_or(Error::Busy)?, ())))
+            .map(|(guard, ())| guard)
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if self.thread.take().is_some_and(|t| t.join().is_err()) {
+            tracing::error!("registration thread failed");
+        }
+    }
+}
+
+enum Source {
+    Windows(Events),
+    Injected(mpsc::Receiver<Event>),
+}
+
+impl Source {
+    async fn next(&mut self) -> Option<Event> {
+        match self {
+            Self::Windows(events) => events.next().await,
+            Self::Injected(rx) => rx.recv().await,
+        }
+    }
+}
+
+impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
+    /// Start the session watchdog once, retaining native registrations until shutdown.
+    /// # Errors
+    /// Fails on duplicate startup or a Windows registration failure.
+    pub fn start_monitor(&mut self) -> Result<()> {
+        if self.monitor.is_some() {
+            return Err(Error::Busy);
+        }
+        let (guard, events) = Guard::retain(|| Ok(Monitor::register()?))?;
+        self.registration = Some(guard);
+        self.spawn_monitor(Source::Windows(events));
+        Ok(())
+    }
+
+    /// Inject a debounced event source instead of registering OS callbacks.
+    /// # Errors
+    /// Fails if a watchdog is already running.
+    pub fn start_monitor_with(&mut self, events: mpsc::Receiver<Event>) -> Result<()> {
+        if self.monitor.is_some() {
+            return Err(Error::Busy);
+        }
+        self.spawn_monitor(Source::Injected(events));
+        Ok(())
+    }
+
+    fn spawn_monitor(&mut self, source: Source) {
+        self.state.send_replace(State::Connecting);
+        let mut cancel = self.cancel.subscribe();
+        let watch = Watchdog {
+            data: self.data.clone(),
+            rpc: self.rpc.clone(),
+            state: self.state.clone(),
+            lifecycle: self.subscribe_lifecycle(),
+            source,
+            lost: self.rpc.lost.subscribe(),
+            refresh: self.refresh.clone(),
+        };
+        self.monitor = Some(tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => Ok(()),
+                result = watch.run() => result,
+            }
+        }));
+    }
+}
+
+struct Watchdog<B> {
+    data: Arc<Data<B>>,
+    rpc: Arc<Rpc>,
+    state: watch::Sender<State>,
+    lifecycle: Subscription<CoreState>,
+    source: Source,
+    lost: watch::Receiver<()>,
+    refresh: watch::Sender<()>,
+}
+
+fn publish(tx: &watch::Sender<State>, state: State) {
+    tx.send_if_modified(|old| {
+        if *old == state {
+            return false;
+        }
+        *old = state;
+        true
+    });
+}
+
+fn offline(core: &CoreState) -> Option<State> {
+    match core {
+        CoreState::Stopped | CoreState::Stopping { .. } => Some(State::Offline),
+        CoreState::Failed { .. } => Some(State::Failed),
+        CoreState::Starting { .. } | CoreState::Backoff { .. } => Some(State::Recovering),
+        CoreState::Running { .. } | CoreState::Validating { .. } | CoreState::Reloading { .. } => {
+            None
+        }
+    }
+}
+
+async fn probe(rpc: &Rpc, recovery: bool) -> Result<CoreState> {
+    let core = rpc
+        .status(Request::Status)
+        .await?
+        .core
+        .ok_or(Error::Disconnected)?;
+    if recovery && matches!(core, CoreState::Running { .. }) {
+        rpc.call(Request::GetCoreVersion).await?;
+        rpc.call(Request::FlushDnsCache).await?;
+    }
+    Ok(core)
+}
+
+impl<B: WinInetBackend + Clone> Watchdog<B> {
+    fn protect(&self, state: State) {
+        if let Err(e) = self.data.restore(false) {
+            tracing::error!(error = %e, "proxy restoration pending");
+            publish(&self.state, State::Failed);
+        } else {
+            publish(&self.state, state);
+        }
+    }
+
+    fn reconcile(&self, core: &CoreState) {
+        if let Some(state) = offline(core) {
+            self.protect(state);
+        } else if let CoreState::Running { config, .. } = core {
+            let result = self
+                .data
+                .lease()
+                .and_then(|_lease| self.data.apply(config, false));
+            match result {
+                Ok(()) => publish(&self.state, State::Ready),
+                Err(Error::Busy) => (),
+                Err(e) => {
+                    tracing::error!(error = %e, "proxy reconciliation failed");
+                    self.protect(State::Failed);
+                }
+            }
+        }
+    }
+
+    async fn run(mut self) -> Result<()> {
+        let period = Duration::from_secs(2);
+        let mut timer = time::interval_at(time::Instant::now() + period, period);
+        timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let (mut online, mut suspended, mut debounce) = (false, false, false);
+        let (mut due, mut recovery) = (false, false);
+        loop {
+            // Loss always preempts an outstanding health check. Cancellation
+            // discards an interrupted frame, never leaving it in the RPC slot.
+            tokio::select! {
+                biased;
+                signal = self.lifecycle.signal() => match signal {
+                    Ok(Signal::Connected) => { online = true; due = true; }
+                    Ok(Signal::Sample(core)) => {
+                        if let Some(state) = offline(&core) {
+                            self.protect(if suspended { State::Suspended } else { state });
+                        } else if matches!(core, CoreState::Running {..}) {
+                            due = true;
+                        }
+                    }
+                    Ok(Signal::Lost) => {
+                        online = false;
+                        self.protect(if suspended {State::Suspended} else {State::Offline});
+                    }
+                    Ok(Signal::Rejected(e)) => {self.protect(State::Failed); return Err(e.into());}
+                    Err(e) => {self.protect(State::Failed); return Err(e);}
+                },
+                _ = self.lost.changed() => {
+                    self.protect(if suspended {State::Suspended} else {State::Offline});
+                    due = false;
+                }
+                event = self.source.next() => match event {
+                    Some(Event::Suspended) => {
+                        suspended = true;
+                        publish(&self.state, State::Suspended);
+                    }
+                    Some(Event::Resumed | Event::NetworkChanged) => {
+                        if event == Some(Event::Resumed) { suspended = false; }
+                        if !suspended { debounce = true; publish(&self.state, State::Recovering); }
+                    }
+                    Some(Event::RecoveryDue) => {
+                        debounce = false;
+                        recovery = true;
+                        due = true;
+                        self.refresh.send_replace(());
+                    }
+                    None => {self.protect(State::Failed); return Err(Error::StreamClosed);}
+                },
+                result = probe(&self.rpc, recovery), if due && online && !suspended && !debounce => {
+                    due = false;
+                    match result {
+                        Ok(core) => {recovery = false; self.reconcile(&core);}
+                        Err(e) => {
+                            tracing::warn!(error=%e, "service probe failed");
+                            self.protect(State::Offline);
+                        }
+                    }
+                }
+                _ = timer.tick(), if !due || !online => {
+                    due = true;
+                    if !online && !suspended {self.protect(State::Offline);}
+                }
+            }
+        }
+    }
+}

@@ -1,13 +1,295 @@
-//! Headless backend client and VM test harness.
-
+//! Scriptable, unprivileged client. The service is the only controller broker.
 #![forbid(unsafe_code)]
 
-use std::process::ExitCode;
+mod args;
 
-fn main() -> ExitCode {
-    eprintln!(
-        "mihomo-ctl (IPC v{}) has no commands yet",
-        mihomo_backend::IPC_VERSION
-    );
-    ExitCode::FAILURE
+use args::{
+    Autostart, Cli, Command, Connections, Core, Dns, Firewall, Profile, Proxy, Rules, Settings,
+    Sysproxy, Topic, Update, Uwp,
+};
+use clap::Parser;
+use mihomo_backend::{Backend, BackendConfig, Error, MAX_CONFIG_BYTES, Subscription};
+use serde_json::{Value, json, to_value};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    num::NonZeroUsize,
+    path::Path,
+    process::ExitCode,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err("file exceeds 8 MiB".into());
+    }
+    Ok(bytes)
+}
+
+fn output(value: &Value, json: bool) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if json {
+        serde_json::to_writer(&mut out, value)?;
+    } else if let Value::String(s) = value {
+        write!(out, "{s}")?;
+        if s.ends_with('\n') {
+            return Ok(out.flush()?);
+        }
+    } else {
+        serde_json::to_writer_pretty(&mut out, value)?;
+    }
+    writeln!(out)?;
+    Ok(out.flush()?)
+}
+
+async fn stream<T: Clone>(
+    mut rx: Subscription<T>,
+    count: Option<NonZeroUsize>,
+    json: bool,
+    encode: fn(T) -> serde_json::Result<Value>,
+) -> Result<()> {
+    let quit = tokio::signal::ctrl_c();
+    tokio::pin!(quit);
+    let mut remaining = count.map(NonZeroUsize::get);
+    while remaining != Some(0) {
+        tokio::select! {
+            result = &mut quit => {result?; break;}
+            sample = rx.recv() => output(&encode(sample?)?, json)?,
+        }
+        if let Some(n) = &mut remaining {
+            *n -= 1;
+        }
+    }
+    Ok(())
+}
+
+async fn profile(b: &Backend, cmd: Profile) -> Result<Value> {
+    Ok(match cmd {
+        Profile::List => to_value(b.list_profiles()?)?,
+        Profile::Import {
+            name,
+            display_name,
+            file,
+        } => to_value(b.import_profile(&name, &display_name, &read(&file)?)?)?,
+        Profile::Rename { name, display_name } => {
+            to_value(b.rename_profile(&name, &display_name)?)?
+        }
+        Profile::Delete { name } => applied(b.delete_profile(&name).await)?,
+        Profile::Show { name } => Value::String(String::from_utf8(b.read_profile(&name)?)?),
+        Profile::Compile { name } => Value::String(b.compile_preview(&name)?),
+    })
+}
+
+fn applied(result: mihomo_backend::Result<()>) -> Result<Value> {
+    result?;
+    Ok(json!({"ok":true}))
+}
+
+async fn core(b: &Backend, cmd: Core) -> Result<Value> {
+    Ok(match cmd {
+        Core::Validate { name } => applied(b.validate_profile(&name).await)?,
+        Core::Start { name } => {
+            let name = match name {
+                Some(name) => name,
+                None => b.settings()?.active_profile.ok_or(Error::NoProfile)?,
+            };
+            to_value(b.start_profile(&name).await?)?
+        }
+        Core::Reload { name: Some(name) } => to_value(b.reload_profile(&name).await?)?,
+        Core::Reload { name: None } => to_value(b.reload_active().await?)?,
+        Core::Restart => to_value(b.restart_core().await?)?,
+        Core::Stop => to_value(b.stop_core().await?)?,
+        Core::Version => to_value(b.core_version().await?)?,
+    })
+}
+
+async fn proxy(b: &Backend, cmd: Proxy) -> Result<Value> {
+    Ok(match cmd {
+        Proxy::List => to_value(b.proxies().await?)?,
+        Proxy::Groups => to_value(b.groups().await?)?,
+        Proxy::Select { group, proxy } => applied(b.select_proxy(group, proxy).await)?,
+        Proxy::Unfix { group } => applied(b.unfix_proxy(group).await)?,
+        Proxy::Delay { proxy } => json!({"delay_ms":b.test_proxy_delay(proxy).await?}),
+        Proxy::GroupDelay { group, keep_fixed } => {
+            to_value(b.test_group_delay(group, keep_fixed).await?)?
+        }
+        Proxy::Mode { mode } => applied(b.set_routing_mode(mode).await)?,
+    })
+}
+
+async fn uwp(b: &Backend, cmd: Uwp) -> Result<Value> {
+    let entries = b.list_uwp_loopback().await?;
+    match cmd {
+        Uwp::List => Ok(Value::Array(entries.into_iter().map(|e| {
+            json!({"id":e.status.app_container_sid, "display_name":e.status.display_name, "exempt":e.status.exempt})
+        }).collect())),
+        Uwp::Set {id, exempt} => {
+            let entry = entries.into_iter().find(|e| e.status.app_container_sid == id)
+                .ok_or("unknown package SID, run uwp list")?;
+            applied(b.set_uwp_loopback(entry.id, exempt).await)
+        }
+    }
+}
+
+async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<()> {
+    let value = match cmd {
+        Command::Status => to_value(b.service_status().await?)?,
+        Command::Profile(cmd) => profile(b, cmd).await?,
+        Command::Core(cmd) => core(b, cmd).await?,
+        Command::Proxy(cmd) => proxy(b, cmd).await?,
+        Command::Settings(cmd) => match cmd {
+            Settings::Show => to_value(b.settings()?)?,
+            Settings::Set(patch) => {
+                to_value(b.update_settings(|r, bypass| patch.apply(r, bypass))?)?
+            }
+            Settings::SetOverride { file, .. } => {
+                let yaml = file
+                    .as_deref()
+                    .map(read)
+                    .transpose()?
+                    .map(String::from_utf8)
+                    .transpose()?;
+                applied(b.set_override_yaml(yaml))?
+            }
+        },
+        Command::Rules(cmd) => match cmd {
+            Rules::List => to_value(b.rules().await?)?,
+            Rules::SetDisabled { changes } => applied(b.set_rules_disabled(changes).await)?,
+        },
+        Command::Connections(cmd) => match cmd {
+            Connections::List => to_value(b.connections().await?)?,
+            Connections::Close { id } => applied(b.close_connection(id).await)?,
+            Connections::CloseAll => applied(b.close_all_connections().await)?,
+        },
+        Command::Dns(cmd) => match cmd {
+            Dns::Query { name, record_type } => to_value(b.dns_query(name, record_type).await?)?,
+            Dns::Flush => applied(b.flush_dns_cache().await)?,
+            Dns::FlushFakeip => applied(b.flush_fakeip_cache().await)?,
+        },
+        Command::Stream { topic, count } => {
+            // Fail immediately on an unavailable service for bounded scripts.
+            // After connection, subscriptions handle transient interruptions.
+            if count.is_some() {
+                let status = b.service_status().await?;
+                if !matches!(topic, Topic::Lifecycle)
+                    && !matches!(
+                        status.core,
+                        Some(mihomo_backend::lifecycle::CoreState::Running { .. })
+                    )
+                {
+                    return Err("core is not running".into());
+                }
+            }
+            return match topic {
+                Topic::Traffic => stream(b.subscribe_traffic(), count, json, to_value).await,
+                Topic::Memory => stream(b.subscribe_memory(), count, json, to_value).await,
+                Topic::Connections { interval } => {
+                    stream(b.subscribe_connections(interval), count, json, to_value).await
+                }
+                Topic::Logs { level } => {
+                    stream(b.subscribe_logs(level), count, json, to_value).await
+                }
+                Topic::Lifecycle => stream(b.subscribe_lifecycle(), count, json, to_value).await,
+            };
+        }
+        Command::Sysproxy(cmd) => match cmd {
+            Sysproxy::Status => to_value(b.system_proxy_status()?)?,
+            Sysproxy::Enable => to_value(b.enable_system_proxy().await?)?,
+            Sysproxy::Disable => to_value(b.disable_system_proxy()?)?,
+            Sysproxy::Recover => to_value(b.recover_system_proxy()?)?,
+        },
+        Command::Autostart(cmd) => match cmd {
+            Autostart::Status => to_value(b.autostart_status()?)?,
+            Autostart::Enable => to_value(b.set_autostart(true)?)?,
+            Autostart::Disable => to_value(b.set_autostart(false)?)?,
+        },
+        Command::Firewall(cmd) => match cmd {
+            Firewall::Status => to_value(b.firewall_status().await?)?,
+            Firewall::Apply => to_value(b.apply_firewall().await?)?,
+            Firewall::Remove => to_value(b.remove_firewall().await?)?,
+        },
+        Command::Uwp(cmd) => uwp(b, cmd).await?,
+        Command::Update(Update::Status) => to_value(b.update_status().await?)?,
+        Command::Update(Update::Trigger { asset }) => {
+            b.trigger_update(asset).await?;
+            json!({"accepted":true})
+        }
+    };
+    output(&value, json)
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    if cli.silent == cli.command.is_some() {
+        return Err("supply exactly one command".into());
+    }
+    let mut config = BackendConfig::discover()?;
+    if let Some(v) = cli.service_name {
+        config.service_name = v;
+    }
+    if let Some(v) = cli.pipe_name {
+        config.pipe_name = v;
+    }
+    if let Some(v) = cli.data_dir {
+        config.data_dir = std::path::absolute(v)?;
+    }
+    if let Some(v) = cli.inbox_dir {
+        config.inbox_dir = std::path::absolute(v)?;
+    }
+    if cli.silent {
+        config.single_instance_name = Some("MihomoBackend".into());
+    }
+    let mut backend = Backend::open(config).await?;
+    if let Some(cmd) = cli.command {
+        return dispatch(&backend, cmd, cli.json).await;
+    }
+    backend.start_monitor()?;
+    tokio::signal::ctrl_c().await?;
+    Ok(backend.shutdown(false).await?)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) if e.use_stderr() && std::env::args_os().any(|arg| arg == "--json") => {
+            eprintln!(
+                "{}",
+                json!({"code":"invalid_arguments","error":e.to_string()})
+            );
+            return ExitCode::from(2);
+        }
+        Err(e) => e.exit(),
+    };
+    let json = cli.json;
+    if let Err(e) = tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init()
+    {
+        eprintln!("failed to initialize diagnostics: {e}");
+        return ExitCode::FAILURE;
+    }
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if json {
+                let code = match e.downcast_ref::<Error>() {
+                    Some(Error::Service(code)) => json!(code),
+                    Some(Error::Ambiguous(_)) => json!("outcome_unknown"),
+                    Some(Error::StaleAppContainer) => json!("stale_app_container"),
+                    _ => json!("command_failed"),
+                };
+                eprintln!("{}", json!({"code":code,"error":e.to_string()}));
+            } else {
+                eprintln!("mihomo-ctl: {e}");
+            }
+            ExitCode::FAILURE
+        }
+    }
 }

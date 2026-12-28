@@ -142,6 +142,19 @@ pub fn compile(raw: &[u8], settings: &RuntimeSettings, overrides: Option<&[u8]>)
     compile_with_policy(raw, settings, overrides, Policy::default())
 }
 
+/// Read the effective port after applying overrides. Never infer it from raw YAML text.
+///
+/// # Errors
+/// Rejects a missing, disabled, or invalid mixed listener.
+pub fn mixed_port(candidate: &str) -> Result<NonZeroU16> {
+    yaml::parse(candidate.as_bytes())?
+        .get("mixed-port")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .and_then(NonZeroU16::new)
+        .ok_or(ConfigError::Policy("mixed-port"))
+}
+
 /// # Errors
 /// Rejects malformed input, unsafe settings and invalid regular expressions.
 pub fn compile_with_policy(
