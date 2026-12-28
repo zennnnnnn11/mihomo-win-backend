@@ -9,6 +9,7 @@ members = [
     "crates/service",
     "crates/backend",
     "crates/ctl",
+    "crates/outbound",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ mihomo-config = { path = "crates/config" }
 mihomo-controller = { path = "crates/controller" }
 mihomo-updater = { path = "crates/updater" }
 mihomo-backend = { path = "crates/backend" }
+mihomo-outbound = { path = "crates/outbound" }
 
 clap = { version = "4", features = ["derive"] }
 hex = { version = "0.4", features = ["serde"] }

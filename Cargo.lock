@@ -947,6 +947,7 @@ dependencies = [
  "granit-parser",
  "hex",
  "mihomo-contract",
+ "mihomo-outbound",
  "serde-saphyr",
  "serde_json",
  "sha2",
@@ -1001,6 +1002,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "mihomo-outbound"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

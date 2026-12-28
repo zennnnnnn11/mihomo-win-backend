@@ -14,6 +14,39 @@ fn settings() -> RuntimeSettings {
 }
 
 #[test]
+fn outbound_documents_round_trip_through_profile_yaml()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use mihomo_outbound::{OutboundNode, SudokuNode, VmessNode, to_proxies_json, to_proxies_yaml};
+
+    let nodes = [
+        OutboundNode::Vmess(Box::new(VmessNode {
+            name: Some("测试 🚀".into()),
+            alter_id: Some(0),
+            tls: Some(false),
+            alpn: Some(vec![]),
+            servername: Some(String::new()),
+            ..VmessNode::default()
+        })),
+        OutboundNode::Sudoku(Box::new(SudokuNode {
+            padding_rate: Some(0.375),
+            ..SudokuNode::default()
+        })),
+    ];
+    let json = to_proxies_json(&nodes)?;
+    let yaml = to_proxies_yaml(&nodes)?;
+    let document = yaml::parse(yaml.as_bytes())?;
+    assert_eq!(document, yaml::parse(json.as_bytes())?);
+    assert_eq!(
+        document["proxies"],
+        json!([
+            {"type":"vmess","name":"测试 🚀","alterId":0,"tls":false,"alpn":[],"servername":""},
+            {"type":"sudoku","padding-rate":0.375}
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn profiles_are_committed_by_index_and_export_is_atomic() -> Result<()> {
     let data = tempfile::tempdir()?;
     let inbox = tempfile::tempdir()?;
