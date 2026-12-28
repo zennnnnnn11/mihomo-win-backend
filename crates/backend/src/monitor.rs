@@ -17,6 +17,7 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, watch},
+    task::JoinSet,
     time,
 };
 
@@ -121,12 +122,36 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             lost: self.rpc.lost.subscribe(),
             refresh: self.refresh.clone(),
         };
+        let subscriptions = self.session().monitored();
         self.monitor = Some(tokio::spawn(async move {
-            tokio::select! {
+            // A stalled panel must not delay watchdog recovery. Dropping the
+            // set also aborts its worker if Backend is dropped mid-refresh.
+            let mut workers = JoinSet::new();
+            workers.spawn(async move {
+                loop {
+                    if let Ok(outcomes) = subscriptions.refresh_due().await {
+                        for item in outcomes {
+                            if let Some(error) = item.error {
+                                tracing::warn!(config = %item.config, %error, "subscription refresh failed");
+                            }
+                        }
+                    } else {
+                        tracing::warn!("subscription schedule unavailable");
+                    }
+                    time::sleep(Duration::from_secs(60)).await;
+                }
+            });
+            let result = tokio::select! {
                 biased;
                 _ = cancel.changed() => Ok(()),
                 result = watch.run() => result,
-            }
+                worker = workers.join_next() => match worker {
+                    Some(Err(error)) => Err(error.into()),
+                    _ => Err(Error::Disconnected),
+                },
+            };
+            workers.shutdown().await;
+            result
         }));
     }
 }

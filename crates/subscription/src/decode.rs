@@ -2,10 +2,12 @@ use std::fmt;
 
 use granit_parser::{Event, Parser};
 use mihomo_config::{ConfigError, compile, parse_mapping};
+use serde::{Deserialize, Serialize};
 
 use crate::{MAX_CONFIG_BYTES, Result, RuntimeSettings, SubscriptionError as Error, synthesize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     ClashYaml,
     ClashProxiesFragment,

@@ -33,6 +33,7 @@ mihomo-controller = { path = "crates/controller" }
 mihomo-updater = { path = "crates/updater" }
 mihomo-backend = { path = "crates/backend" }
 mihomo-outbound = { path = "crates/outbound" }
+mihomo-subscription = { path = "crates/subscription" }
 
 clap = { version = "4", features = ["derive"] }
 hex = { version = "0.4", features = ["serde"] }

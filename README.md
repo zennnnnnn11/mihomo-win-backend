@@ -1,6 +1,6 @@
 # Mihomo Windows backend
 
-A Rust backend and CLI for Windows 11 and mihomo v1.19.36. The backend stores profiles as raw YAML. The standalone `mihomo-outbound` crate converts share links and local subscription text into JSON or YAML proxy lists. The `mihomo-subscription` library fetches and validates remote profiles in the user session. Backend and CLI integration for remote subscriptions is pending.
+A Rust backend and CLI for Windows 11 and mihomo v1.19.36. The backend stores profiles as raw YAML. The standalone `mihomo-outbound` crate converts share links and local subscription text into JSON or YAML proxy lists. The backend uses `mihomo-subscription` to fetch and validate remote profiles in the user session.
 
 The GUI or CLI runs as the enrolled user. It talks to a `LocalSystem` service through an authenticated local named pipe. The service verifies the core's SHA-256, runs `mihomo -t`, supervises the core in a kill-on-close Job Object and brokers its private controller pipe. WinINet proxy ownership stays in the user session.
 
@@ -42,6 +42,12 @@ async fn sample(yaml: &[u8]) -> Result<Traffic, Box<dyn std::error::Error>> {
 ```
 
 `shutdown(true)` restores the owned proxy and stops the core. Use `false` to leave the core running. User data defaults to `%LOCALAPPDATA%\Mihomo` or an existing `data` directory beside the client.
+
+### Remote profiles
+
+Use `backend.import_subscription(&name, url, Some("Work"), SubscriptionImportOptions::default()).await?` to import a remote profile. Import `SubscriptionImportOptions` from `mihomo_backend`. Keep the subscription URL private. Use `get_subscription` or `list_subscriptions` for the masked URL, usage and next refresh time.
+
+`start_monitor` checks for due subscriptions at startup and every minute after a batch finishes. The user interval takes precedence over the provider hint, with a 15-minute minimum. Without either interval, refresh manually with `refresh_subscription`. A successful update reloads the matching running profile. If the service rejects the reload, the downloaded profile remains saved for inspection.
 
 ## Service provisioning
 

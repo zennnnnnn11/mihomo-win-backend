@@ -2,11 +2,13 @@ use std::fmt;
 
 use http::{HeaderMap, HeaderValue, header::CONTENT_DISPOSITION};
 use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::url::http_url;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubscriptionUsage {
     pub upload: u64,
     pub download: u64,

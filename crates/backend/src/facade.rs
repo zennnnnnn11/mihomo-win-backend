@@ -10,9 +10,11 @@ use crate::{
 use mihomo_config::{ProfileStore, compiler::mixed_port, write_atomic};
 use mihomo_contract::ipc::Request;
 use mihomo_platform::{autostart::Autostart, paths, proxy::WinInet};
+use mihomo_subscription::ReqwestTransport;
 use std::{
+    fs::File,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -43,6 +45,7 @@ impl Backend {
         };
         let data = Data {
             profiles: ProfileStore::open(&config.data_dir)?,
+            subscription_client: Mutex::new(Arc::new(ReqwestTransport)),
             config,
             inet: WinInet,
             shutting_down: AtomicBool::new(false),
@@ -71,6 +74,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     ) -> Result<Self> {
         let data = Data {
             profiles: ProfileStore::open(&config.data_dir)?,
+            subscription_client: Mutex::new(Arc::new(ReqwestTransport)),
             config,
             inet,
             shutting_down: AtomicBool::new(false),
@@ -138,6 +142,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         display: &str,
         bytes: &[u8],
     ) -> Result<ProfileMetadata> {
+        let _lock = self.data.subscription_lock()?;
         Ok(self.data.profiles.import(name, display, bytes)?)
     }
 
@@ -150,6 +155,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Rejects missing profiles and failed index commits.
     pub fn rename_profile(&self, name: &ConfigName, display: &str) -> Result<ProfileMetadata> {
+        let _lock = self.data.subscription_lock()?;
         Ok(self.data.profiles.update_display_name(name, display)?)
     }
 
@@ -167,7 +173,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
                 Ok(())
             })?;
         }
-        Ok(self.data.profiles.delete(name)?)
+        self.data.delete_with_subscription(name)
     }
 
     /// # Errors
@@ -224,17 +230,45 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Reports authentication, framing or service failures.
     pub async fn service_status(&self) -> Result<ServiceStatus> {
-        self.lifecycle_request(Request::Status).await
+        self.session().lifecycle_request(Request::Status).await
+    }
+
+    pub(crate) fn session(&self) -> Session<B> {
+        Session {
+            data: self.data.clone(),
+            rpc: self.rpc.clone(),
+            direct: self.monitor.is_none().then(|| self.state.clone()),
+        }
+    }
+}
+
+// A background refresh can share activation and cancellation handling without
+// owning the GUI's registrations or running Backend::drop.
+pub(crate) struct Session<B> {
+    pub(crate) data: Arc<Data<B>>,
+    rpc: Arc<Rpc>,
+    direct: Option<watch::Sender<BackendState>>,
+}
+
+impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
+    pub(crate) fn monitored(mut self) -> Self {
+        self.direct = None;
+        self
     }
 
     async fn lifecycle_request(&self, request: Request) -> Result<ServiceStatus> {
-        let direct = self.monitor.is_none() && !self.data.shutting_down.load(Ordering::Acquire);
-        if direct && *self.state.borrow() == BackendState::Offline {
-            self.state.send_replace(BackendState::Connecting);
+        let direct = self
+            .direct
+            .as_ref()
+            .filter(|_| !self.data.shutting_down.load(Ordering::Acquire));
+        if let Some(state) = direct
+            && *state.borrow() == BackendState::Offline
+        {
+            state.send_replace(BackendState::Connecting);
         }
         let result = self.rpc.status(request).await;
-        if direct {
-            self.state.send_replace(match &result {
+        if let Some(state) = direct {
+            state.send_replace(match &result {
                 Ok(status) => match &status.core {
                     Some(CoreState::Running { .. } | CoreState::Reloading { .. }) => {
                         BackendState::Ready
@@ -253,12 +287,11 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         result
     }
 
-    async fn stage(&self, name: &ConfigName) -> Result<(std::fs::File, std::num::NonZeroU16)> {
+    async fn stage(&self, name: &ConfigName, lease: File) -> Result<(File, std::num::NonZeroU16)> {
         let data = self.data.clone();
         let name = name.clone();
         // A cancelled spawn_blocking still runs. Hold the lease in the worker
         // so it cannot publish over the next transaction after cancellation.
-        let lease = self.data.lease()?;
         tokio::task::spawn_blocking(move || {
             let candidate = data.compile(&name)?;
             let port = mixed_port(&candidate)?;
@@ -268,20 +301,13 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         .await?
     }
 
-    /// # Errors
-    /// Returns compilation, publication or isolated service preflight errors.
-    pub async fn validate_profile(&self, name: &ConfigName) -> Result<()> {
-        let (_lease, _) = self.stage(name).await?;
-        self.rpc
-            .call(Request::Validate {
-                config: name.clone(),
-            })
-            .await?;
-        Ok(())
-    }
-
-    async fn activate(&self, name: &ConfigName, request: Request) -> Result<ServiceStatus> {
-        let (_lease, port) = self.stage(name).await?;
+    async fn activate(
+        &self,
+        name: &ConfigName,
+        request: Request,
+        lease: File,
+    ) -> Result<ServiceStatus> {
+        let (_lease, port) = self.stage(name, lease).await?;
         let mut fallback = PendingActivation(Some(&self.data));
         let result = self.lifecycle_request(request).await;
         fallback.0 = None;
@@ -316,28 +342,68 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         Ok(status)
     }
 
-    /// # Errors
-    /// Propagates staging, service, state commit and proxy failures.
-    pub async fn start_profile(&self, name: &ConfigName) -> Result<ServiceStatus> {
-        self.activate(
-            name,
-            Request::Start {
-                config: name.clone(),
-            },
-        )
-        .await
-    }
-
-    /// # Errors
-    /// Propagates staging, reload and live proxy replacement failures.
-    pub async fn reload_profile(&self, name: &ConfigName) -> Result<ServiceStatus> {
+    async fn reload_profile(&self, name: &ConfigName, lease: File) -> Result<ServiceStatus> {
         self.activate(
             name,
             Request::Reload {
                 config: name.clone(),
             },
+            lease,
         )
         .await
+    }
+
+    pub(crate) async fn reload_if_active(&self, name: &ConfigName) -> Result<bool> {
+        if self.data.settings()?.active_profile.as_ref() != Some(name) {
+            return Ok(false);
+        }
+        // Exclude switches between the status check and staging. The download
+        // and both storage commits have already completed.
+        let lease = self.data.lease()?;
+        if self.data.settings()?.active_profile.as_ref() != Some(name)
+            || !matches!(self.lifecycle_request(Request::Status).await?.core,
+                Some(CoreState::Running { config, .. }) if config == *name)
+        {
+            return Ok(false);
+        }
+        self.reload_profile(name, lease).await?;
+        Ok(true)
+    }
+}
+
+impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
+    /// # Errors
+    /// Returns compilation, publication or isolated service preflight errors.
+    pub async fn validate_profile(&self, name: &ConfigName) -> Result<()> {
+        let (_lease, _) = self.session().stage(name, self.data.lease()?).await?;
+        self.rpc
+            .call(Request::Validate {
+                config: name.clone(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Propagates staging, service, state commit and proxy failures.
+    pub async fn start_profile(&self, name: &ConfigName) -> Result<ServiceStatus> {
+        self.session()
+            .activate(
+                name,
+                Request::Start {
+                    config: name.clone(),
+                },
+                self.data.lease()?,
+            )
+            .await
+    }
+
+    /// # Errors
+    /// Propagates staging, reload and live proxy replacement failures.
+    pub async fn reload_profile(&self, name: &ConfigName) -> Result<ServiceStatus> {
+        self.session()
+            .reload_profile(name, self.data.lease()?)
+            .await
     }
 
     /// # Errors
@@ -352,7 +418,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     pub async fn restart_core(&self) -> Result<ServiceStatus> {
         let _lease = self.data.lease()?;
         self.data.restore(false)?;
-        let status = self.lifecycle_request(Request::Restart).await?;
+        let status = self.session().lifecycle_request(Request::Restart).await?;
         if let Some(CoreState::Running { config, .. }) = &status.core {
             self.data.apply(config, false)?;
         }
@@ -364,7 +430,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     pub async fn stop_core(&self) -> Result<ServiceStatus> {
         let _lease = self.data.lease()?;
         self.data.restore(false)?;
-        self.lifecycle_request(Request::Stop).await
+        self.session().lifecycle_request(Request::Stop).await
     }
 
     /// # Errors

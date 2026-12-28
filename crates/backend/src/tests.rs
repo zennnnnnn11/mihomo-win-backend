@@ -1,3 +1,5 @@
+mod remote;
+
 use crate::{
     lifecycle::{BackendState, CoreFailure, CoreState},
     windows::{LoopbackStatus, ProxyOwnership, ProxySettings, ServiceState, ServiceStatus},
@@ -67,6 +69,7 @@ struct Service {
     active: AtomicUsize,
     lose_reply: AtomicBool,
     stall_reply: AtomicBool,
+    reject_reload: AtomicBool,
     unavailable: AtomicBool,
 }
 
@@ -90,6 +93,9 @@ impl Service {
     fn reply(&self, req: &Request) -> Response {
         match req {
             Request::Hello => return Response::Hello,
+            Request::Reload { .. } if self.reject_reload.load(SeqCst) => {
+                return Response::Error(ErrorCode::InvalidConfig);
+            }
             Request::Start { .. } | Request::Reload { .. } => self.change(running(42)),
             Request::Restart => self.change(running(43)),
             Request::Stop => self.change(CoreState::Stopped),
@@ -239,6 +245,7 @@ impl Fixture {
                 active: AtomicUsize::default(),
                 lose_reply: AtomicBool::default(),
                 stall_reply: AtomicBool::default(),
+                reject_reload: AtomicBool::default(),
                 unavailable: AtomicBool::default(),
             }),
         }

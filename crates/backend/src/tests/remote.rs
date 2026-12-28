@@ -1,0 +1,878 @@
+use std::{
+    collections::VecDeque,
+    fs,
+    sync::{Arc, Mutex, atomic::Ordering::SeqCst},
+    time::Duration,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::{StreamExt, stream};
+use http::{HeaderMap, HeaderValue, StatusCode};
+use mihomo_contract::ipc::Request;
+use mihomo_subscription::{SubscriptionUrl, Transport, TransportRequest, TransportResponse};
+use serde_json::{Value, json};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
+
+use super::{Fixture, Inet, RAW, WAIT, name, running, state};
+use crate::{
+    Backend, ConfigError, ConfigName, Error, ErrorCode, Event, MAX_CONFIG_BYTES, ProxyStrategy,
+    SourceKind, SubscriptionError, SubscriptionImportOptions as Options,
+    SubscriptionOptionsPatch as Patch, SubscriptionSummary, SubscriptionUsage, TransportRoute,
+    WinInetBackend,
+    lifecycle::{BackendState, CoreState},
+    subscriptions::SubscriptionRecord,
+    windows::ProxySettings,
+};
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const URL: &str =
+    "https://privateUser:privatePass@panel.example/sub&token=privateToken#privateTitle";
+const NEW_URL: &str = "https://new.example/sub?key=privateNext";
+const ORIGINAL: &[u8] = b"# original\nproxies: [{name: old, type: direct}]\nrules: ['MATCH,old']\n";
+const UPDATED: &[u8] = b"proxies: [{name: new, type: direct}]\nrules: ['MATCH,new']\n";
+
+struct Call {
+    target: String,
+    route: TransportRoute,
+    proxy: Option<String>,
+    agent: Option<String>,
+    timeout: Duration,
+    invalid_certs: bool,
+}
+
+struct Reply {
+    response: mihomo_subscription::Result<TransportResponse>,
+    gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+impl Reply {
+    fn body(bytes: &[u8]) -> Self {
+        Self::http(StatusCode::OK, HeaderMap::new(), bytes)
+    }
+
+    fn http(status: StatusCode, headers: HeaderMap, body: &[u8]) -> Self {
+        Self {
+            response: Ok(TransportResponse {
+                status,
+                headers,
+                body: stream::iter([Ok(body.to_vec())]).boxed(),
+            }),
+            gate: None,
+        }
+    }
+
+    fn provider() -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "subscription-userinfo",
+            HeaderValue::from_static("upload=4;download=21679083060.1;total=30000000000;expire=88"),
+        );
+        headers.insert("profile-update-interval", HeaderValue::from_static("2"));
+        headers.insert(
+            "profile-web-page-url",
+            HeaderValue::from_static("https://home.example/?key=privateHome"),
+        );
+        headers.insert(
+            "content-disposition",
+            HeaderValue::from_static("attachment; filename=Provider.yaml"),
+        );
+        Self::http(StatusCode::OK, headers, ORIGINAL)
+    }
+
+    fn blocked(mut self) -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (start, entered) = oneshot::channel();
+        let (release, wait) = oneshot::channel();
+        self.gate = Some((start, wait));
+        (self, entered, release)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Panel {
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+}
+
+impl Panel {
+    fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
+        Self {
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            ..Self::default()
+        }
+    }
+
+    fn take_calls(&self) -> TestResult<Vec<Call>> {
+        Ok(std::mem::take(
+            &mut *self.calls.lock().map_err(|_| "poisoned call log")?,
+        ))
+    }
+}
+
+impl Transport for Panel {
+    async fn get(
+        &self,
+        request: TransportRequest<'_>,
+    ) -> mihomo_subscription::Result<TransportResponse> {
+        self.calls
+            .lock()
+            .map_err(|_| SubscriptionError::Transport)?
+            .push(Call {
+                target: request.url.to_string(),
+                route: request.route,
+                proxy: request.proxy.map(ToString::to_string),
+                agent: request.options.user_agent.clone(),
+                timeout: request.options.timeout,
+                invalid_certs: request.options.accept_invalid_certs,
+            });
+        let reply = self
+            .replies
+            .lock()
+            .map_err(|_| SubscriptionError::Transport)?
+            .pop_front()
+            .ok_or(SubscriptionError::Transport)?;
+        if let Some((started, wait)) = reply.gate {
+            let _ = started.send(());
+            wait.await.map_err(|_| SubscriptionError::Transport)?;
+        }
+        reply.response
+    }
+}
+
+async fn import(client: &Backend<Inet>) -> crate::Result<SubscriptionSummary> {
+    client
+        .import_subscription(&name(), URL, None, Options::default())
+        .await
+}
+
+fn index(f: &Fixture) -> TestResult<Value> {
+    Ok(serde_json::from_slice(&fs::read(
+        f.config.data_dir.join("subscriptions.json"),
+    )?)?)
+}
+
+fn save_index(f: &Fixture, index: &Value) -> TestResult {
+    mihomo_config::write_atomic(
+        &f.config.data_dir.join("subscriptions.json"),
+        &serde_json::to_vec(index)?,
+    )?;
+    Ok(())
+}
+
+fn age_records(f: &Fixture) -> TestResult {
+    let mut doc = index(f)?;
+    for record in doc["records"]
+        .as_object_mut()
+        .ok_or("records")?
+        .values_mut()
+    {
+        record["last_updated_unix_ms"] = json!(1);
+    }
+    save_index(f, &doc)
+}
+
+#[tokio::test]
+async fn import_round_trip_redaction_and_existing_schema_compatibility() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider()]));
+    b.update_settings(|_, _| {})?;
+    let state_path = f.config.data_dir.join("backend-state.json");
+    let before = fs::read(&state_path)?;
+    let summary = import(&b).await?;
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    assert_eq!(summary.display_name.as_deref(), Some("Provider.yaml"));
+    assert_eq!(summary.source_kind, Some(SourceKind::ClashYaml));
+    assert_eq!(summary.last_route, Some(TransportRoute::Direct));
+    assert_eq!(
+        summary.usage,
+        Some(SubscriptionUsage {
+            upload: 4,
+            download: 21_679_083_060,
+            total: 30_000_000_000,
+            expire: 88
+        })
+    );
+    assert_eq!(
+        summary.home_url.as_deref(),
+        Some("https://home.example/?key=privateHome")
+    );
+    assert_eq!(summary.masked_url, "https://***@panel.example/sub?***#***");
+    assert_eq!(summary.server_interval_minutes, Some(120));
+    assert_eq!(summary.effective_interval_minutes, Some(120));
+    assert_eq!(summary.timeout_secs, 20);
+    assert_eq!(summary.proxy_strategy, ProxyStrategy::Auto);
+    assert!(summary.auto_update && !summary.accept_invalid_certs);
+    assert_eq!(summary.revision, 1);
+    assert_eq!(fs::read(&state_path)?, before);
+    let profile_json = fs::read_to_string(f.config.data_dir.join("profiles/index.json"))?;
+    assert!(!profile_json.contains("private"));
+    assert_eq!(b.list_profiles()?.len(), 1);
+    let doc = index(&f)?;
+    let saved = &doc["records"]["work.yaml"];
+    assert_eq!(
+        saved["url"],
+        "https://privateUser:privatePass@panel.example/sub?token=privateToken#privateTitle"
+    );
+    assert_eq!(saved["source_kind"], "clash_yaml");
+    assert_eq!(saved["last_route"], "direct");
+    assert_eq!(saved["proxy_strategy"], "auto");
+    let record: SubscriptionRecord = serde_json::from_value(saved.clone())?;
+    let encoded = serde_json::to_string(&summary)?;
+    assert!(!encoded.contains("privateToken"));
+    assert!(!format!("{record:?} {summary:?}").contains("private"));
+    assert_eq!(
+        serde_json::from_str::<SubscriptionSummary>(&encoded)?,
+        summary
+    );
+    assert_eq!(f.open().await.list_subscriptions()?, [summary]);
+    let url: SubscriptionUrl = serde_json::from_value(saved["url"].clone())?;
+    assert_eq!(url.as_str(), saved["url"]);
+    assert_eq!(serde_json::to_value(&url)?, saved["url"]);
+    assert!(serde_json::from_value::<SubscriptionUrl>(json!("file:///secret")).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn base64_links_are_stored_as_runnable_yaml_with_trimmed_or_fallback_titles() -> TestResult {
+    let f = Fixture::new();
+    let encoded = STANDARD
+        .encode("trojan://secret@one.example:443#DIRECT\ntrojan://secret@two.example:443#two");
+    let b = f.open().await.with_subscription_transport(Panel::new([
+        Reply::body(encoded.as_bytes()),
+        Reply::body(ORIGINAL),
+    ]));
+    let summary = b
+        .import_subscription(&name(), URL, Some("  Work  "), Options::default())
+        .await?;
+    assert_eq!(summary.display_name.as_deref(), Some("Work"));
+    assert_eq!(summary.source_kind, Some(SourceKind::ShareLinks));
+    assert!(summary.next_update_unix_ms.is_none());
+    let root = mihomo_config::parse_mapping(&b.read_profile(&name())?)?;
+    let staged = mihomo_config::parse_mapping(b.compile_preview(&name())?.as_bytes())?;
+    assert_eq!(root["proxies"][0]["name"], "DIRECT-1");
+    assert_eq!(
+        root["proxy-groups"][0]["proxies"],
+        json!(["Auto", "DIRECT", "DIRECT-1", "two"])
+    );
+    assert_eq!(staged["rules"][7], "MATCH,Proxy");
+    assert!(!root.contains_key("mixed-port"));
+    let replacement = b
+        .import_subscription(
+            &name(),
+            "https://panel.example/",
+            Some("  "),
+            Options::default(),
+        )
+        .await?;
+    assert_eq!(replacement.display_name.as_deref(), Some("work.yaml"));
+    assert_eq!(replacement.revision, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_input_cannot_contact_provider_or_commit_a_patch() -> TestResult {
+    let f = Fixture::new();
+    let panel = Panel::new([Reply::provider()]);
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    for (url, timeout_secs, agent, err) in [
+        ("file:///secret", 20, None, SubscriptionError::InvalidUrl),
+        (URL, 0, None, SubscriptionError::InvalidTimeout),
+        (URL, 301, None, SubscriptionError::InvalidTimeout),
+        (
+            URL,
+            20,
+            Some("bad\r\ninjection"),
+            SubscriptionError::InvalidHeader,
+        ),
+    ] {
+        let opts = Options {
+            timeout_secs,
+            user_agent: agent.map(str::to_owned),
+            ..Options::default()
+        };
+        assert!(
+            matches!(b.import_subscription(&name(), url, None, opts).await,
+            Err(Error::Subscription(error)) if error == err)
+        );
+    }
+    assert_eq!(b.list_profiles()?, []);
+    assert_eq!(b.list_subscriptions()?, []);
+    assert!(panel.take_calls()?.is_empty());
+    let original = import(&b).await?;
+    for patch in [
+        Patch {
+            url: Some("ftp://secret".into()),
+            ..Patch::default()
+        },
+        Patch {
+            timeout_secs: Some(0),
+            ..Patch::default()
+        },
+        Patch {
+            user_agent: Some(Some("\n".into())),
+            ..Patch::default()
+        },
+    ] {
+        assert!(matches!(
+            b.update_subscription_options(&name(), patch),
+            Err(Error::Subscription(_))
+        ));
+        assert_eq!(b.get_subscription(&name())?, original);
+    }
+    let updated = b.update_subscription_options(
+        &name(),
+        Patch {
+            user_agent: Some(Some("agent".into())),
+            timeout_secs: Some(300),
+            accept_invalid_certs: Some(true),
+            auto_update: Some(false),
+            proxy_strategy: Some(ProxyStrategy::Direct),
+            update_interval_minutes: Some(Some(1)),
+            ..Patch::default()
+        },
+    )?;
+    assert_eq!(updated.effective_interval_minutes, Some(15));
+    assert!(updated.next_update_unix_ms.is_none());
+    let cleared = b.update_subscription_options(
+        &name(),
+        Patch {
+            user_agent: Some(None),
+            update_interval_minutes: Some(None),
+            auto_update: Some(true),
+            ..Patch::default()
+        },
+    )?;
+    assert_eq!(cleared.effective_interval_minutes, Some(120));
+    assert!(cleared.user_agent.is_none());
+    assert_eq!(cleared.revision, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failures_preserve_bytes_and_last_success_then_recover() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await.with_subscription_transport(Panel::new([
+        Reply::provider(),
+        Reply::http(StatusCode::NOT_FOUND, HeaderMap::new(), b"privateBody"),
+        Reply::body(b"<html>privateBody"),
+        Reply::body(b"proxies: []\nrules: []\ntls: {private: secret}"),
+        Reply {
+            response: Err(SubscriptionError::Transport),
+            gate: None,
+        },
+        Reply::body(UPDATED),
+    ]));
+    let first = import(&b).await?;
+    let before = b.list_profiles()?;
+    for err in [
+        SubscriptionError::HttpStatus(404),
+        SubscriptionError::HtmlResponse,
+        SubscriptionError::InvalidProfile,
+        SubscriptionError::Transport,
+    ] {
+        assert!(
+            matches!(b.refresh_subscription(&name()).await, Err(Error::Subscription(actual)) if actual == err)
+        );
+        assert_eq!(b.read_profile(&name())?, ORIGINAL);
+        assert_eq!(b.list_profiles()?, before);
+        let after = f.open().await.get_subscription(&name())?;
+        assert_eq!(after.last_error, Some(err.to_string()));
+        assert_eq!(
+            after,
+            SubscriptionSummary {
+                last_error: Some(err.to_string()),
+                ..first.clone()
+            }
+        );
+    }
+    let after = b.refresh_subscription(&name()).await?;
+    assert_eq!(b.read_profile(&name())?, UPDATED);
+    assert_eq!(after.revision, first.revision + 1);
+    assert!(after.last_error.is_none() && after.home_url.is_none() && after.usage.is_none());
+    assert_eq!(after.server_interval_minutes, None);
+    Ok(())
+}
+
+struct Race {
+    writer: Backend<Inet>,
+    release: oneshot::Sender<()>,
+    pending: tokio::task::JoinHandle<crate::Result<SubscriptionSummary>>,
+}
+
+impl Race {
+    async fn start(f: &Fixture, reply: Reply) -> TestResult<Self> {
+        let (blocked, entered, release) = reply.blocked();
+        let client = f
+            .open()
+            .await
+            .with_subscription_transport(Panel::new([Reply::provider(), blocked]));
+        import(&client).await?;
+        let writer = f
+            .open()
+            .await
+            .with_subscription_transport(Panel::new([Reply::provider()]));
+        let pending = tokio::spawn(async move { client.refresh_subscription(&name()).await });
+        timeout(WAIT, entered).await??;
+        for file in [
+            "subscriptions.lock",
+            "backend.lock",
+            "profiles/profiles.lock",
+        ] {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(f.config.data_dir.join(file))?
+                .try_lock()?;
+        }
+        Ok(Self {
+            writer,
+            release,
+            pending,
+        })
+    }
+
+    async fn finish(self) -> TestResult<crate::Result<SubscriptionSummary>> {
+        self.release.send(()).map_err(|()| "refresh cancelled")?;
+        Ok(timeout(WAIT, self.pending).await??)
+    }
+}
+
+#[tokio::test]
+async fn deletion_during_download_never_resurrects_profile_or_record() -> TestResult {
+    let f = Fixture::new();
+    let race = Race::start(&f, Reply::body(UPDATED)).await?;
+    race.writer.delete_profile(&name()).await?;
+    assert!(matches!(
+        race.finish().await?,
+        Err(Error::StaleSubscription)
+    ));
+    let b = f.open().await;
+    assert_eq!(b.list_profiles()?, []);
+    assert_eq!(b.list_subscriptions()?, []);
+    assert!(matches!(
+        b.get_subscription(&name()),
+        Err(Error::NoSubscription)
+    ));
+    assert!(matches!(
+        b.refresh_subscription(&name()).await,
+        Err(Error::NoSubscription)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn identical_delete_and_reimport_still_invalidates_old_download() -> TestResult {
+    let f = Fixture::new();
+    let race = Race::start(&f, Reply::body(UPDATED)).await?;
+    race.writer.delete_profile(&name()).await?;
+    let replacement = import(&race.writer).await?;
+    assert!(replacement.revision > 1);
+    assert!(matches!(
+        race.finish().await?,
+        Err(Error::StaleSubscription)
+    ));
+    let b = f.open().await;
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    assert_eq!(b.get_subscription(&name())?, replacement);
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_manual_edit_wins_but_rename_survives_a_refresh() -> TestResult {
+    let f = Fixture::new();
+    let race = Race::start(&f, Reply::body(UPDATED)).await?;
+    race.writer.import_profile(&name(), "Manual", RAW)?;
+    assert!(matches!(
+        race.finish().await?,
+        Err(Error::StaleSubscription)
+    ));
+    assert_eq!(f.open().await.read_profile(&name())?, RAW);
+
+    let race = Race::start(&f, Reply::body(UPDATED)).await?;
+    race.writer.rename_profile(&name(), "Edited title")?;
+    let after = race.finish().await??;
+    assert_eq!(after.display_name.as_deref(), Some("Edited title"));
+    assert_eq!(f.open().await.read_profile(&name())?, UPDATED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_option_change_invalidates_success_and_late_failure() -> TestResult {
+    for (url, failed) in [(Some(NEW_URL), false), (None, false), (Some(NEW_URL), true)] {
+        let f = Fixture::new();
+        let race = Race::start(
+            &f,
+            Reply::body(if failed { b"<html>failed" } else { UPDATED }),
+        )
+        .await?;
+        let change = race.writer.update_subscription_options(
+            &name(),
+            Patch {
+                url: url.map(String::from),
+                timeout_secs: Some(45),
+                ..Patch::default()
+            },
+        )?;
+        let result = race.finish().await?;
+        if failed {
+            assert!(matches!(
+                result,
+                Err(Error::Subscription(SubscriptionError::HtmlResponse))
+            ));
+        } else {
+            assert!(matches!(result, Err(Error::StaleSubscription)));
+        }
+        let panel = Panel::new([Reply::body(UPDATED)]);
+        let b = f.open().await.with_subscription_transport(panel.clone());
+        assert_eq!(b.get_subscription(&name())?, change);
+        assert_eq!(b.read_profile(&name())?, ORIGINAL);
+        assert_eq!(change.revision, 2);
+        assert!(change.last_error.is_none());
+        b.refresh_subscription(&name()).await?;
+        let calls = panel.take_calls()?;
+        if url.is_some() {
+            assert_eq!(calls[0].target, NEW_URL);
+        }
+        assert_eq!(calls[0].timeout, Duration::from_secs(45));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_first_concurrent_success_can_commit_even_if_digest_stays_the_same() -> TestResult {
+    let f = Fixture::new();
+    let race = Race::start(&f, Reply::body(UPDATED)).await?;
+    let winner = race.writer.refresh_subscription(&name()).await?;
+    assert!(matches!(
+        race.finish().await?,
+        Err(Error::StaleSubscription)
+    ));
+    assert_eq!(f.open().await.get_subscription(&name())?, winner);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_only_the_active_running_profile_and_preserve_saved_profile_on_rejection()
+-> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await.with_subscription_transport(Panel::new([
+        Reply::body(ORIGINAL),
+        Reply::body(UPDATED),
+        Reply::body(ORIGINAL),
+        Reply::body(UPDATED),
+        Reply::body(ORIGINAL),
+        Reply::body(UPDATED),
+    ]));
+    let reload = Request::Reload { config: name() };
+    import(&b).await?;
+    b.refresh_subscription(&name()).await?;
+    assert_eq!(f.service.count(&reload), 0);
+    assert_eq!(f.service.count(&Request::Status), 0);
+    b.start_profile(&name()).await?;
+    import(&b).await?;
+    assert_eq!(f.service.count(&reload), 1);
+    let outcomes = b.refresh_all_subscriptions().await?;
+    assert!(outcomes[0].reloaded);
+    assert!(outcomes[0].error.is_none());
+    assert_eq!(f.service.count(&reload), 2);
+    assert_eq!(
+        fs::read_to_string(f.config.inbox_dir.join(name()))?,
+        b.compile_preview(&name())?
+    );
+    f.service.change(CoreState::Stopped);
+    b.refresh_subscription(&name()).await?;
+    assert_eq!(f.service.count(&reload), 2);
+
+    f.service.change(running(99));
+    f.service.reject_reload.store(true, SeqCst);
+    assert!(matches!(b.refresh_subscription(&name()).await,
+        Err(Error::SubscriptionReload(error)) if matches!(*error, Error::Service(ErrorCode::InvalidConfig))));
+    assert_eq!(b.service_status().await?.core, Some(running(99)));
+    assert_eq!(b.read_profile(&name())?, UPDATED);
+    assert_eq!(b.get_subscription(&name())?.revision, 6);
+    assert_eq!(f.service.count(&reload), 3);
+    assert_eq!(f.service.count(&Request::Stop), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn discover_confirmed_core_and_live_wininet_proxies_and_forward_options() -> TestResult {
+    let f = Fixture::new();
+    let panel = Panel::new((0..5).map(|_| Reply::body(ORIGINAL)));
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    let proxy = |proxy_strategy| Options {
+        proxy_strategy,
+        timeout_secs: 7,
+        user_agent: Some("agent/1".into()),
+        accept_invalid_certs: true,
+        ..Options::default()
+    };
+    for strategy in [ProxyStrategy::LocalCore, ProxyStrategy::System] {
+        assert!(matches!(
+            b.import_subscription(&name(), URL, None, proxy(strategy))
+                .await,
+            Err(Error::Subscription(SubscriptionError::InvalidProxy))
+        ));
+    }
+    b.import_profile(&name(), "Local", RAW)?;
+    b.start_profile(&name()).await?;
+    b.update_settings(|runtime, _| runtime.mixed_port = std::num::NonZeroU16::MIN)?;
+    let other: ConfigName = "remote.yaml".parse()?;
+    b.import_subscription(&other, URL, None, proxy(ProxyStrategy::LocalCore))
+        .await?;
+    let calls = panel.take_calls()?;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].proxy.as_deref(), Some("http://127.0.0.1:7890/"));
+    assert_eq!(calls[0].route, TransportRoute::LocalCore);
+    assert_eq!(calls[0].agent.as_deref(), Some("agent/1"));
+    assert!(calls[0].invalid_certs);
+    assert_eq!(calls[0].timeout, Duration::from_secs(7));
+    b.update_subscription_options(
+        &other,
+        Patch {
+            proxy_strategy: Some(ProxyStrategy::System),
+            ..Patch::default()
+        },
+    )?;
+    for (server, expected) in [
+        ("cache:3128", "http://cache:3128/"),
+        ("http://cache:3129", "http://cache:3129/"),
+        (
+            "http=left:80; HTTPS = right:8443; socks=other:90",
+            "http://right:8443/",
+        ),
+        ("ftp=skip:3;http=left:80", "http://left/"),
+    ] {
+        f.inet.clone().apply(
+            None,
+            &ProxySettings {
+                flags: 3,
+                server: Some(server.into()),
+                ..f.inet.current()
+            },
+        )?;
+        assert_eq!(
+            b.refresh_subscription(&other).await?.last_route,
+            Some(TransportRoute::System)
+        );
+        let calls = panel.take_calls()?;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].proxy.as_deref(), Some(expected));
+    }
+    assert_eq!(f.service.count(&Request::Reload { config: other }), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn due_batch_uses_server_hint_floor_and_isolates_failed_source() -> TestResult {
+    let f = Fixture::new();
+    let a: ConfigName = "a.yaml".parse()?;
+    let off: ConfigName = "off.yaml".parse()?;
+    let manual: ConfigName = "manual.yaml".parse()?;
+    let panel = Panel::new([
+        Reply::provider(),
+        Reply::provider(),
+        Reply::provider(),
+        Reply::body(ORIGINAL),
+        Reply::http(StatusCode::NOT_FOUND, HeaderMap::new(), b"privateBody"),
+        Reply::body(UPDATED),
+    ]);
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    let hint = b
+        .import_subscription(&a, URL, None, Options::default())
+        .await?;
+    let first = b
+        .import_subscription(
+            &name(),
+            NEW_URL,
+            None,
+            Options {
+                update_interval_minutes: Some(3),
+                ..Options::default()
+            },
+        )
+        .await?;
+    b.import_subscription(
+        &off,
+        URL,
+        None,
+        Options {
+            auto_update: false,
+            ..Options::default()
+        },
+    )
+    .await?;
+    b.import_subscription(&manual, URL, None, Options::default())
+        .await?;
+    assert_eq!(first.effective_interval_minutes, Some(15));
+    assert_eq!(hint.effective_interval_minutes, Some(120));
+    let deadline = first.next_update_unix_ms.ok_or("missing deadline")?;
+    assert_eq!(
+        deadline,
+        first.last_updated_unix_ms.ok_or("missing timestamp")? + 900_000
+    );
+    assert_eq!(b.due_subscriptions(deadline - 1)?, []);
+    assert_eq!(b.due_subscriptions(deadline)?, [name()]);
+    assert_eq!(b.due_subscriptions(u64::MAX)?, [a.clone(), name()]);
+    assert_eq!(b.refresh_due_subscriptions().await?, []);
+    assert_eq!(panel.take_calls()?.len(), 4);
+    age_records(&f)?;
+    b.start_profile(&name()).await?;
+    let results = b.refresh_due_subscriptions().await?;
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].config, a);
+    assert_eq!(
+        results[0].error,
+        Some(SubscriptionError::HttpStatus(404).to_string())
+    );
+    assert!(!results[0].reloaded);
+    assert_eq!(results[0].summary, Some(b.get_subscription(&a)?));
+    assert_eq!(b.read_profile(&a)?, ORIGINAL);
+    assert_eq!(results[1].config, name());
+    assert!(results[1].error.is_none() && results[1].reloaded);
+    assert_eq!(b.read_profile(&name())?, UPDATED);
+    assert_eq!(panel.take_calls()?.len(), 2);
+    assert_eq!(b.due_subscriptions(deadline - 1)?, [a]);
+    assert_eq!(b.get_subscription(&off)?.revision, 1);
+    assert_eq!(b.get_subscription(&manual)?.revision, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn disabling_queued_source_prevents_automatic_fetch() -> TestResult {
+    let f = Fixture::new();
+    let (blocked, entered, release) = Reply::body(UPDATED).blocked();
+    let panel = Panel::new([Reply::provider(), Reply::provider(), blocked]);
+    let client = f.open().await.with_subscription_transport(panel.clone());
+    client
+        .import_subscription(&"a.yaml".parse()?, URL, None, Options::default())
+        .await?;
+    import(&client).await?;
+    age_records(&f)?;
+    let task = tokio::spawn(async move { client.refresh_due_subscriptions().await });
+    timeout(WAIT, entered).await??;
+    f.open().await.update_subscription_options(
+        &name(),
+        Patch {
+            auto_update: Some(false),
+            ..Patch::default()
+        },
+    )?;
+    release.send(()).map_err(|()| "refresh cancelled")?;
+    let outcomes = timeout(WAIT, task).await???;
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].config.as_str(), "a.yaml");
+    assert_eq!(panel.take_calls()?.len(), 3);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_rechecks_after_a_minute_and_shutdown_drops_pending_download() -> TestResult {
+    let f = Fixture::new();
+    let (blocked, entered, release) = Reply::body(UPDATED).blocked();
+    let panel = Panel::new([Reply::provider(), Reply::body(b"<html>fail"), blocked]);
+    let mut b = f.open().await.with_subscription_transport(panel.clone());
+    import(&b).await?;
+    age_records(&f)?;
+    b.start_profile(&name()).await?;
+    let (tx, rx) = mpsc::channel(4);
+    let mut states = b.backend_state();
+    b.start_monitor_with(rx)?;
+    state(&mut states, BackendState::Ready).await;
+    assert_eq!(
+        b.get_subscription(&name())?.last_error,
+        Some(SubscriptionError::HtmlResponse.to_string())
+    );
+    assert_eq!(panel.take_calls()?.len(), 2);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    timeout(WAIT, entered).await??;
+    tx.send(Event::Suspended).await?;
+    state(&mut states, BackendState::Suspended).await;
+    assert_eq!(b.system_proxy_status()?.current, f.inet.current());
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    timeout(WAIT, b.shutdown(false)).await??;
+    assert!(release.is_closed());
+    assert_eq!(panel.take_calls()?.len(), 1);
+    assert_eq!(f.open().await.read_profile(&name())?, ORIGINAL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_or_oversize_subscription_storage_fails_closed_without_leaks() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider()]));
+    import(&b).await?;
+    let mut bad_message = index(&f)?;
+    bad_message["records"]["work.yaml"]["last_error"] = json!(URL);
+    save_index(&f, &bad_message)?;
+    assert_eq!(b.get_subscription(&name())?.last_error, None);
+    for (key, value) in [
+        ("privateUnknownKey", json!(1)),
+        ("config", json!("wrong.yaml")),
+        ("url", json!("file:///privateUrl")),
+        ("proxy_strategy", json!("privateStrategy")),
+        ("timeout_secs", json!(999)),
+        (
+            "usage",
+            json!({"upload":0,"download":0,"total":0,"expire":0,"private":1}),
+        ),
+    ] {
+        let mut doc = index(&f)?;
+        let backup = doc.clone();
+        doc["records"]["work.yaml"][key] = value;
+        save_index(&f, &doc)?;
+        let err = b
+            .list_subscriptions()
+            .err()
+            .ok_or("invalid index accepted")?;
+        assert!(matches!(err, Error::Config(ConfigError::CorruptStore)));
+        assert!(!format!("{err} {err:?}").contains("private"));
+        save_index(&f, &backup)?;
+    }
+    let path = f.config.data_dir.join("subscriptions.json");
+    fs::File::create(path)?.set_len(MAX_CONFIG_BYTES as u64 + 1)?;
+    assert!(matches!(
+        b.list_subscriptions(),
+        Err(Error::Config(ConfigError::TooLarge))
+    ));
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_publication_recovers_only_the_matching_committed_profile() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider(), Reply::body(UPDATED)]));
+    let before = import(&b).await?;
+    let old_index = index(&f)?;
+    let after = b.refresh_subscription(&name()).await?;
+    let new_index = index(&f)?;
+    let meta = b.list_profiles()?.pop().ok_or("missing profile")?;
+    let pending = f.config.data_dir.join("subscriptions.pending");
+    let intent =
+        json!({"config":name(), "expected":[meta.sha256,meta.display_name],"next":new_index});
+    save_index(&f, &old_index)?;
+    mihomo_config::write_atomic(&pending, &serde_json::to_vec(&intent)?)?;
+    assert_eq!(f.open().await.get_subscription(&name())?, after);
+    assert!(!pending.exists());
+
+    b.import_profile(&name(), "Provider.yaml", ORIGINAL)?;
+    save_index(&f, &old_index)?;
+    mihomo_config::write_atomic(&pending, &serde_json::to_vec(&intent)?)?;
+    assert_eq!(b.get_subscription(&name())?, before);
+    assert!(!pending.exists());
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    Ok(())
+}

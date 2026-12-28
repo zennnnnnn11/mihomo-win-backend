@@ -1,4 +1,5 @@
 use crate::config::{FindProcessMode, LogLevel, RoutingMode, TunSettings};
+use crate::subscriptions::SubscriptionClient;
 use crate::{
     ConfigName, Error, MAX_CONFIG_BYTES, Result, RuntimeSettings, WinInetBackend,
     windows::{ProxyOwnership, ProxySettings, SystemProxyStatus},
@@ -12,7 +13,10 @@ use std::{
     net::Ipv4Addr,
     num::NonZeroU16,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -87,13 +91,14 @@ impl Default for Settings {
 pub(crate) struct Data<B> {
     pub(crate) config: BackendConfig,
     pub(crate) profiles: ProfileStore,
+    pub(crate) subscription_client: Mutex<Arc<dyn SubscriptionClient>>,
     pub(crate) inet: B,
     pub(crate) publish: fn(&Path, &ConfigName, &[u8]) -> Result<()>,
     pub(crate) verify_listener: fn(NonZeroU16) -> Result<()>,
     pub(crate) shutting_down: AtomicBool,
 }
 
-fn lock_file(path: &Path) -> io::Result<File> {
+pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
     File::options()
         .read(true)
         .write(true)

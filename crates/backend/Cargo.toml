@@ -9,16 +9,21 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+http = "1.6"
 mihomo-config.workspace = true
 mihomo-contract.workspace = true
 mihomo-platform.workspace = true
+mihomo-subscription.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+base64 = "0.23"
+futures-util = "0.3"
 getrandom = "0.4"
 granit-parser = "2.2"
 tempfile = "3"

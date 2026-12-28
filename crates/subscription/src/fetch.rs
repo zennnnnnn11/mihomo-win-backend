@@ -6,6 +6,7 @@ use http::{
     HeaderMap, HeaderValue, StatusCode,
     header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, LOCATION},
 };
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
@@ -14,7 +15,8 @@ use crate::{
     url::{http_url, valid_target},
 };
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProxyStrategy {
     #[default]
     Auto,
@@ -53,7 +55,8 @@ impl Default for FetchOptions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransportRoute {
     Direct,
     LocalCore,

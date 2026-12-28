@@ -30,6 +30,8 @@ pub enum SubscriptionError {
     InvalidUrl,
     #[error("invalid request header")]
     InvalidHeader,
+    #[error("subscription timeout must be between 1 and 300 seconds")]
+    InvalidTimeout,
     #[error("missing or invalid proxy endpoint")]
     InvalidProxy,
     #[error("subscription transport failed")]

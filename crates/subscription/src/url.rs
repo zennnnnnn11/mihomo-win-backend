@@ -3,11 +3,15 @@ use std::{fmt, str::FromStr};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::HeaderValue;
 use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
 use url::{Position, Url};
 
 use crate::{Result, SubscriptionError};
 
-#[derive(Clone, PartialEq, Eq)]
+/// Serialization and [`Self::as_str`] expose the complete secret for persistence.
+/// Use [`Self::masked`] for display.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct SubscriptionUrl(Url);
 
 pub(crate) fn http_url(input: &str) -> Option<Url> {
@@ -25,6 +29,11 @@ pub(crate) fn valid_target(url: &Url) -> bool {
 }
 
 impl SubscriptionUrl {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     /// # Errors
     /// Rejects controls, non-HTTP schemes and missing hosts.
     pub fn parse(input: &str) -> Result<Self> {
@@ -92,6 +101,14 @@ impl SubscriptionUrl {
             output.push_str("#***");
         }
         output
+    }
+}
+
+impl TryFrom<String> for SubscriptionUrl {
+    type Error = SubscriptionError;
+
+    fn try_from(value: String) -> Result<Self> {
+        Self::parse(&value)
     }
 }
 

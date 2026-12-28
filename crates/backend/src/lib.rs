@@ -8,6 +8,7 @@ mod monitor;
 mod rpc;
 mod state;
 mod streams;
+mod subscriptions;
 
 pub use facade::Backend;
 pub use mihomo_config::{
@@ -15,9 +16,16 @@ pub use mihomo_config::{
 };
 pub use mihomo_contract::{config, controller, ipc::ErrorCode, lifecycle, update, windows};
 pub use mihomo_platform::{Error as PlatformError, monitor::Event, proxy::WinInetBackend};
+pub use mihomo_subscription::{
+    ProxyStrategy, SourceKind, SubscriptionError, SubscriptionUsage, TransportRoute,
+};
 pub use rpc::{AppContainerId, LoopbackEntry, ServiceTransport};
 pub use state::{BackendConfig, Settings};
 pub use streams::Subscription;
+pub use subscriptions::{
+    SubscriptionImportOptions, SubscriptionOptionsPatch, SubscriptionRefreshOutcome,
+    SubscriptionSummary,
+};
 
 /// Protocol version required by this backend build.
 pub const IPC_VERSION: u16 = mihomo_contract::ipc::VERSION;
@@ -50,6 +58,14 @@ pub enum Error {
     StaleAppContainer,
     #[error("no active profile")]
     NoProfile,
+    #[error(transparent)]
+    Subscription(#[from] SubscriptionError),
+    #[error("subscription not found")]
+    NoSubscription,
+    #[error("subscription or profile changed during download")]
+    StaleSubscription,
+    #[error("subscription saved but active profile reload failed")]
+    SubscriptionReload(#[source] Box<Self>),
     #[error("running profile has no confirmed mixed listener")]
     NoListener,
     #[error("invalid proxy bypass list")]
