@@ -1,0 +1,118 @@
+# Windows backend architecture
+
+Milestone 1 implements `mihomo-contract` and scaffolds seven crates for mihomo v1.19.36+ on Rust 1.101, edition 2024. Windows behavior below is the design for subsequent milestones.
+
+## Dependency graph
+
+Rows list permitted direct dependencies without the `mihomo-` prefix. A GUI links only `backend`. IPC separates the user session from the `LocalSystem` service.
+
+| Crate | Depends on | Owns |
+| --- | --- | --- |
+| `contract` | — | Domain DTOs, validated names, wire codec and session checks |
+| `platform` | contract | Safe Win32 adapters, handles, callbacks, tokens, COM, Job Objects |
+| `config` | contract | Raw profiles, deterministic layering, policy checks, atomic writes |
+| `controller` | contract | Typed REST and WebSocket client over injected pipe or authenticated HTTP transport |
+| `updater` | contract | Bounded downloads, verification, staging, swap and rollback |
+| `service` | contract, platform, config, controller, updater | SCM executable, authorization, serialized supervision, privileged operations |
+| `backend` | contract, platform, config | User-session façade, RPC client, profiles, proxy ownership, autostart |
+| `ctl` | backend | Headless CLI and VM harness using the public façade |
+
+Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
+
+## Privilege boundary
+
+Trust Windows, SCM, local administrators and the protected installation. Distrust clients, profiles, providers and downloads. Any process with the enrolled token can exercise the user's permitted commands. Constrain those commands even after authentication.
+
+### Service pipe
+
+- Provision one owner SID in admin-protected policy. Create `\\.\pipe\mihomo-win-control` in byte mode with [`FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea). Fail closed on name collision. Cap concurrent connections at eight and rate-limit mutations per owner.
+- Use protected SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100003;;;<owner-SID>)`. Use the same explicit read/write/synchronize mask on the client. [Generic write also grants instance creation](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights). Never grant it to ordinary clients.
+- The backend opens with [`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew). Before hello, compare the [pipe server PID](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid) with the [running own-process SCM service](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryservicestatusex). Disconnect on mismatch or uncertainty.
+- After each complete request, [impersonate the pipe client](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient) synchronously. Check the thread token against the enrolled user SID, active session and bound logon SID. Reject anonymous, low-integrity, AppContainer or changed identities. Revert before dispatch or any await. Fail closed on lookup failure and terminate the process on failed reversion. Ignore identity claims from clients.
+- Restrict privileged firewall, UWP and update changes to admin-provisioned policy. Expose only typed operations. No generic HTTP forwarding, command lines, environment overrides, caller-provided executable paths, update sources or digests.
+
+### Child and filesystem
+
+1. Use only an absolute, pinned `mihomo.exe` in the protected install tree. Check ownership, ACLs and SHA-256 against the service-controlled manifest before **every** launch, including validation. Hold the verified file against writes/deletes through creation. Use an explicit application name, protected working directory, minimal environment, trusted DLL directories and no inherited job handle.
+2. The backend publishes candidates to a fixed per-owner inbox. Grant file creation there and deny user writes to service runtime directories. `ConfigName` accepts `[a-z0-9][a-z0-9_-]{0,63}\.yaml` excluding DOS devices. This lexical check rejects traversal, drive and UNC prefixes, streams and short-name aliases.
+3. Pin the admin-owned directory chain. Open the input without following reparse points, verify a regular single-link file, owner/read authorization, volume and final handle location. Reject junctions, symlinks, hard links and user-replaceable ancestors. Copy bounded bytes from that handle to a new private staging directory. Never pass the inbox path to a privileged child.
+4. Recompile from an allowlisted schema. Reject arbitrary file references, controller overrides and unapproved provider destinations. Run `mihomo -t -d <isolated-dir> -f <staged-config>` with a deadline and isolated cache. Launch or reload only the exact verified generation. A prior `validate` response confers no authority.
+5. Create each child, including preflight, with [`PROC_THREAD_ATTRIBUTE_JOB_LIST`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute), no breakaway, and a private [`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects). Fail creation if assignment fails. The service owns the last handle. Wait for process exit and an empty job before reusing live resources.
+6. Mihomo disables pipe auth (P-001). Generate a fresh unpredictable name per launch and inject `LISTEN_NAMEDPIPE_SDDL=D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)` in the child environment only. Verify the pipe server against the held child process. The service brokers all user operations. Disable other controller listeners. An HTTP transport must use loopback, an ephemeral port and a fresh strong bearer secret.
+
+## IPC v1
+
+The [wire contract](../crates/contract/src/ipc/mod.rs) covers control, administration and telemetry. The service brokers all controller access. Authenticate every connection independently. A big-endian `u32` counts the UTF-8 JSON bytes after the prefix.
+
+| Direction | Local decoder | Payload |
+| --- | --- | --- |
+| Client → service | `read_frame::<Request>` | 1–65,536 bytes |
+| Service → client, RPC | `read_frame::<Response>` | 1–4,194,304 bytes |
+| Service → client, stream | `read_frame::<StreamEvent>` | 1–4,194,304 bytes |
+
+The sealed body type sets the cap. Reject invalid lengths before allocating. Decode the envelope with a borrowed `RawValue`, verify version 1, then decode the body. The bounded writer starts at 256 bytes and includes the prefix in its buffer. Encoding failure emits zero bytes. Discard the connection on interrupted I/O.
+
+### Control
+
+```jsonl
+{"version":1,"id":1,"body":"hello"}
+{"version":1,"id":1,"body":"hello"}
+{"version":1,"id":2,"body":{"start":{"config":"work.yaml"}}}
+{"version":1,"id":2,"body":{"error":"invalid_config"}}
+```
+
+Each line shows one payload, alternating request and reply. Both peers feed both directions to a [`Session`](../crates/contract/src/ipc/session.rs). Require hello first, one pending request and strictly increasing nonzero `u64` IDs. Replies echo the ID and must match the expected type. The first post-hello request permanently selects control or streaming.
+
+| Request | Success |
+| --- | --- |
+| `hello`, `validate` | `hello`, `validated` respectively |
+| `status`, `start`, `stop`, `restart`, `reload` | `status` |
+| `get_core_version`, `get_proxies`, `get_groups`, `get_rules`, `get_connections` | `core_version`, `proxies`, `groups`, `rules`, `connections` respectively |
+| `select_proxy`, `unfix_proxy`, `set_routing_mode`, `set_rules_disabled` | `applied` |
+| `test_proxy_delay`, `test_group_delay` | `proxy_delay`, `group_delay` respectively, in ms |
+| `close_connection`, `close_all_connections`, `flush_dns_cache`, `flush_fake_ip_cache` | `applied` |
+| `dns_query` | `dns_result` with response code and records |
+| `get_firewall_status`, `apply_firewall`, `remove_firewall` | `firewall_status` |
+| `list_uwp_loopback`, `set_uwp_loopback_exemption` | `uwp_loopback`, `applied` respectively |
+| `get_update_status`, `trigger_update` | `update_status` (nullable progress), `update_accepted` (queued) |
+| `subscribe` | `subscribed` followed exclusively by events |
+
+**Dispatch policy**
+
+- Resolve group and proxy names against current state, encode them as individual route segments and validate DNS names. Bind delay targets and timeouts to service policy. Always forward the required `keep_fixed` flag as [`keep-fixed`](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/hub/route/groups.go). Reject duplicate or stale rule indexes and require healthy cache state for FakeIP flush. Closing one flow requires a [connection UUID](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/tunnel/statistic/tracker.go). Never broaden a failed lookup to close-all.
+- Only manage service-owned firewall rules for the pinned executable and approved LAN policy. Bind opaque `AppContainerId` values to the latest enumeration on that connection. Recheck package existence, SID and policy at mutation time. Invalidate IDs on refresh or disconnect.
+- Resolve each `Asset` through the protected catalog. MRS keys are bounded identifiers. Reject unapproved keys before download. The service supplies URLs, paths, expected sizes and digests. Poll status for completion.
+
+**Failure handling.** Close on `version_mismatch`, `access_denied`, `invalid_request`, rejected hello or rejected subscription. Malformed, truncated or oversized input ends the connection. Clean EOF is valid between frames. Report operation failures with [typed codes](../crates/contract/src/ipc/mod.rs), including `response_too_large` for an unsendable snapshot. Keep redacted diagnostics local. Allow 5 s for connect, hello, each client frame read by the service and each write. Allow 30 s for RPC replies. On timeout or cancellation discard the transport and reconcile status before retrying a mutation.
+
+### Dedicated telemetry
+
+Open one fresh pipe per topic. After hello, send `subscribe` and wait for `subscribed`. Events reuse that subscription ID. The wire shape below distinguishes a server event from an RPC result.
+
+```jsonl
+{"version":1,"id":2,"body":{"subscribe":{"topic":"traffic"}}}
+{"version":1,"id":2,"body":"subscribed"}
+{"version":1,"id":2,"body":{"event":"traffic","data":{"upload_bytes_per_second":42,"download_bytes_per_second":10}}}
+```
+
+- Topics are `traffic`, `memory`, `connections` with `interval` ≥100 ms, `logs` with `level`, and `lifecycle_events` carrying core state. Reject events before acknowledgement, mismatched topics, versions or IDs, and all subsequent RPCs. Cancel by dropping the pipe. Reconnect with a new hello and subscription.
+- Reserve control capacity within the eight-pipe limit. Each stream has an independent writer and bounded queue. Coalesce snapshots to the newest sample. Disconnect lagging log or lifecycle consumers on overflow. Close only the affected stream on write timeout or oversized event. Never await a subscriber while holding the supervisor or reload lock. Revoke subscriptions on session or authorization changes.
+
+## State and recovery
+
+**Core.** One service actor serializes mutations, including updates and recovery. `Stopped → Validating → Starting → Running` requires preflight and controller readiness. Failed validation leaves the last good generation intact. `Running → Reloading → Running` holds one async mutex across preflight, `PUT /configs?force=true` and health verification. On failure restore the previous generation and restart if health is uncertain. Never send partial TUN patches.
+
+**Stop and crash.** On stop, shutdown or preshutdown, cancel retries, drain work, request graceful exit, then terminate the job on deadline. `Stopping → Stopped` requires observed exit. A stop timeout blocks replacement. Restart starts only after stop completes, protecting `cache.db`. If the desired state is running, an unexpected exit enters `Backoff` with jittered 1, 2, 4, 8 and 16 s retries. Reset after 60 s healthy. Exhaustion enters `Failed` until explicit intervention. Never call `POST /restart` or flush fake IPs with uncertain cache health.
+
+**User proxy.** Hold a `Local\MihomoBackend` mutex per session. After readiness, snapshot each WinINet connection's flags, server, bypass and PAC URL. Atomically persist previous and intended values before applying. `Unowned → Pending → Owned` requires `InternetSetOptionW` with `INTERNET_PER_CONN_OPTION_LIST`, `INTERNET_OPTION_SETTINGS_CHANGED` and `INTERNET_OPTION_REFRESH`, then read-back. On apply failure, exit, loss of core or startup recovery, compare all current fields. Restore the snapshot only if they still match ours. If already restored, clear the journal. Preserve outside changes and relinquish ownership. Keep `RestorePending` on I/O failure and retry.
+
+**Sleep and network.** `Offline → Connecting → Ready` requires authenticated hello and status. SCM power events and `PowerRegisterSuspendResumeNotification` feed the same recovery policy. `Suspended` pauses probes and retries. Coalesce automatic resume, `NotifyIpInterfaceChange` and `NotifyRouteChange2` for 2 s, capped at 10 s. In `Recovering`, recheck desired state and generation, probe health, flush controller DNS, reconnect streams and verify listeners before `Ready`. Escalate once to serialized reload, then supervised restart with backoff. Explicit stop always wins.
+
+## Adapter invariants and dependencies
+
+- **Foundation** uses Tokio I/O and timers, Serde and `serde_json` for typed wire data, `thiserror` for stable errors, `uuid` for connection IDs, `url` for parsed sources and `hex` for fixed-width digests.
+- **Windows** uses `windows` for generated bindings and `windows-service` for SCM. Resolve `FOLDERID_LocalAppData` via `SHGetKnownFolderPath` or detect portable `<exe_dir>/data` for user files only. Respect HKCU Run and StartupApproved. Use `INetFwPolicy2` and FirewallAPI network isolation calls for scoped, idempotent changes.
+- **Config** uses `serde-saphyr` with parse limits and `fancy-regex` for preliminary filter/exclude-filter checks. Merge raw YAML → settings → optional overrides → mandatory policy. Force `geo-auto-update: false` and `ntp.write-to-system: false`, strip `external-ui-url`, default `find-process-mode` to `strict` and require explicit DNS. TUN settings require explicit `enable`, default to [`mips`](https://github.com/MetaCubeX/Meta-Docs/blob/main/docs/config/inbound/tun.md) and accept an optional nonzero MTU. Flush temporary files and replace atomically.
+- **Controller** uses Hyper over either transport and `tokio-tungstenite` for streams. Drop the initial zero memory sample, require connection intervals ≥100 ms and bound queues. On idle timeout drop sockets and reconnect with capped backoff. Cancellation releases sockets immediately.
+- **Updater** uses streaming `reqwest` with rustls and `sha2`. Accept only approved HTTPS origins and authenticated manifests. Enforce independent size caps, exact byte count and mandatory SHA-256. Stage on the target volume, stop and wait, back up, atomically replace and health-check. Restore backup and trusted pin on failure. Never use live `/upgrade` or `/upgrade/geo`.
+- **Operations** use `tracing` for redacted structured events and `clap` for typed CLI commands. Host tests are pure. Real OS tests require both `#[ignore]` and `std::env::var("MIHOMO_VM_OS_TESTS").as_deref() == Ok("1")`, exclusively inside the Hyper-V VM.

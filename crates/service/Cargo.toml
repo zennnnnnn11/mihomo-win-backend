@@ -1,0 +1,16 @@
+[package]
+name = "mihomo-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mihomo-contract.workspace = true
+mihomo-platform.workspace = true
+mihomo-config.workspace = true
+mihomo-controller.workspace = true
+mihomo-updater.workspace = true

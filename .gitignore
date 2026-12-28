@@ -1,0 +1,9 @@
+/target
+/test-assets/*.exe
+/test-assets/*.bin
+/test-assets/*.tmp
+**/*.rs.bk
+*.pdb
+*.log
+.DS_Store
+Thumbs.db

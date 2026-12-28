@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/contract",
+    "crates/platform",
+    "crates/config",
+    "crates/controller",
+    "crates/updater",
+    "crates/service",
+    "crates/backend",
+    "crates/ctl",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace.dependencies]
+mihomo-contract = { path = "crates/contract" }
+mihomo-platform = { path = "crates/platform" }
+mihomo-config = { path = "crates/config" }
+mihomo-controller = { path = "crates/controller" }
+mihomo-updater = { path = "crates/updater" }
+mihomo-backend = { path = "crates/backend" }
+
+hex = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "time"] }
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "forbid"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
