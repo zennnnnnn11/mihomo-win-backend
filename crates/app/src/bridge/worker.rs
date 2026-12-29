@@ -1,7 +1,7 @@
 //! The request loop owns both deadlines. Neither clock has a producer task
 //! that can queue stale work while a foreground command is in progress.
-use super::{Command, Event, Outcome, Session, Snapshot, UpdateProgress};
-use mihomo_backend::update::UpdateStage;
+use super::{Background, Command, Event, Outcome, Session, Snapshot, UpdateProgress};
+
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::{Instant, sleep_until};
 
@@ -59,9 +59,7 @@ pub(super) trait Service {
 }
 
 pub(super) fn next_check(progress: Option<&UpdateProgress>) -> Option<Instant> {
-    let stage = progress?.stage;
-    (!matches!(stage, UpdateStage::Complete | UpdateStage::Failed { .. }))
-        .then(|| Instant::now() + PROGRESS_INTERVAL)
+    super::updating(progress).then(|| Instant::now() + PROGRESS_INTERVAL)
 }
 
 async fn wait(deadline: Option<Instant>) {
@@ -163,11 +161,14 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
         };
         let automatic = matches!(command, Command::LoadRules | Command::RefreshDue);
         let result = if matches!(command, Command::RefreshDue) {
-            tokio::select! {
+            session.send(Event::Background(Background::RefreshDue));
+            let outcome = tokio::select! {
                 biased;
                 _ = &mut session.shutdown => continue,
                 result = service.execute(command) => result,
-            }
+            };
+            session.send(Event::Background(Background::Idle));
+            outcome
         } else {
             service.execute(command).await
         };

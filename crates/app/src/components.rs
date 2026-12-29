@@ -2,8 +2,8 @@ use crate::{
     model::{Action, AppModel, Group, Key, Page, Setting},
     shell::Meridian,
     squircle::Surface,
-    theme::{COBALT, GRAPHITE, INK, LINE, MUTED, RED, WHITE, mix},
-    typography::{catalog, display, label, number},
+    theme::{CONTROL, GRAPHITE, INK, LINE, MUTED, RED, WHITE, mix},
+    typography::{caption, display, label, medium, number},
 };
 use gpui::{
     Bounds, BoxShadow, Context, Corners, Div, MouseButton, Role, Stateful, canvas, div, fill,
@@ -70,7 +70,12 @@ impl Ui<'_, '_> {
             .role(Role::Button)
             .aria_label(label)
             .accessibility_id(id)
-            .focus_visible(|s| s.bg(rgba(0x194b_b721)).text_color(rgb(COBALT)))
+            .focus_visible(|s| {
+                s.rounded(px(9.)).shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), rgb(INK).alpha(0.36).into())
+                        .spread_radius(px(1.5)),
+                ])
+            })
             .cursor_pointer()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.model.feedback(Key::Hover(id, scope), *over);
@@ -121,8 +126,8 @@ impl GlassCard {
     }
 }
 
-pub(crate) struct CatalogHeader;
-impl CatalogHeader {
+pub(crate) struct PageHeader;
+impl PageHeader {
     pub(crate) fn render(ui: &Ui<'_, '_>, page: Page, description: &'static str) -> Div {
         Self::with_actions(ui, page, description, div())
     }
@@ -140,7 +145,7 @@ impl CatalogHeader {
             .child(
                 row()
                     .justify_between()
-                    .child(display(page.title(), if ui.short { 29. } else { 35. }))
+                    .child(display(page.title(), if ui.short { 26. } else { 28. }))
                     .child(actions),
             )
             .child(
@@ -198,7 +203,6 @@ impl ToggleSwitch {
         let id = match setting {
             Setting::Mica => "mica",
             Setting::Motion => "motion",
-            Setting::Grain => "grain",
             Setting::Proxy => "proxy",
             Setting::Tun => "tun",
             Setting::Lan => "lan",
@@ -225,7 +229,7 @@ impl ToggleSwitch {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                let color = mix(0xde_dfe1, COBALT, t).blend(rgb(INK).alpha(hover * 0.13));
+                let color = mix(0xd1_d1d6, INK, t).blend(rgb(INK).alpha(hover * 0.13));
                 window.paint_quad(fill(bounds, color).corner_radii(px(14.)));
                 let thumb = Bounds::new(
                     bounds.origin + point(px(3. + 19. * t), px(3.)),
@@ -234,7 +238,7 @@ impl ToggleSwitch {
                 window.paint_drop_shadows(
                     thumb,
                     Corners::all(px(11.)),
-                    &[BoxShadow::new(px(0.), px(1.), rgba(0x1317_2140).into())
+                    &[BoxShadow::new(px(0.), px(1.), rgba(0x0000_0033).into())
                         .blur_radius(px(2.5))],
                 );
                 window.paint_quad(fill(thumb, rgb(WHITE)).corner_radii(px(11.)));
@@ -252,7 +256,7 @@ impl SegmentedControl {
             ui,
             g.labels(),
             cell,
-            ui.model.value(Key::Segment(g)),
+            Key::Segment(g),
             g.index(&ui.model.snapshot),
             |i| Action::Select(g, i),
         )
@@ -263,7 +267,7 @@ impl SegmentedControl {
             ui,
             titles,
             cell,
-            ui.model.value(Key::Strip(s)),
+            Key::Strip(s),
             ui.model.desk.selected(s),
             |i| Action::Desk(crate::workspace::Task::Strip(s, i)),
         )
@@ -272,11 +276,13 @@ impl SegmentedControl {
         ui: &Ui<'_, '_>,
         titles: &'static [&'static str],
         cell: f32,
-        pos: f32,
+        key: Key,
         current: usize,
         action: impl Fn(usize) -> Action,
     ) -> Div {
-        let x = pos * cell;
+        let x = ui.model.value(key) * cell;
+        let last = crate::model::index(titles.len().saturating_sub(1)) * cell;
+        let stretch = (ui.model.stretch(key) * cell).min(x).min(last - x).max(0.);
         row()
             .relative()
             .flex_none()
@@ -285,7 +291,7 @@ impl SegmentedControl {
             .child(
                 Surface {
                     edge: rgba(LINE),
-                    ..Surface::flat(rgba(0x403b_3710))
+                    ..Surface::flat(rgba(CONTROL))
                 }
                 .layer(11.),
             )
@@ -293,9 +299,9 @@ impl SegmentedControl {
                 div()
                     .absolute()
                     .top(px(3.))
-                    .left(px(x + 3.))
+                    .left(px(x + 3. - stretch))
                     .h(px(30.))
-                    .w(px(cell))
+                    .w(px(cell + 2. * stretch))
                     .child(Surface::glass(0.85).layer(9.)),
             )
             .children(titles.iter().enumerate().map(|(i, &title)| {
@@ -303,13 +309,14 @@ impl SegmentedControl {
                 ui.button(title, title, action(i))
                     .role(Role::RadioButton)
                     .aria_toggled(selected.into())
+                    .font(medium())
                     .w(px(cell))
                     .h(px(30.))
                     .text_size(px(13.))
                     .text_color(if selected {
-                        rgb(COBALT)
+                        rgb(INK)
                     } else {
-                        mix(GRAPHITE, COBALT, ui.highlight(title))
+                        mix(GRAPHITE, INK, ui.highlight(title))
                     })
                     .child(title)
             }))
@@ -344,20 +351,19 @@ impl ActionButton {
         let (surface, color) = match self {
             Self::Primary => (
                 Surface {
-                    light: 0.16,
                     elevation: 0.5,
-                    ..Surface::flat(mix(COBALT, 0x09_2559, hover * 0.48))
+                    ..Surface::flat(mix(INK, 0x32_3236, (hover / 0.45).min(1.)))
                 },
                 WHITE,
             ),
             Self::Secondary => (
                 Surface {
-                    fill: mix(WHITE, 0xd4_e1ff, hover).into(),
+                    fill: mix(WHITE, 0xea_eaec, (hover / 0.45).min(1.)).into(),
                     ..Surface::glass(0.38)
                 },
                 GRAPHITE,
             ),
-            Self::Ghost => (Surface::flat(rgb(COBALT).alpha(hover * 0.12)), COBALT),
+            Self::Ghost => (Surface::flat(rgb(INK).alpha(hover * 0.12)), INK),
             Self::Destructive => (
                 Surface {
                     edge: rgb(RED).alpha(0.16),
@@ -373,6 +379,7 @@ impl ActionButton {
             .px(px(16.))
             .flex_none()
             .child(surface.layer(10.))
+            .font(medium())
             .text_size(px(13.))
             .text_color(rgb(color))
             .child(title)
@@ -408,15 +415,11 @@ impl StatusPill {
                 }
                 .layer(10.),
             )
-            .child(div().size(px(7.)).rounded_full().bg(rgb(if available {
-                COBALT
-            } else {
-                MUTED
-            })))
+            .child(ui.model.mark.indicator())
             .child(number(text, 13.).text_color(rgb(GRAPHITE)))
     }
 }
 
 pub(crate) fn section(label: &str) -> Div {
-    catalog(label).text_color(rgb(MUTED))
+    caption(label).text_color(rgb(GRAPHITE))
 }

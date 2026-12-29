@@ -1,7 +1,7 @@
 //! Original vector marks, drawn on a 20-unit grid.
 use crate::{
     model::Page,
-    theme::{COBALT, RED, WHITE},
+    theme::{INK, WHITE},
 };
 use gpui::{
     Bounds, Canvas, PathBuilder, Pixels, Point, Rgba, Styled, WindowControlArea, canvas, fill,
@@ -155,13 +155,6 @@ pub(crate) fn nav(page: Page, color: Rgba) -> Canvas<()> {
     mark(color, 1.38, move |pen| pen.icon(page))
 }
 
-pub(crate) fn cross() -> Canvas<()> {
-    mark(rgb(WHITE), 1.9, |pen| {
-        pen.line(&[(3., 10.), (17., 10.)]);
-        pen.line(&[(10., 3.), (10., 17.)]);
-    })
-}
-
 pub(crate) fn caption(area: WindowControlArea, maximized: bool, color: Rgba) -> Canvas<()> {
     mark(color, 1.2, move |pen| match area {
         WindowControlArea::Min => pen.line(&[(4.5, 10.5), (15.5, 10.5)]),
@@ -216,10 +209,10 @@ pub(crate) fn atlas() -> Canvas<()> {
                 );
             }
             if let Ok(p) = path.build() {
-                window.paint_path(p, rgb(COBALT).alpha(0.38));
+                window.paint_path(p, rgb(INK).alpha(0.24));
             }
             let anchor = project(0.52, -0.41);
-            for (rad, color) in [(6., WHITE), (3.5, RED)] {
+            for (rad, color) in [(6., WHITE), (3.5, INK)] {
                 let dot = Bounds::centered_at(anchor, size(px(rad * 2.), px(rad * 2.)));
                 window.paint_quad(fill(dot, rgb(color)).corner_radii(px(rad)));
             }

@@ -22,7 +22,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     div()
         .absolute()
         .inset_0()
-        .bg(gpui::rgba(0x151c_352e))
+        .bg(gpui::rgba(0x0000_002e))
         .flex()
         .justify_end()
         .p(ui.fit(22., 12.))
@@ -42,12 +42,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
         .child(card)
 }
 
-fn panel(
-    ui: &Ui<'_, '_>,
-    width: f32,
-    catalog: &'static str,
-    title: impl Into<gpui::SharedString>,
-) -> Div {
+fn panel(ui: &Ui<'_, '_>, width: f32, title: impl Into<gpui::SharedString>) -> Div {
     column()
         .relative()
         .occlude()
@@ -55,14 +50,7 @@ fn panel(
         .h_full()
         .p(ui.fit(26., 18.))
         .gap(ui.fit(16., 9.))
-        .child(
-            crate::squircle::Surface {
-                fill: gpui::rgba(0xfdfd_fdfc).into(),
-                ..crate::squircle::Surface::glass(1.)
-            }
-            .layer(22.),
-        )
-        .child(crate::components::section(catalog))
+        .child(crate::squircle::Surface::glass(1.).layer(22.))
         .child(
             crate::typography::display(title, 26.)
                 .truncate()

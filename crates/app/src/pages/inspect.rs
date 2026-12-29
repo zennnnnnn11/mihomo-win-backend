@@ -3,7 +3,7 @@ use crate::{
     diagnostics::{self as diag, Load, Lookup, Operation as Op, Source, TYPES, Viewer},
     model::{Action, Key, Overlay},
     squircle::Surface,
-    theme::{COBALT, INK, MUTED, RED},
+    theme::{INK, MUTED, RED},
     typography::{mono, number},
 };
 use gpui::{Div, Role, div, prelude::*, px, rgb, rgba, uniform_list};
@@ -25,7 +25,7 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
         ui,
         &["最终配置", "原始文件"],
         92.,
-        ui.model.value(Key::Source),
+        Key::Source,
         usize::from(viewer.source == Source::Raw),
         |i| {
             Action::Inspect(Op::Source(if i == 0 {
@@ -50,7 +50,6 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
     super::panel(
         ui,
         if ui.wide { 680. } else { 568. },
-        "PROFILES  /  YAML",
         viewer.display.clone(),
     )
     .track_focus(&ui.fields.viewer_focus)
@@ -61,7 +60,7 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
             .flex_1()
             .min_h_0()
             .p(px(12.))
-            .child(Surface::flat(rgba(0x3538_4408)).layer(14.))
+            .child(Surface::flat(rgba(crate::theme::CONTROL)).layer(14.))
             .child(content),
     )
     .child(
@@ -78,59 +77,65 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
 // GPUI measures one item, then builds just the visible range. Every row
 // reports the document width. Counter-translate the gutter as text pans.
 fn yaml(ui: &Ui<'_, '_>, count: usize) -> Div {
-    let rows = ui
-        .cx
-        .processor(move |view, range: std::ops::Range<usize>, window, _| {
-            let Overlay::Viewer(Viewer {
-                data: Load::Ready(doc),
-                ..
-            }) = &view.model.overlay
-            else {
-                return Vec::new();
-            };
-            let system = window.text_system();
-            let cell = system
-                .ch_advance(system.resolve_font(&mono()), px(13.))
-                .unwrap_or(px(7.2));
-            let shift = -view.scroll.inspection.handle().offset().x;
-            let gutter = if doc.len() > 99_999 { px(70.) } else { px(48.) };
-            range
-                .map(|i| {
-                    let (start, fragment) = doc.fragment(i, |col| cell * col <= shift);
-                    row()
-                        .relative()
-                        .left(shift)
-                        .w(gutter + cell * doc.columns + px(10.))
-                        .h(px(21.))
-                        .child(
-                            number((i + 1).to_string(), 12.)
-                                .w(gutter)
-                                .pr(px(14.))
-                                .text_right()
-                                .flex_none()
-                                .text_color(rgb(MUTED)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .relative()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(cell * start - shift)
-                                        .font(mono())
-                                        .text_size(px(13.))
-                                        .line_height(px(21.))
-                                        .whitespace_nowrap()
-                                        .child(fragment.to_owned()),
-                                ),
-                        )
-                })
-                .collect::<Vec<_>>()
-        });
+    let rows =
+        ui.cx
+            .processor(move |view, range: std::ops::Range<usize>, window, _| {
+                let Overlay::Viewer(Viewer {
+                    data: Load::Ready(doc),
+                    ..
+                }) = &view.model.overlay
+                else {
+                    return Vec::new();
+                };
+                let system = window.text_system();
+                let cell = system
+                    .ch_advance(system.resolve_font(&mono()), px(13.))
+                    .unwrap_or(px(7.2));
+                let shift = -view.scroll.inspection.handle().offset().x;
+                let gutter = if doc.len() > 99_999 { px(70.) } else { px(48.) };
+                range
+                    .map(|i| {
+                        let (start, fragment) = doc.fragment(i, |col| cell * col <= shift);
+                        row()
+                            .relative()
+                            .left(shift)
+                            .w(gutter + cell * doc.columns + px(10.))
+                            .h(px(21.))
+                            .child(
+                                number((i + 1).to_string(), 12.)
+                                    .w(gutter)
+                                    .pr(px(14.))
+                                    .text_right()
+                                    .flex_none()
+                                    .text_color(rgb(MUTED)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(cell * start - shift)
+                                            .font(mono())
+                                            .text_size(px(13.))
+                                            .line_height(px(21.))
+                                            .whitespace_nowrap()
+                                            .child(
+                                                gpui::StyledText::new(fragment.to_owned())
+                                                    .with_runs(crate::typography::code_runs(
+                                                        fragment,
+                                                        rgb(INK).into(),
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+            });
     let list = uniform_list("yaml-preview", count, rows).size_full();
     div()
         .flex_1()
@@ -155,14 +160,18 @@ fn types(ui: &Ui<'_, '_>, lookup: &Lookup) -> Div {
                         .w(px(70.))
                         .h(px(29.))
                         .child(
-                            Surface::flat(rgb(COBALT).alpha(if selected {
+                            Surface::flat(rgb(INK).alpha(if selected {
                                 0.10
                             } else {
                                 0.016 + 0.10 * ui.highlight(label)
                             }))
                             .layer(9.),
                         )
-                        .text_color(rgb(if selected { COBALT } else { INK }))
+                        .text_color(rgb(if selected {
+                            INK
+                        } else {
+                            crate::theme::GRAPHITE
+                        }))
                         .child(number(label, 13.))
                 }))
         }))
@@ -193,7 +202,7 @@ pub(super) fn dns(ui: &Ui<'_, '_>, lookup: &Lookup) -> Div {
         }
     };
     let enabled = running && !loading && !invalid;
-    super::panel(ui, 500., "NETWORK  /  LOOKUP", "DNS 诊断")
+    super::panel(ui, 500., "DNS 诊断")
         .child(
             row()
                 .flex_none()
@@ -223,7 +232,7 @@ fn answers(ui: &Ui<'_, '_>, result: &DnsResponse) -> Div {
         .justify_between()
         .child(
             number(diag::status(result), 13.).text_color(rgb(if result.rcode == 0 {
-                COBALT
+                INK
             } else {
                 RED
             })),

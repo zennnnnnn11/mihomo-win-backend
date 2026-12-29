@@ -1,6 +1,7 @@
 //! Opt in on a graphical Windows session. Render only our hidden D3D target.
 //! Set `MERIDIAN_FRAME_DIR` to an existing directory to retain PNGs for review.
 mod drawers;
+mod marks;
 use crate::{
     BackendBridge,
     desktop::Desktop,
@@ -61,9 +62,9 @@ async fn review(
     for page in Page::ALL {
         raw.update(cx, |_, window, cx| {
             let y = if compact {
-                115. + 40. * f32::from(page as u8)
+                91. + 40. * f32::from(page as u8)
             } else {
-                153. + 46. * f32::from(page as u8)
+                116. + 46. * f32::from(page as u8)
             };
             click(window, cx, 90., y);
             window.draw(cx).clear(cx);
@@ -75,6 +76,11 @@ async fn review(
         handle.update(cx, |view, _, _| {
             seed(view, page);
         })?;
+        if page == Page::Overview {
+            handle.update(cx, |view, _, _| view.model.appearance.mica = true)?;
+            capture(handle, "OverviewMica", cx)?;
+            handle.update(cx, |view, _, _| view.model.appearance.mica = false)?;
+        }
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
             Page::Proxies => {}
@@ -104,7 +110,7 @@ async fn review_preferences(
             w,
             cx,
             if compact { 688. } else { 972. },
-            if compact { 338. } else { 420. },
+            if compact { 334. } else { 410. },
         );
     })?;
     handle.update(cx, |view, _, _| assert!(view.model.advanced))?;
@@ -265,14 +271,22 @@ fn capture(
         window.draw(cx).clear(cx);
         window.render_to_image()
     })??;
+    // Check both graphite content and a neutral light surface before DWM composition.
     assert!(
         image
             .pixels()
-            .any(|p| p[0] > 160 && p[1] < 100 && p[2] < 100)
+            .any(|p| p[0] < 60 && p[1] < 60 && p[2] < 65 && p[3] == 255)
     );
-    assert!(image.pixels().any(|p| p[0] < 80 && p[2] > 130));
-    // A blank patch above the sidebar mark samples only the root, sidebar
-    // wash and optional grain. DWM has not yet composited the wallpaper.
+    assert!(
+        image
+            .pixels()
+            .any(|p| p[0] > 245 && p[1] > 245 && p[2] > 245)
+    );
+    assert!(
+        !image
+            .pixels()
+            .any(|p| p[2] > 130 && p[0] < 80 && p[3] == 255)
+    );
     let sample = image.get_pixel(8, 8);
     let mica = handle.update(cx, |view, _, _| view.model.enabled(Setting::Mica))?;
     assert_eq!(sample[3] < 255, mica, "{page} RGBA {sample:?}");
@@ -333,10 +347,13 @@ fn preview_frames() {
     gpui_platform::application()
         .with_windowing(gpui::WindowingRequest::Headless)
         .run(move |cx| {
+            crate::fonts::register(cx);
+            crate::fonts::verify(cx).unwrap();
             let mut desktop = Desktop::new(cx, client, None, true);
             cx.spawn(async move |cx| {
                 desktop.seed(cx).await.unwrap();
                 let handle = cycle(&mut desktop, cx).await.unwrap();
+                marks::capture(cx).await.unwrap();
                 let _events = cx.spawn(async move |cx| desktop.forward_events(cx).await);
                 review(handle, false, cx).await.unwrap();
                 review(handle, true, cx).await.unwrap();
@@ -349,9 +366,22 @@ fn preview_frames() {
                 .unwrap();
                 handle
                     .update(cx, |view, window, cx| {
+                        assert!(!view.visible);
                         view.model.system_motion = true;
                         view.model.appearance.motion = true;
                         view.activate(Action::Navigate(Page::Overview), window, cx);
+                    })
+                    .unwrap();
+                raw.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.simulate_next_frame(cx), 0);
+                })
+                .unwrap();
+                handle
+                    .update(cx, |view, _, cx| {
+                        view.visible = true;
+                        view.model.mark.pulse();
+                        cx.notify();
                     })
                     .unwrap();
                 raw.update(cx, |_, window, cx| {

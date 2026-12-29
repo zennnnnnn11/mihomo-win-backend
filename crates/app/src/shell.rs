@@ -6,27 +6,26 @@ use crate::{
     bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
-    grain::Grain,
     model::{Action, AppModel, Key, Page, Setting},
     motion::{Frame, NOTICE_LIFETIME},
     pages,
     squircle::Surface,
-    theme::{COBALT, INK, PORCELAIN},
+    theme::{BACKGROUND, INK},
     typography::ui,
 };
 use chrome::{sidebar, titlebar};
 use gpui::{
-    AppContext, ClipboardItem, Context, Div, Entity, Render, StyleRefinement, Task, Window,
-    WindowBackgroundAppearance, div, prelude::*, px, rgb, rgba,
+    ClipboardItem, Context, Div, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*,
+    px, rgb,
 };
 
 pub(crate) struct Meridian {
     pub(crate) model: AppModel,
+    pub(crate) visible: bool,
     client: Client,
     pub(crate) fields: Fields,
     pub(crate) scroll: crate::scroll::Scrolls,
     _metrics: Task<()>,
-    grain: Entity<Grain>,
     resume: crate::desktop::Resume,
     notice_timer: Option<Task<()>>,
     pub(crate) read_task: Option<Task<()>>,
@@ -57,8 +56,12 @@ impl Meridian {
                 }
             }
         });
-        cx.observe_window_visibility(window, |this, _, window, _| this.scope(window))
-            .detach();
+        cx.observe_window_visibility(window, |this, _, window, cx| {
+            this.visible = window.is_visible();
+            this.scope(window);
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.model.system_motion = mihomo_platform::client_animations_enabled();
@@ -78,12 +81,12 @@ impl Meridian {
         })
         .detach();
         let view = Self {
+            visible: window.is_visible(),
             model,
             fields: Fields::new(window, cx),
             scroll: crate::scroll::Scrolls::default(),
             _metrics: metric_task,
             client,
-            grain: cx.new(|_| Grain::new()),
             resume,
             notice_timer: None,
             read_task: None,
@@ -93,11 +96,11 @@ impl Meridian {
     }
     fn scope(&self, window: &Window) {
         self.client
-            .inspect_updates(window.is_visible() && self.model.page == Page::Preferences);
+            .inspect_updates(self.visible && self.model.page == Page::Preferences);
         self.client.scope(TelemetryScope {
             stream: self.model.desk.monitor.stream(self.model.page),
             paused: self.model.page == Page::Activity && self.model.desk.monitor.paused(),
-            visible: window.is_visible() && window.is_window_active(),
+            visible: self.visible && window.is_window_active(),
             animate: self.model.preview && !self.model.reduced(),
         });
     }
@@ -112,6 +115,7 @@ impl Meridian {
     }
     pub(crate) fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            Event::Background(job) => self.model.background = job,
             Event::Initial(p) => {
                 self.model.appearance = p;
                 self.appearance(window, cx);
@@ -258,6 +262,7 @@ impl Meridian {
         }
         match action {
             Action::Navigate(page) => self.navigate(page, window, cx),
+            Action::Pulse => self.model.mark.pulse(),
             Action::Advanced => {
                 self.model.advanced = !self.model.advanced;
                 window.blur(cx);
@@ -270,7 +275,7 @@ impl Meridian {
                 cx.write_to_clipboard(ClipboardItem::new_string(address));
                 self.report("已复制", cx);
             }
-            Action::Toggle(Setting::Mica | Setting::Grain | Setting::Motion) => {
+            Action::Toggle(Setting::Mica | Setting::Motion) => {
                 if let Some(command) = self.model.command(action) {
                     self.resume.appearance.set(self.model.appearance);
                     self.appearance(window, cx);
@@ -316,7 +321,7 @@ impl Meridian {
 
 impl Render for Meridian {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut frame = Frame::new(self.model.reduced());
+        let mut frame = Frame::new(self.model.reduced() || !self.visible);
         self.model.advance(&mut frame);
         self.scroll.advance(&mut frame);
         frame.schedule(window);
@@ -333,9 +338,9 @@ impl Render for Meridian {
             inert: model.drawer(),
         };
         let backdrop = if model.enabled(Setting::Mica) {
-            rgb(PORCELAIN).alpha(0.90)
+            rgb(BACKGROUND).alpha(0.86)
         } else {
-            rgb(PORCELAIN)
+            rgb(BACKGROUND)
         };
         let step = model.value(Key::Page);
         let mut body = div().relative().flex_1().w_full().overflow_hidden();
@@ -374,8 +379,7 @@ impl Render for Meridian {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .bg(rgba(0xffff_ff69))
-                    .child(titlebar(&view, window, small))
+                    .child(titlebar(&view, window))
                     .child(body),
             )
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, w, cx| {
@@ -399,17 +403,6 @@ impl Render for Meridian {
             .when_some(model.notice.filter(|v| *v != "已复制"), |root, msg| {
                 root.child(notice(msg))
             })
-            .when(model.enabled(Setting::Grain), |root| {
-                root.child(
-                    self.grain.clone().cached(
-                        StyleRefinement::default()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
-                    ),
-                )
-            })
     }
 }
 
@@ -420,14 +413,8 @@ fn notice(msg: &'static str) -> Div {
         .right(px(25.))
         .px(px(18.))
         .h(px(39.))
-        .child(
-            Surface {
-                fill: rgb(0xfd_fdfd).into(),
-                ..Surface::glass(0.96)
-            }
-            .layer(12.),
-        )
+        .child(Surface::glass(0.96).layer(12.))
         .text_size(px(13.))
-        .text_color(rgb(COBALT))
+        .text_color(rgb(INK))
         .child(msg)
 }

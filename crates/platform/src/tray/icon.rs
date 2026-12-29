@@ -14,23 +14,25 @@ use windows::Win32::{
 // keeps the shoulders smooth even at 16 px. Coverage premultiplies all channels.
 fn pixel(x: u16, y: u16, width: u16, height: u16) -> u32 {
     let axis = |value: u16, sample: u16, extent: u16| {
-        ((f32::from(value) + (f32::from(sample) + 0.5) / 8.) * 2. / f32::from(extent) - 1.).abs()
+        (f32::from(value) + (f32::from(sample) + 0.5) / 8.) * 2. / f32::from(extent) - 1.
     };
-    let mut red = 0_u32;
+    let mut ink = 0_u32;
     let mut white = 0_u32;
     for row in 0..8 {
         let dy = axis(y, row, height);
         for col in 0..8 {
             let dx = axis(x, col, width);
-            if dx.max(dy) <= 0.42 && dx.min(dy) <= 0.069 {
+            if (dx + 0.4).powi(2) + dy.powi(2) <= 0.21_f32.powi(2)
+                || (dx - 0.32).powi(2) + (dy.abs() - 0.36).powi(2) <= 0.19_f32.powi(2)
+            {
                 white += 1;
             } else if dx.powi(4) + dy.powi(4) <= 1. {
-                red += 1;
+                ink += 1;
             }
         }
     }
-    let channel = |color: u32| (255 * white + color * red + 32) / 64;
-    (channel(255) << 24) | (channel(211) << 16) | (channel(45) << 8) | channel(36)
+    let channel = |color: u32| (255 * white + color * ink + 32) / 64;
+    (channel(255) << 24) | (channel(29) << 16) | (channel(29) << 8) | channel(31)
 }
 
 struct Bitmap(HBITMAP);
@@ -134,13 +136,13 @@ mod tests {
     fn brand_has_symmetric_premultiplied_edges_at_windows_scales() {
         for n in [16, 20, 24, 32] {
             assert_eq!(pixel(0, 0, n, n), 0);
-            assert!(pixel(n / 2, n / 2, n, n).to_be_bytes()[2] >= 195);
-            assert_eq!(pixel(n / 2, n / 8, n, n), 0xffd3_2d24);
+            assert!(pixel(n * 3 / 10, n / 2, n, n).to_be_bytes()[2] >= 195);
+            assert_eq!(pixel(n / 2, n / 8, n, n), 0xff1d_1d1f);
             let mut partial = false;
             for y in 0..n {
                 for x in 0..n {
                     let color = pixel(x, y, n, n);
-                    assert_eq!(color, pixel(n - 1 - x, n - 1 - y, n, n));
+                    assert_eq!(color, pixel(x, n - 1 - y, n, n));
                     let [a, r, g, b] = color.to_be_bytes();
                     partial |= a > 0 && a < 255;
                     assert!(r <= a && g <= a && b <= a);

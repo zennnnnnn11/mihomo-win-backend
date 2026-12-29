@@ -35,7 +35,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
                     .justify_between()
                     .border_b_1()
                     .border_color(rgba(LINE))
-                    .focus_visible(|s| s.bg(rgba(0x194b_b711)))
+                    .focus_visible(|s| s.bg(rgba(crate::theme::LINE)))
                     .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
                     .child(ToggleSwitch::track(
                         ui.model.switch_value(setting, app.exempt),
@@ -56,7 +56,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
             },
         ));
     }
-    super::panel(ui, 430., "WINDOWS  /  LOOPBACK", "回环豁免")
+    super::panel(ui, 430., "回环豁免")
         .child(ui.fields.search.clone())
         .child(list)
 }

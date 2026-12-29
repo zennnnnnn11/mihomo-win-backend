@@ -1,9 +1,9 @@
 //! A continuous corner in local coordinates. Units are multiples of the nominal radius.
 //! Three cubics per turn, with zero curvature at each straight edge.
-use crate::theme::{INK, LINE, WHITE};
+use crate::theme::{EDGE, INK, WHITE};
 use gpui::{
     Background, Bounds, BoxShadow, Canvas, Corners, PathBuilder, Pixels, Point, Rgba, Styled,
-    Window, canvas, fill, linear_color_stop, linear_gradient, point, px, rgb, rgba,
+    Window, canvas, fill, point, px, rgb, rgba,
 };
 use std::sync::LazyLock;
 
@@ -45,18 +45,14 @@ fn radius(bounds: Bounds<Pixels>, requested: f32) -> f32 {
     requested.min(extent / (2. * REACH)).max(0.)
 }
 
-fn trace(builder: &mut PathBuilder, bounds: Bounds<Pixels>, r: f32, top_only: bool) {
+fn trace(builder: &mut PathBuilder, bounds: Bounds<Pixels>, r: f32) {
     let corners = [
         bounds.origin,
         bounds.top_right(),
         bounds.bottom_right(),
         bounds.bottom_left(),
     ];
-    for (i, origin) in corners
-        .into_iter()
-        .enumerate()
-        .take(if top_only { 2 } else { 4 })
-    {
+    for (i, origin) in corners.into_iter().enumerate() {
         let transform = |(x, y): Knot| -> Point<Pixels> {
             let (a, b) = match i {
                 0 => (y, -x),
@@ -80,29 +76,21 @@ fn trace(builder: &mut PathBuilder, bounds: Bounds<Pixels>, r: f32, top_only: bo
             );
         }
     }
-    if !top_only {
-        builder.close();
-    }
+    builder.close();
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Surface {
     pub(crate) fill: Background,
     pub(crate) edge: Rgba,
-    pub(crate) light: f32,
     pub(crate) elevation: f32,
 }
 
 impl Surface {
     pub(crate) fn glass(elevation: f32) -> Self {
         Self {
-            fill: linear_gradient(
-                180.,
-                linear_color_stop(rgba(0xffff_ffed), 0.),
-                linear_color_stop(rgba(0xfefe_fed6), 1.),
-            ),
-            edge: rgba(LINE),
-            light: 0.95,
+            fill: rgb(WHITE).into(),
+            edge: rgba(EDGE),
             elevation,
         }
     }
@@ -111,7 +99,6 @@ impl Surface {
         Self {
             fill: color.into(),
             edge: color.alpha(0.),
-            light: 0.,
             elevation: 0.,
         }
     }
@@ -152,24 +139,19 @@ impl Surface {
             );
         }
         let mut path = PathBuilder::fill();
-        trace(&mut path, bounds, r, false);
+        trace(&mut path, bounds, r);
         let Ok(outline) = path.build() else {
             window.paint_quad(fill(bounds, self.fill));
             return;
         };
         window.paint_path(outline, self.fill);
         let hair = 1. / window.scale_factor();
-        for (inset, color, top_only) in [
-            (0.5 * hair, self.edge, false),
-            (1.5 * hair, rgb(WHITE).alpha(self.light), true),
-        ] {
-            if color.a <= 0. || r <= inset {
-                continue;
-            }
+        let inset = 0.5 * hair;
+        if self.edge.a > 0. && r > inset {
             let mut stroke = PathBuilder::stroke(px(hair));
-            trace(&mut stroke, bounds.inset(px(inset)), r - inset, top_only);
+            trace(&mut stroke, bounds.inset(px(inset)), r - inset);
             if let Ok(path) = stroke.build() {
-                window.paint_path(path, color);
+                window.paint_path(path, self.edge);
             }
         }
     }
@@ -213,7 +195,7 @@ mod tests {
             assert!(2. * REACH * r <= w.min(h) + 1e-5);
             if r > 0. {
                 let mut path = PathBuilder::fill();
-                trace(&mut path, bounds, r, false);
+                trace(&mut path, bounds, r);
                 assert!(path.build().is_ok());
             }
         }

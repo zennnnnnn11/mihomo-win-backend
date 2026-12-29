@@ -14,20 +14,28 @@ fn stack(primary: &'static str, fallbacks: &[&str]) -> Font {
     }
 }
 
+// MiSans uses non-CSS OS/2 weight classes. DirectWrite matches these exactly.
 static SANS: LazyLock<Font> = LazyLock::new(|| {
-    stack(
-        "Segoe UI Variable Text",
-        &["Microsoft YaHei UI", "Noto Sans SC", "Segoe UI"],
-    )
+    if crate::fonts::families().misans {
+        Font {
+            weight: FontWeight(330.),
+            ..stack("MiSans", &["Segoe UI Variable Text", "Microsoft YaHei UI"])
+        }
+    } else {
+        stack(
+            "Segoe UI Variable Text",
+            &["Microsoft YaHei UI", "Segoe UI"],
+        )
+    }
 });
-static SERIF: LazyLock<Font> = LazyLock::new(|| {
-    stack(
-        "Georgia",
-        &["Noto Serif SC", "Source Han Serif SC", "SimSun"],
-    )
+static MONO: LazyLock<Font> = LazyLock::new(|| {
+    let family = if crate::fonts::families().cascadia {
+        "Cascadia Mono"
+    } else {
+        "Consolas"
+    };
+    stack(family, &["MiSans", "Microsoft YaHei UI"])
 });
-static MONO: LazyLock<Font> =
-    LazyLock::new(|| stack("Consolas", &["Cascadia Mono", "Microsoft YaHei UI"]));
 
 pub(crate) fn mono() -> Font {
     MONO.clone()
@@ -36,17 +44,32 @@ pub(crate) fn ui() -> Font {
     SANS.clone()
 }
 
-// A shared weight keeps Segoe and YaHei UI aligned on mixed-script lines (G-007).
+pub(crate) fn medium() -> Font {
+    let mut font = ui();
+    if crate::fonts::families().misans {
+        font.weight = FontWeight(380.);
+    }
+    font
+}
+
+pub(crate) fn semibold() -> Font {
+    Font {
+        weight: if crate::fonts::families().misans {
+            FontWeight(520.)
+        } else {
+            FontWeight::SEMIBOLD
+        },
+        ..ui()
+    }
+}
+
 pub(crate) fn label(text: &'static str) -> Div {
-    div()
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(15.))
-        .child(text)
+    div().font(medium()).text_size(px(15.)).child(text)
 }
 
 pub(crate) fn display(text: impl Into<SharedString>, size: f32) -> Div {
     div()
-        .font(SERIF.clone())
+        .font(semibold())
         .text_size(px(size))
         .line_height(px(size * 1.34))
         .child(text.into())
@@ -54,46 +77,46 @@ pub(crate) fn display(text: impl Into<SharedString>, size: f32) -> Div {
 
 pub(crate) fn number(text: impl Into<SharedString>, size: f32) -> Div {
     div()
-        .font(MONO.clone())
+        .font(ui())
         .text_size(px(size))
         .line_height(px(size + 6.))
         .child(text.into())
 }
 
-// One en space per word boundary, including the padded separators in page indexes.
-fn tracked(text: &str) -> String {
-    let mut label = String::with_capacity(text.len() * 4);
-    for word in text.split_whitespace() {
-        if !label.is_empty() {
-            label.push('\u{2002}');
-        }
-        for (index, ch) in word.chars().enumerate() {
-            if index > 0 {
-                label.push('\u{200a}');
-            }
-            label.push(ch);
-        }
-    }
-    label
-}
-
-pub(crate) fn catalog(text: &str) -> Div {
+pub(crate) fn caption(text: &str) -> Div {
     div()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(11.))
-        .line_height(px(16.))
+        .font(medium())
+        .text_size(px(12.))
+        .line_height(px(17.))
         .whitespace_nowrap()
-        .child(tracked(text))
+        .child(text.to_owned())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::tracked;
-
-    #[test]
-    fn tracking_stops_at_word_boundaries() {
-        assert_eq!(tracked("至 02"), "至\u{2002}0\u{200a}2");
-        assert_eq!(tracked("01  ·  A"), "0\u{200a}1\u{2002}·\u{2002}A");
-        assert_eq!(tracked("RULE ROUTING").matches('\u{2002}').count(), 1);
+// DirectWrite builds GPUI fallback mappings from system fonts only.
+// Explicit CJK runs also work with a private, uninstalled MiSans family.
+pub(crate) fn code_runs(text: &str, color: gpui::Hsla) -> Vec<gpui::TextRun> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    let mut wide = false;
+    let run = |len, wide| gpui::TextRun {
+        len,
+        color,
+        font: if wide { ui() } else { mono() },
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    if !text.is_ascii() {
+        for (i, ch) in text.char_indices() {
+            let next = matches!(ch,'\u{2e80}'..='\u{9fff}'|'\u{f900}'..='\u{faff}'|'\u{ff01}'..='\u{ff60}');
+            if next != wide {
+                if i > start {
+                    runs.push(run(i - start, wide));
+                }
+                start = i;
+                wide = next;
+            }
+        }
     }
+    runs.push(run(text.len() - start, wide));
+    runs
 }

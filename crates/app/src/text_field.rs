@@ -4,7 +4,7 @@ mod buffer;
 mod layout;
 use crate::{
     squircle::Surface,
-    theme::{COBALT, LINE},
+    theme::{INK, LINE},
 };
 use buffer::Buffer;
 use gpui::{
@@ -199,7 +199,7 @@ impl Render for TextField {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let edge = if focus.is_focused(window) {
-            rgb(COBALT).alpha(0.62)
+            rgb(INK).alpha(0.62)
         } else {
             rgba(LINE)
         };

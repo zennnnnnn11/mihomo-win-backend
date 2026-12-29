@@ -2,11 +2,10 @@ use crate::bridge::State;
 use crate::{
     bridge::catalog::{Profile, Remote},
     components::{
-        ActionButton as Button, CatalogHeader, GlassCard, SegmentedControl, Ui, column, divider,
-        row,
+        ActionButton as Button, GlassCard, PageHeader, SegmentedControl, Ui, column, divider, row,
     },
     model::{Action, Page},
-    theme::{COBALT, GRAPHITE, MUTED, RED},
+    theme::{GRAPHITE, INK, MUTED, RED},
     typography::{display, number},
     workspace::{Confirm, Strip, Task},
 };
@@ -58,7 +57,7 @@ fn quota(r: &Remote) -> Div {
                                 f32::from(u16::try_from(fraction).unwrap_or_default()) / 10000.,
                             ))
                             .rounded_full()
-                            .bg(rgb(COBALT)),
+                            .bg(rgb(INK)),
                     ),
             )
         })
@@ -108,8 +107,8 @@ fn badge(text: &'static str) -> Div {
         .py(px(2.))
         .flex_none()
         .text_size(px(12.))
-        .bg(rgb(COBALT).alpha(0.07))
-        .text_color(rgb(COBALT))
+        .bg(rgb(INK).alpha(0.07))
+        .text_color(rgb(INK))
         .child(text)
 }
 fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
@@ -246,7 +245,7 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
             row()
                 .flex_none()
                 .justify_between()
-                .child(display("Override YAML", 20.))
+                .child(display("覆写内容", 20.))
                 .child(badge(if !configured {
                     "未配置"
                 } else if active {
@@ -287,7 +286,7 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let yaml = ui.model.desk.tab == 1;
     column()
-        .child(CatalogHeader::render(
+        .child(PageHeader::render(
             ui,
             Page::Profiles,
             if yaml {

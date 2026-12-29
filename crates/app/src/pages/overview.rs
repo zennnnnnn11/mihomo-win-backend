@@ -5,8 +5,8 @@ use crate::{
     },
     icons,
     model::{Action, Group, Setting, index},
-    theme::{COBALT, GRAPHITE, MUTED},
-    typography::{catalog, display, label, number},
+    theme::{GRAPHITE, INK, MUTED},
+    typography::{display, label, number},
 };
 use gpui::{
     Div, PathBuilder, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
@@ -47,14 +47,18 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
                     .flex_1()
                     .gap(px(4.))
                     .child(
-                        catalog(if ui.model.preview {
-                            "NETWORK  /  01    ·    PREVIEW"
-                        } else {
-                            "NETWORK  /  01"
-                        })
-                        .text_color(rgb(COBALT)),
+                        row()
+                            .gap(px(10.))
+                            .child(display(state.title(), if ui.short { 26. } else { 28. }))
+                            .when(state == State::Running, |el| {
+                                el.child(
+                                    div()
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(crate::theme::GREEN)),
+                                )
+                            }),
                     )
-                    .child(display(state.title(), if ui.short { 28. } else { 32. }))
                     .child(div().text_color(rgb(GRAPHITE)).truncate().child(detail))
                     .child(
                         row()
@@ -115,13 +119,13 @@ fn spark(data: &Metrics) -> impl IntoElement {
                         path,
                         linear_gradient(
                             180.,
-                            linear_color_stop(rgb(COBALT).alpha(0.14), 0.),
-                            linear_color_stop(rgb(COBALT).alpha(0.01), 1.),
+                            linear_color_stop(rgb(INK).alpha(0.14), 0.),
+                            linear_color_stop(rgb(INK).alpha(0.01), 1.),
                         ),
                     );
                 }
                 if let Ok(path) = stroke.build() {
-                    w.paint_path(path, rgb(COBALT).alpha(if upload { 0.37 } else { 0.96 }));
+                    w.paint_path(path, rgb(INK).alpha(if upload { 0.37 } else { 0.96 }));
                 }
             }
         },
@@ -156,7 +160,7 @@ fn speeds(ui: &Ui<'_, '_>) -> Div {
         .child(
             row()
                 .justify_between()
-                .child(value("↓  下载", rate.map(|v| v.down)).text_color(rgb(COBALT)))
+                .child(value("↓  下载", rate.map(|v| v.down)).text_color(rgb(INK)))
                 .child(value("↑  上传", rate.map(|v| v.up)).text_color(rgb(GRAPHITE))),
         )
         .child(spark(data))
@@ -188,8 +192,8 @@ fn status(ui: &Ui<'_, '_>) -> Div {
             row().justify_between().child(label("运行状态")).child(
                 div()
                     .rounded_full()
-                    .bg(rgb(COBALT).alpha(0.06))
-                    .text_color(rgb(COBALT))
+                    .bg(rgb(INK).alpha(0.06))
+                    .text_color(rgb(INK))
                     .px(px(10.))
                     .py(px(2.))
                     .child(format!("代理 · {}", super::proxy_label(s))),

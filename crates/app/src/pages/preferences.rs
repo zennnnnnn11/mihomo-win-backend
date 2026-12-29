@@ -1,11 +1,11 @@
 use crate::{
     bridge::Snapshot,
     components::{
-        ActionButton, CatalogHeader, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field,
+        ActionButton, GlassCard, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, field,
         row, section,
     },
     model::{Action, Form, Group, Page, Setting},
-    theme::{COBALT, MUTED, RED},
+    theme::{INK, MUTED, RED},
     typography::{label, number},
 };
 use gpui::{Div, div, prelude::*, px, rgb};
@@ -149,8 +149,8 @@ fn firewall(ui: &Ui<'_, '_>) -> Div {
                             .px(px(9.))
                             .rounded_full()
                             .text_size(px(12.))
-                            .text_color(rgb(COBALT))
-                            .bg(rgb(COBALT).alpha(0.06))
+                            .text_color(rgb(INK))
+                            .bg(rgb(INK).alpha(0.06))
                             .child(info),
                     ),
                 ),
@@ -218,7 +218,6 @@ fn appearance(ui: &Ui<'_, '_>) -> Div {
             "Mica 半透明窗口",
             "让桌面壁纸的色调融入窗口背景",
         ),
-        ToggleSwitch::render(ui, Setting::Grain, "细微颗粒", "为瓷白表面添加一层细腻纹理"),
         ToggleSwitch::render(
             ui,
             Setting::Motion,
@@ -311,7 +310,7 @@ fn core(ui: &Ui<'_, '_>) -> Div {
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     column()
-        .child(CatalogHeader::render(
+        .child(PageHeader::render(
             ui,
             Page::Preferences,
             if ui.model.preview {
@@ -322,10 +321,10 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         ))
         .children(
             [
-                ("NETWORK  ·  网络接管", network(ui)),
-                ("WINDOWS  ·  系统集成", windows(ui)),
-                ("APPEARANCE  ·  外观与体验", appearance(ui)),
-                ("CORE  ·  内核与资产", core(ui)),
+                ("网络接管", network(ui)),
+                ("系统集成", windows(ui)),
+                ("外观与体验", appearance(ui)),
+                ("内核与资产", core(ui)),
             ]
             .into_iter()
             .map(|(name, card)| {

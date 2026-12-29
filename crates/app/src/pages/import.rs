@@ -87,7 +87,6 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     super::panel(
         ui,
         478.,
-        "PROFILES  /  SUBSCRIPTION",
         if edit {
             "编辑配置"
         } else {

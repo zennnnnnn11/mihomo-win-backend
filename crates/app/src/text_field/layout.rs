@@ -1,6 +1,6 @@
 use super::{Buffer, TextField};
 use crate::{
-    theme::{COBALT, INK, MUTED},
+    theme::{INK, MUTED},
     typography,
 };
 use gpui::{
@@ -42,7 +42,7 @@ impl Line {
     fn paint(&self, b: &Buffer, focus: bool, w: &mut Window, cx: &mut Context<TextField>) {
         let sel = b.selection();
         if focus && !sel.is_empty() && sel.start <= self.range.end && sel.end > self.range.start {
-            w.paint_quad(fill(self.rect(b, sel.clone()), rgb(COBALT).alpha(0.14)));
+            w.paint_quad(fill(self.rect(b, sel.clone()), rgb(INK).alpha(0.14)));
         }
         let _ = self
             .shaped
@@ -55,29 +55,30 @@ impl Line {
                 let mut rect = self.rect(b, mark.clone());
                 rect.origin.y += px(HEIGHT - 2.);
                 rect.size.height = px(1.);
-                w.paint_quad(fill(rect, rgb(COBALT)));
+                w.paint_quad(fill(rect, rgb(INK)));
             }
             if sel.is_empty() && b.head >= self.range.start && b.head <= self.range.end {
-                w.paint_quad(fill(self.rect(b, sel), rgb(COBALT)));
+                w.paint_quad(fill(self.rect(b, sel), rgb(INK)));
             }
         }
     }
 }
 fn shape(w: &Window, text: &str, mono: bool, muted: bool) -> ShapedLine {
-    let run = TextRun {
-        len: text.len(),
-        font: if mono {
-            typography::mono()
-        } else {
-            typography::ui()
-        },
-        color: rgb(if muted { MUTED } else { INK }).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+    let color = rgb(if muted { MUTED } else { INK }).into();
+    let runs = if mono {
+        typography::code_runs(text, color)
+    } else {
+        vec![TextRun {
+            len: text.len(),
+            font: typography::ui(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }]
     };
     w.text_system()
-        .shape_line(text.to_owned().into(), px(13.), &[run], None)
+        .shape_line(text.to_owned().into(), px(13.), &runs, None)
 }
 impl TextField {
     pub(super) fn hit(&self, p: Point<Pixels>) -> usize {

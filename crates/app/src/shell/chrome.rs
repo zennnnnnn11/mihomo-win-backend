@@ -3,41 +3,27 @@ use crate::{
     icons,
     model::{Action, AppModel, Key, Page},
     squircle::Surface,
-    theme::{COBALT, GRAPHITE, INK, LINE, MUTED, RED, mix},
-    typography::{catalog, display, label, number},
+    theme::{GRAPHITE, INK, LINE, MUTED, RED, mix},
+    typography::{display, label, number},
 };
 use gpui::{Div, WindowControlArea, div, prelude::*, px, relative, rgb, rgba};
-use mihomo_backend::config::RoutingMode;
-fn brand() -> Div {
+fn brand(ui: &Ui<'_, '_>) -> Div {
     row()
-        .gap(px(12.))
-        .pl(px(11.))
-        .window_control_area(WindowControlArea::Drag)
+        .gap(px(8.))
+        .pl(px(5.))
         .child(
-            row()
-                .relative()
-                .justify_center()
-                .size(px(34.))
+            ui.button("brand", "Meridian", Action::Pulse)
+                .size(px(38.))
                 .child(
-                    Surface {
-                        elevation: 1.,
-                        light: 0.32,
-                        edge: rgba(0xa419_1428),
-                        ..Surface::flat(rgb(RED))
-                    }
-                    .layer(10.),
-                )
-                .child(icons::cross()),
+                    ui.model
+                        .mark
+                        .logo(ui.model.value(Key::Hover("brand", usize::MAX))),
+                ),
         )
         .child(
-            column().gap(px(2.)).child(display("Meridian", 23.)).child(
-                row()
-                    .gap(px(5.))
-                    .text_color(rgb(MUTED))
-                    .child(catalog("NO."))
-                    .child(catalog("04").text_color(rgb(RED)))
-                    .child(catalog("·  ZÜRICH")),
-            ),
+            display("Meridian", 22.)
+                .flex_1()
+                .window_control_area(WindowControlArea::Drag),
         )
 }
 
@@ -80,8 +66,8 @@ fn navigation(ui: &Ui<'_, '_>, short: bool) -> Div {
         .children(Page::ALL.map(|page| {
             let active = ui.model.page == page;
             let action = Action::Navigate(page);
-            let hover = ui.highlight(page.catalog());
-            ui.button(page.catalog(), page.title(), action)
+            let hover = ui.highlight(page.title());
+            ui.button(page.title(), page.title(), action)
                 .relative()
                 .aria_selected(active)
                 .justify_start()
@@ -89,13 +75,13 @@ fn navigation(ui: &Ui<'_, '_>, short: bool) -> Div {
                 .px(px(13.))
                 .h(px(pitch - 3.))
                 .mb(px(3.))
-                .child(Surface::flat(rgb(COBALT).alpha(hover * 0.075)).layer(13.))
+                .child(Surface::flat(rgb(INK).alpha(hover * 0.075)).layer(13.))
                 .child(icons::nav(
                     page,
                     if active {
-                        rgb(COBALT)
+                        rgb(INK)
                     } else {
-                        mix(MUTED, COBALT, hover)
+                        mix(MUTED, INK, hover)
                     },
                 ))
                 .child(label(page.title()).flex_1().text_color(rgb(if active {
@@ -162,28 +148,21 @@ fn quota(model: &AppModel) -> Div {
         .flex_none()
         .p(px(16.))
         .child(Surface::glass(0.36).layer(16.))
-        .child(
-            row()
-                .justify_between()
-                .child(section("QUOTA"))
-                .when(model.preview, |el| {
-                    el.child(catalog("至 02.18").text_color(rgb(COBALT)))
-                }),
-        )
+        .child(section("流量用量"))
         .child(amount)
         .child(
             div()
                 .mt(px(3.))
                 .w_full()
                 .h(px(4.))
-                .bg(rgba(0x2729_3412))
+                .bg(rgba(LINE))
                 .rounded_full()
                 .child(
                     div()
                         .h_full()
                         .rounded_full()
                         .w(relative(model.value(Key::Quota)))
-                        .bg(rgb(COBALT)),
+                        .bg(rgb(INK)),
                 ),
         )
 }
@@ -198,18 +177,11 @@ pub(super) fn sidebar(ui: &Ui<'_, '_>, short: bool, small: bool) -> Div {
         .px(px(if small { 12. } else { 16. }))
         .pt(px(if short { 16. } else { 26. }))
         .pb(px(15.))
-        .bg(rgba(0xffff_ff5a))
+        .bg(rgba(0x0000_0006))
         .border_r_1()
         .border_color(rgba(LINE))
-        .child(brand())
-        .child(
-            div()
-                .mt(px(if short { 15. } else { 29. }))
-                .mb(px(12.))
-                .ml(px(13.))
-                .child(section("WORKSPACE")),
-        )
-        .child(navigation(ui, short))
+        .child(brand(ui))
+        .child(navigation(ui, short).mt(ui.fit(31., 19.)))
         .child(div().flex_1().window_control_area(WindowControlArea::Drag))
         .child(quota(model))
         .child(
@@ -218,36 +190,18 @@ pub(super) fn sidebar(ui: &Ui<'_, '_>, short: bool, small: bool) -> Div {
                 .mt(px(14.))
                 .px(px(8.))
                 .text_color(rgb(MUTED))
-                .child(number(format!("CORE {version}"), 11.).truncate())
-                .child(number("WIN 11", 11.).flex_none()),
+                .child(number(format!("内核 {version}"), 12.).truncate())
+                .when(model.preview, |el| el.child(section("预览模式"))),
         )
 }
 
-pub(super) fn titlebar(ui: &Ui<'_, '_>, window: &gpui::Window, small: bool) -> Div {
+pub(super) fn titlebar(ui: &Ui<'_, '_>, window: &gpui::Window) -> Div {
     use WindowControlArea::{Close, Drag, Max, Min};
     let maximized = window.is_maximized();
-    let model = ui.model;
-    let context = match model.snapshot.settings.runtime.mode {
-        RoutingMode::Rule => "RULE ROUTING",
-        RoutingMode::Global => "GLOBAL",
-        RoutingMode::Direct => "DIRECT",
-    };
     row()
         .h(px(48.))
         .flex_none()
-        .border_b_1()
-        .border_color(rgba(LINE))
-        .child(
-            row()
-                .h_full()
-                .flex_1()
-                .pl(px(if small { 23. } else { 38. }))
-                .gap(px(11.))
-                .window_control_area(Drag)
-                .child(div().h(px(2.)).w(px(16.)).bg(rgb(RED)))
-                .child(section(model.page.catalog()))
-                .when(!small, |el| el.child(section("·")).child(section(context))),
-        )
+        .child(div().h_full().flex_1().window_control_area(Drag))
         .child(StatusPill::render(ui))
         .child(div().w(px(12.)).h_full().window_control_area(Drag))
         .children(

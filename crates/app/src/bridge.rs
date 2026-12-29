@@ -33,14 +33,12 @@ use tokio::{
 #[serde(default)]
 pub(crate) struct Appearance {
     pub(crate) mica: bool,
-    pub(crate) grain: bool,
     pub(crate) motion: bool,
 }
 impl Default for Appearance {
     fn default() -> Self {
         Self {
             mica: true,
-            grain: true,
             motion: true,
         }
     }
@@ -118,7 +116,15 @@ pub(crate) struct Snapshot {
     pub(crate) update: Option<UpdateProgress>,
     pub(crate) update_known: bool,
 }
+fn updating(progress: Option<&UpdateProgress>) -> bool {
+    use mihomo_backend::update::UpdateStage;
+    progress.is_some_and(|p| !matches!(p.stage, UpdateStage::Complete | UpdateStage::Failed { .. }))
+}
 impl Snapshot {
+    pub(crate) fn updating(&self) -> bool {
+        updating(self.update.as_ref())
+    }
+
     pub(crate) fn empty(state: State) -> Self {
         Self {
             state,
@@ -240,8 +246,16 @@ pub(crate) fn bypass(value: &str) -> Result<String, &'static str> {
         .map_err(|_| INVALID_BYPASS)
 }
 type Outcome = Result<&'static str, &'static str>;
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Background {
+    #[default]
+    Idle,
+    RefreshDue,
+}
+
 pub(crate) enum Event {
     Initial(Appearance),
+    Background(Background),
     Progress(Option<UpdateProgress>),
     Snapshot(Box<Snapshot>),
     Done(Outcome),

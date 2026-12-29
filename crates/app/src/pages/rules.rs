@@ -1,12 +1,12 @@
 use crate::{
     bridge::State,
     components::{
-        ActionButton, CatalogHeader, GlassCard, SegmentedControl, ToggleSwitch, Ui, column,
-        divider, row, section,
+        ActionButton, GlassCard, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, divider,
+        row, section,
     },
     model::{Action, Key, Page},
     monitor::Control,
-    theme::{COBALT, GRAPHITE, INK, LINE, MUTED, RED},
+    theme::{GRAPHITE, INK, LINE, MUTED},
     typography::number,
     workspace::Strip,
 };
@@ -69,11 +69,6 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         return div();
     };
     let enabled = !rule.disabled;
-    let target = match rule.target.as_str() {
-        "DIRECT" => 0x22_745e,
-        "REJECT" | "REJECT-DROP" => RED,
-        _ => COBALT,
-    };
     let value = if monitor.transition == Some(rule.index) {
         model.value(Key::Rule)
     } else {
@@ -111,7 +106,7 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
                 .truncate()
                 .text_color(rgb(if enabled { INK } else { MUTED }))
                 .child(payload),
-            badge(&rule.target, if enabled { target } else { MUTED }, 0.075),
+            badge(&rule.target, if enabled { GRAPHITE } else { MUTED }, 0.075),
             div().h(px(38.)).child(switch),
         ],
     )
@@ -148,7 +143,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             actions = actions.child(button);
         }
     }
-    let page = column().child(CatalogHeader::with_actions(
+    let page = column().child(PageHeader::with_actions(
         ui,
         Page::Rules,
         "按顺序匹配流量，批量操作仅对当前筛选结果生效。",
@@ -198,7 +193,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             .flex_none()
             .mt(ui.fit(15., 10.))
             .text_color(rgb(MUTED))
-            .child(number(format!("{count} / {total}  RULES"), 12.))
+            .child(number(format!("{count} / {total} 条规则"), 12.))
             .child(number(format!("已禁用  {}", monitor.disabled), 12.)),
     )
 }

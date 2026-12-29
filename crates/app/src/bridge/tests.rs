@@ -134,11 +134,22 @@ fn atomic_preferences_round_trip_and_invalid_json() {
     let path = dir.path();
     let mut v = Appearance::load(path).unwrap();
     assert_eq!(v, Appearance::default());
-    v.grain = false;
+    std::fs::write(
+        path.join("ui-prefs.json"),
+        br#"{"grain":true,"mica":false}"#,
+    )
+    .unwrap();
+    v.mica = false;
+    assert_eq!(Appearance::load(path).unwrap(), v);
     v.save(path).unwrap();
     v.motion = false;
     v.save(path).unwrap();
     assert_eq!(Appearance::load(path).unwrap(), v);
+    assert!(
+        !std::fs::read_to_string(path.join("ui-prefs.json"))
+            .unwrap()
+            .contains("grain")
+    );
     assert_eq!(path.read_dir().unwrap().count(), 1);
     std::fs::write(path.join("ui-prefs.json"), b"oops").unwrap();
     assert!(Appearance::load(path).is_err());

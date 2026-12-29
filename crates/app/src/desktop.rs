@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 pub(crate) struct Resume {
     pub(crate) page: Rc<Cell<Page>>,
     pub(crate) appearance: Rc<Cell<Appearance>>,
+    background: Rc<Cell<crate::bridge::Background>>,
     pub(crate) busy: Rc<Cell<bool>>,
 }
 impl Default for Resume {
@@ -29,6 +30,7 @@ impl Default for Resume {
         Self {
             page: Rc::new(Cell::new(Page::Overview)),
             appearance: Rc::default(),
+            background: Rc::default(),
             busy: Rc::default(),
         }
     }
@@ -37,6 +39,7 @@ impl Resume {
     pub(crate) fn restore(&self, preview: bool, animations: bool) -> AppModel {
         let mut model = AppModel::new(preview, animations);
         model.appearance = self.appearance.get();
+        model.background = self.background.get();
         model.navigate(self.page.get());
         model.advance(&mut Frame::new(true));
         // An outstanding reply belongs to the previous view. Block another
@@ -248,6 +251,7 @@ impl Desktop {
                     snapshot.update_known = true;
                 }
             }
+            Event::Background(job) => self.resume.background.set(*job),
             Event::Initial(prefs) => self.resume.appearance.set(*prefs),
             Event::Done(_) => self.resume.busy.set(false),
             _ => {}
@@ -409,7 +413,6 @@ mod tests {
         memory.page.set(Page::Rules);
         memory.appearance.set(Appearance {
             mica: false,
-            grain: false,
             motion: true,
         });
         connection.client.scope(TelemetryScope {

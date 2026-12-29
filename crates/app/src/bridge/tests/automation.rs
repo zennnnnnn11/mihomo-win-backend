@@ -160,6 +160,14 @@ async fn tray_sleeps_until_replanned_and_due_never_acknowledges_a_manual_action(
     h.tx.send(Some(Command::ReloadCore)).unwrap();
     assert!(matches!(h.next().await, Event::Snapshot(_)));
     assert!(matches!(h.next().await, Event::Done(Ok("replanned"))));
+    assert!(matches!(
+        h.next().await,
+        Event::Background(Background::RefreshDue)
+    ));
+    assert!(matches!(
+        h.next().await,
+        Event::Background(Background::Idle)
+    ));
     assert!(matches!(h.next().await, Event::Snapshot(s) if s.version.as_deref() == Some("new")));
     assert!(matches!(h.next().await, Event::Warning(_)));
     h.quiet().await;

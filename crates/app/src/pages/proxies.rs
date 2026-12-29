@@ -1,11 +1,11 @@
 use crate::{
     bridge::{State, catalog::Nodes},
-    components::{ActionButton, CatalogHeader, GlassCard, SegmentedControl, Ui, column, row},
+    components::{ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, row},
     model::{Action, Key, Page},
     shell::Meridian,
     squircle::Surface,
-    theme::{COBALT, GRAPHITE, INK, MUTED, RED},
-    typography::{catalog, number},
+    theme::{GRAPHITE, INK, MUTED, RED},
+    typography::{caption, number},
     workspace::{Strip, Task, delay},
 };
 use gpui::{Div, MouseButton, Role, WeakEntity, div, prelude::*, px, rgb, rgba, uniform_list};
@@ -40,7 +40,7 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                     if selected {
                         Surface::glass(0.65)
                     } else {
-                        Surface::flat(rgba(0x3538_4409))
+                        Surface::flat(rgba(crate::theme::CONTROL))
                     }
                     .layer(14.),
                 )
@@ -57,7 +57,7 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .child(
                     div()
                         .truncate()
-                        .text_color(rgb(if selected { COBALT } else { INK }))
+                        .text_color(rgb(if selected { INK } else { GRAPHITE }))
                         .child(g.name.clone()),
                 )
                 .child(
@@ -110,8 +110,8 @@ fn latency(p: &Proxy) -> u32 {
     if p.alive {
         match p.delay_ms.map(std::num::NonZeroU32::get) {
             None => MUTED,
-            Some(0..=99) => 0x23_7962,
-            Some(_) => 0xa3_681e,
+            Some(0..=99) => crate::theme::GREEN,
+            Some(_) => GRAPHITE,
         }
     } else {
         RED
@@ -125,6 +125,7 @@ struct Grid {
     columns: usize,
     fade: f32,
     busy: Option<Action>,
+    mark: crate::kinetic::Mark,
 }
 impl Grid {
     fn card(&self, g: &ProxyGroup, i: usize) -> Div {
@@ -138,8 +139,7 @@ impl Grid {
         let active = g.fixed.as_ref().or(g.selected.as_ref()) == Some(&p.name);
         let bg = if active {
             Surface {
-                fill: rgb(COBALT).alpha(0.056).into(),
-                edge: rgb(COBALT).alpha(0.77),
+                edge: rgb(INK).alpha(0.54),
                 ..Surface::glass(0.2)
             }
         } else {
@@ -147,12 +147,7 @@ impl Grid {
         };
         let weak = self.view.clone();
         let probe = Action::Desk(Task::Single(i));
-        let ms = if self.busy == Some(probe) {
-            "测速中".into()
-        } else {
-            delay(p)
-        };
-        let tag = catalog(&p.protocol.to_uppercase())
+        let tag = caption(&p.protocol.to_uppercase())
             .text_color(rgb(MUTED))
             .truncate();
         let test = row()
@@ -166,14 +161,18 @@ impl Grid {
                     .role(Role::Button)
                     .aria_label("测试延迟")
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(COBALT).alpha(0.06)))
+                    .hover(|s| s.bg(rgb(INK).alpha(0.06)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();
                         let _ = view.update(cx, |v, cx| v.activate(probe, w, cx));
                     })
             })
-            .child(number(ms, 13.).text_color(rgb(latency(p))));
+            .when_else(
+                self.busy == Some(probe),
+                |el| el.child(self.mark.indicator()),
+                |el| el.child(number(delay(p), 13.).text_color(rgb(latency(p)))),
+            );
         div().flex_1().min_w_0().child(
             column()
                 .id(("node", i))
@@ -188,8 +187,8 @@ impl Grid {
                         .role(Role::Button)
                         .aria_label(p.name.clone())
                         .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(COBALT)))
-                        .focus_visible(|s| s.text_color(rgb(COBALT)))
+                        .hover(|s| s.text_color(rgb(INK)))
+                        .focus_visible(|s| s.text_color(rgb(INK)))
                         .on_click(move |_, w, cx| {
                             let _ = view
                                 .update(cx, |v, cx| v.activate(Action::Desk(Task::Pick(i)), w, cx));
@@ -199,14 +198,8 @@ impl Grid {
                     row()
                         .gap(px(7.))
                         .when(active, |el| {
-                            el.child(
-                                div()
-                                    .size(px(6.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(rgb(COBALT)),
-                            )
-                            .text_color(rgb(COBALT))
+                            el.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(INK)))
+                                .text_color(rgb(INK))
                         })
                         .child(div().flex_1().min_w_0().truncate().child(p.name.clone())),
                 )
@@ -231,7 +224,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let m = ui.model;
     let s = &m.snapshot;
     let data = &s.nodes;
-    let mut page = column().child(CatalogHeader::render(
+    let mut page = column().child(PageHeader::render(
         ui,
         Page::Proxies,
         "切换策略组与线路，按需测试连接延迟。",
@@ -268,6 +261,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         columns: if ui.wide { 3 } else { 2 },
         fade: m.value(Key::Delay),
         busy: m.pending,
+        mark: m.mark,
     };
     let rows = grid.order.len().div_ceil(grid.columns);
     let id = gpui::SharedString::from(format!(
@@ -308,7 +302,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             .justify_between()
             .text_color(rgb(MUTED))
             .child(number(
-                format!("{} / {}  NODES", m.desk.order.len(), g.members.len()),
+                format!("{} / {} 条线路", m.desk.order.len(), g.members.len()),
                 12.,
             ))
             .child(ActionButton::Ghost.render(ui, "刷新线路", Action::Desk(Task::Load))),

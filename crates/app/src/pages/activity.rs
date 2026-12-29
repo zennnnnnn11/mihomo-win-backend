@@ -1,11 +1,11 @@
 use super::overview::bytes;
 use crate::{
     bridge::State,
-    components::{ActionButton, CatalogHeader, GlassCard, SegmentedControl, Ui, column, row},
+    components::{ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, row},
     model::{Action, Page},
     monitor::{Control, Tab},
-    theme::{COBALT, GRAPHITE, INK, LINE, MUTED, RED, mix},
-    typography::{catalog, number},
+    theme::{GRAPHITE, INK, LINE, MUTED, RED, mix},
+    typography::{caption, number},
     workspace::{Confirm, Strip},
 };
 use gpui::{Div, div, prelude::*, px, rgb, rgba};
@@ -72,7 +72,7 @@ fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
                         .child(address(flow)),
                 )
                 .child(
-                    catalog(protocol)
+                    caption(protocol)
                         .flex_none()
                         .text_color(rgb(GRAPHITE))
                         .px(px(6.))
@@ -151,8 +151,8 @@ fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
     };
     let (tag, color) = match entry.severity {
         LogSeverity::Debug => ("DBG", MUTED),
-        LogSeverity::Info => ("INFO", COBALT),
-        LogSeverity::Warning => ("WARN", 0x9a_630f),
+        LogSeverity::Info => ("INFO", INK),
+        LogSeverity::Warning => ("WARN", GRAPHITE),
         LogSeverity::Error | LogSeverity::Fatal => ("ERR", RED),
     };
     row()
@@ -170,7 +170,7 @@ fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
                 .w(px(56.))
                 .flex_none()
                 .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
-                .child(catalog(tag).text_color(rgb(color))),
+                .child(caption(tag).text_color(rgb(color))),
         )
         .child(
             number(entry.payload.clone(), 13.)
@@ -252,7 +252,7 @@ fn tools(ui: &Ui<'_, '_>) -> Div {
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let monitor = &ui.model.desk.monitor;
-    let page = column().child(CatalogHeader::render(
+    let page = column().child(PageHeader::render(
         ui,
         Page::Activity,
         "查看实时网络请求与内核运行记录。",

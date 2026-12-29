@@ -271,13 +271,13 @@ On Windows 11 build 26300, the hidden-window test sampled a blank patch of the D
 
 ### G-006 — Grain tiles are atlas sprites
 
-`gpui/src/assets.rs` expects BGRA frames in `RenderImage`. Neutral RGB channels avoid a swizzle. Rebuilding the image allocates a new image ID and defeats atlas reuse. Pass visible bounds and the full tile destination separately to `Window::paint_image` to crop the last row and column without stretching them. GPUI exposes sprite placement here, with no repeat sampler. Cache the grain entity and reuse its scene. Initial placement, resize and cache invalidation still have CPU cost.
+`gpui/src/assets.rs` expects BGRA frames in `RenderImage`. Neutral RGB channels avoid a swizzle. Rebuilding the image allocates a new image ID and defeats atlas reuse. Pass visible bounds and the full tile destination separately to `Window::paint_image` to crop the last row and column without stretching them. GPUI exposes sprite placement here, with no repeat sampler. The former grain layer cached its entity and reused its scene. Initial placement, resize and cache invalidation still have CPU cost.
 
 ### G-007 — DirectWrite can substitute both face and weight
 
 On Windows 11 build 26300, [Microsoft YaHei UI](https://learn.microsoft.com/en-us/typography/fonts/windows_11_font_list) ships Light (`msyhl.ttc`), Regular 400 (`msyh.ttc`) and Bold 700 (`msyhbd.ttc`). There is no Medium 500 or Semibold 600 face. In the original preferences frame, the 500 request kept “Mica” at Medium in Segoe UI Variable but “半透明窗口” fell back to YaHei UI Bold. The 600 active navigation label also appeared heavy.
 
-`gpui_platform_windows/src/direct_write.rs` builds fallback mappings from installed fonts and appends system fallback. The shared row and navigation label requests Regular 400, available in both YaHei UI and the Noto Sans SC variable font. Darker text, the cobalt icon and the elevated pill indicate selection without changing glyph weight or width. Keep tabular features on the stacks and a fixed-width face for the endpoint and counters. `gpui/src/window.rs` disables subpixel rendering on non-opaque backdrops, so compare both modes at the same DPI before changing sizes.
+`gpui_platform_windows/src/direct_write.rs` builds fallback mappings from installed fonts and appends system fallback. When MiSans is absent, shared row and navigation labels request Regular 400 for both scripts. See G-037 for private fonts and tabular advances. `gpui/src/window.rs` disables subpixel rendering on non-opaque backdrops, so compare both modes at the same DPI before changing sizes.
 
 ### G-008 — Idle animation and process CPU have different boundaries
 
@@ -402,3 +402,15 @@ GPUI 0.3.0 measures a sample item in `uniform_list`. A short first line can hide
 ### G-036 — DNS validation and reply lifetime
 
 The controller accepts underscores and a single trailing root dot. The shared `controller::valid_dns` checks ASCII labels and byte lengths so the UI and service agree even for SRV names. Only submit Enter from a focused field outside IME composition. Changing the input, record type or core state invalidates the previous result. A completed lookup can carry a nonzero RCODE or return zero answers with NOERROR. Preserve both distinctions and the numeric type of each answer, which may differ from the requested type.
+
+### G-037 — MiSans file names and DirectWrite matching
+
+The four static TTFs used here expose one DirectWrite family, `MiSans`. Their OS/2 weight classes are 330, 380, 520 and 630. Requests for the legacy family strings `MiSans Medium` and `MiSans Semibold` resolved to Segoe UI in the hidden Windows test. Register all faces together before the first lookup. GPUI caches resolutions, including fallback. Different GPUI font IDs alone cannot prove distinct faces. Check the resolved family, advances of the same Latin glyph at each weight, equal widths of tabular digits and the actual mixed-script shaped runs.
+
+GPUI 0.3.0 selects primary faces from the custom collection first, but builds DirectWrite fallback mappings from the system collection. A private MiSans name in a monospace fallback list can therefore miss. Give Chinese spans in the YAML viewer and editor explicit MiSans runs with UTF-8 byte lengths. Keep ordinary code in Cascadia Mono or Consolas.
+
+### G-038 — A loop needs a completion signal and a visible surface
+
+A stored download snapshot can remain nonterminal after leaving Preferences because its progress observer stops. Loop only while that observer is in scope. The due-subscription worker reports its own start and finish independently of manual actions. Closing or hiding the surface must never leave a frame producer running.
+
+The [corner-dots](https://github.com/sentacraft/corner-dots) seam and hub model inspired Meridian's analytic trajectories. Sample the outgoing trajectory until its next low-speed seam, collapse to one hub, then expand toward the latest request. Preserve dot identities during interpolation and sort a copy by projected radius only at paint time. Carry surplus frame time across boundaries. The hidden D3D11 fixture explicitly models presentation when testing active frame requests and checks suppression while hidden and under reduced motion.

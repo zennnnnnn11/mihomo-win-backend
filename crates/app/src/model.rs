@@ -39,23 +39,11 @@ impl Page {
             Self::Preferences => "偏好设置",
         }
     }
-
-    pub(crate) fn catalog(self) -> &'static str {
-        match self {
-            Self::Overview => "01  ·  OVERVIEW",
-            Self::Proxies => "02  ·  PROXIES",
-            Self::Profiles => "03  ·  PROFILES",
-            Self::Rules => "04  ·  RULES",
-            Self::Activity => "05  ·  ACTIVITY",
-            Self::Preferences => "06  ·  PREFERENCES",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Setting {
     Mica,
-    Grain,
     Motion,
     Proxy,
     Tun,
@@ -138,6 +126,7 @@ pub(crate) enum Action {
     Navigate(Page),
     Toggle(Setting),
     Select(Group, usize),
+    Pulse,
     Endpoint,
     Refresh,
     Start,
@@ -194,6 +183,8 @@ pub(crate) struct AppModel {
     pub(crate) pending: Option<Action>,
     pub(crate) advanced: bool,
     pub(crate) overlay: Overlay,
+    pub(crate) background: crate::bridge::Background,
+    pub(crate) mark: crate::kinetic::Mark,
     tracks: HashMap<Key, Track>,
     values: HashMap<Key, f32>,
 }
@@ -212,6 +203,8 @@ impl AppModel {
             metrics: Metrics::default(),
             advanced: false,
             overlay: Overlay::Closed,
+            background: crate::bridge::Background::Idle,
+            mark: crate::kinetic::Mark::default(),
             tracks: HashMap::new(),
             values: HashMap::new(),
         }
@@ -222,7 +215,6 @@ impl AppModel {
         match s {
             Setting::Mica => self.appearance.mica,
             Setting::Motion => self.appearance.motion,
-            Setting::Grain => self.appearance.grain,
             Setting::Proxy => snap.ownership() == Some(ProxyOwnership::Owned),
             Setting::Tun => r.tun.enable,
             Setting::AutoRoute => r.tun.auto_route,
@@ -318,6 +310,8 @@ impl AppModel {
     }
 
     pub(crate) fn advance(&mut self, frame: &mut Frame) {
+        let symbol = crate::kinetic::Symbol::for_model(self);
+        self.mark.advance(symbol, frame);
         self.values.clear();
         self.tracks.retain(|&key, track| {
             self.values.insert(key, track.read(frame));
@@ -326,6 +320,10 @@ impl AppModel {
         if self.value(Key::Page) >= 1. {
             self.outgoing = None;
         }
+    }
+
+    pub(crate) fn stretch(&self, key: Key) -> f32 {
+        self.tracks.get(&key).map_or(0., Track::stretch)
     }
 
     pub(crate) fn switch_value(&self, setting: Setting, on: bool) -> f32 {
@@ -386,10 +384,9 @@ impl AppModel {
             Action::Toggle(s) => {
                 let on = !self.enabled(s);
                 match s {
-                    Setting::Mica | Setting::Grain | Setting::Motion => {
+                    Setting::Mica | Setting::Motion => {
                         match s {
                             Setting::Mica => self.appearance.mica = on,
-                            Setting::Grain => self.appearance.grain = on,
                             _ => self.appearance.motion = on,
                         }
                         self.glide(Key::Switch(s), Pace::Control, f32::from(!on), f32::from(on));
