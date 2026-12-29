@@ -11,8 +11,9 @@ use windows::{
         Security::{
             ACCESS_ALLOWED_ACE, ACE_HEADER,
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, INHERIT_ONLY_ACE,
-            OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl,
+            INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            PSID, SE_DACL_PROTECTED,
         },
         Storage::FileSystem::{
             DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD,
@@ -28,6 +29,7 @@ pub(super) enum Scope<'a> {
     VolumeRoot,
     Ancestor,
     Directory(Option<&'a str>),
+    Managed(Option<&'a str>),
     Binary,
     Candidate(&'a str),
 }
@@ -104,6 +106,7 @@ pub(super) fn check(file: &File, scope: Scope<'_>) -> Result<()> {
     let owner = unsafe { sid_string(owner)? };
     let valid_owner = match scope {
         Scope::Candidate(expected) => owner == expected,
+        Scope::Managed(_) => owner == "S-1-5-18",
         _ => trusted(&owner),
     };
     if !valid_owner || dacl.is_null() {
@@ -111,6 +114,16 @@ pub(super) fn check(file: &File, scope: Scope<'_>) -> Result<()> {
     }
     // SAFETY: GetSecurityInfo returned a non-null ACL inside the live descriptor.
     let count = unsafe { (*dacl).AceCount };
+    let mut grants = 0;
+    if let Scope::Managed(inbox) = scope {
+        let mut control = 0;
+        let mut revision = 0;
+        // SAFETY: The descriptor is still owned and both scalar outputs are live.
+        unsafe { GetSecurityDescriptorControl(descriptor, &raw mut control, &raw mut revision)? };
+        if control & SE_DACL_PROTECTED.0 == 0 || count != 2 + u16::from(inbox.is_some()) {
+            return Err(Error::Denied("managed directory inheritance or ACE count"));
+        }
+    }
     for i in 0..u32::from(count) {
         let mut ptr = std::ptr::null_mut();
         // SAFETY: The index is bounded by AceCount. The ACL is held throughout iteration.
@@ -134,16 +147,51 @@ pub(super) fn check(file: &File, scope: Scope<'_>) -> Result<()> {
         let sid = unsafe { &raw mut (*ace).SidStart };
         // SAFETY: The security descriptor remains alive until after conversion.
         let sid = unsafe { sid_string(PSID(sid.cast()))? };
-        if !allowed(&scope, &sid, mask) && !volume_root_grant(scope, header, &sid, mask) {
+        if let Scope::Managed(inbox) = scope {
+            grants |= managed_grant(&sid, inbox, header.AceFlags, mask);
+        } else if !allowed(&scope, &sid, mask) && !volume_root_grant(scope, header, &sid, mask) {
             return Err(Error::Denied("untrusted write access"));
         }
     }
+    if let Scope::Managed(inbox) = scope
+        && grants != if inbox.is_some() { 7 } else { 3 }
+    {
+        return Err(Error::Denied("managed directory grants"));
+    }
     Ok(())
+}
+
+// Require each expected grant exactly once, independent of ACE ordering.
+fn managed_grant(sid: &str, inbox: Option<&str>, flags: u8, mask: u32) -> u8 {
+    if u32::from(flags) == (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
+        && mask == FILE_ALL_ACCESS.0
+    {
+        match sid {
+            "S-1-5-18" => 1,
+            "S-1-5-32-544" => 2,
+            _ => 0,
+        }
+    } else if flags == 0 && mask == FILE_ADD_FILE.0 && Some(sid) == inbox {
+        4
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_grant_is_create_only_and_never_inherited() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(managed_grant(sid, Some(sid), 0, 2), 4);
+        for mask in [WRITE_DAC.0, FILE_ADD_SUBDIRECTORY.0, FILE_ALL_ACCESS.0] {
+            assert_eq!(managed_grant(sid, Some(sid), 0, mask), 0);
+        }
+        assert_eq!(managed_grant(sid, None, 0, 2), 0);
+        assert_eq!(managed_grant(sid, Some(sid), 3, 2), 0);
+    }
 
     const ROOT_ALLOW: ACE_HEADER = ACE_HEADER {
         AceType: 0,

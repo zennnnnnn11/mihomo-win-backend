@@ -25,6 +25,12 @@ macro_rules! query {
 }
 
 impl<B: WinInetBackend + Clone> Backend<B> {
+    query!(
+        capabilities,
+        GetCapabilities,
+        Capabilities,
+        crate::Capabilities
+    );
     query!(core_version, GetCoreVersion, CoreVersion, CoreVersion);
     query!(proxies, GetProxies, Proxies, Vec<Proxy>);
     query!(groups, GetGroups, Groups, Vec<ProxyGroup>);

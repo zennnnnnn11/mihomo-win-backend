@@ -16,6 +16,9 @@ impl Backend for Mock {
                 state: ServiceState::Running,
                 core: Some(CoreState::Stopped),
             })),
+            Request::GetCapabilities => Ok(Response::Capabilities(
+                mihomo_contract::ipc::Capabilities::default(),
+            )),
             Request::GetRules => Ok(Response::Rules(vec![])),
             _ => Err(Error::InvalidState),
         }
@@ -100,6 +103,21 @@ async fn handshake_order_dispatch_monotone_ids_and_per_frame_auth() {
     assert_eq!(rpc(&mut c, 1, Request::Hello).await, Response::Hello);
     assert_eq!(
         rpc(&mut c, 2, Request::Status).await,
+        Response::Error(Error::AccessDenied)
+    );
+}
+
+#[tokio::test]
+async fn policy_capabilities_are_read_only_and_authenticated_on_each_frame() {
+    assert!(!mutates(&Request::GetCapabilities));
+    let (mut c, _) = pair(2);
+    assert_eq!(rpc(&mut c, 1, Request::Hello).await, Response::Hello);
+    assert!(matches!(
+        rpc(&mut c, 2, Request::GetCapabilities).await,
+        Response::Capabilities(_)
+    ));
+    assert_eq!(
+        rpc(&mut c, 3, Request::GetCapabilities).await,
         Response::Error(Error::AccessDenied)
     );
 }

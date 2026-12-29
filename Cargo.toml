@@ -4,6 +4,7 @@ members = [
     "crates/app",
     "crates/contract",
     "crates/platform",
+    "crates/provision",
     "crates/config",
     "crates/controller",
     "crates/updater",

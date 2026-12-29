@@ -38,6 +38,7 @@ enum Expected {
     DnsResult,
     FirewallStatus,
     UwpLoopback,
+    Capabilities,
     UpdateStatus,
     UpdateAccepted,
     Applied,
@@ -68,6 +69,7 @@ impl From<&Request> for Expected {
                 Self::FirewallStatus
             }
             Request::ListUwpLoopback => Self::UwpLoopback,
+            Request::GetCapabilities => Self::Capabilities,
             Request::GetUpdateStatus => Self::UpdateStatus,
             Request::TriggerUpdate { .. } => Self::UpdateAccepted,
             Request::SelectProxy { .. }
@@ -189,6 +191,7 @@ impl Session {
             | (Expected::DnsResult, Response::DnsResult(_))
             | (Expected::FirewallStatus, Response::FirewallStatus(_))
             | (Expected::UwpLoopback, Response::UwpLoopback(_))
+            | (Expected::Capabilities, Response::Capabilities(_))
             | (Expected::UpdateStatus, Response::UpdateStatus(_))
             | (Expected::UpdateAccepted, Response::UpdateAccepted)
             | (Expected::Applied, Response::Applied)

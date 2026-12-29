@@ -7,10 +7,9 @@ use mihomo_platform::{
 };
 use std::{
     ffi::OsString,
-    io,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     runtime::Builder,
@@ -242,23 +241,7 @@ pub fn uninstall(name: &str) -> Result<()> {
         name,
         ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
     )?;
-    let begin = Instant::now();
-    let mut stopping = false;
-    loop {
-        match service.query_status()?.current_state {
-            Stopped => break,
-            StopPending => stopping = true,
-            state if state != StartPending && !stopping => {
-                service.stop()?;
-                stopping = true;
-            }
-            _ => {}
-        }
-        if begin.elapsed() > Duration::from_secs(120) {
-            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    mihomo_platform::scm::stop_and_wait(&service)?;
     service.delete()?;
     Ok(())
 }

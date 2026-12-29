@@ -138,6 +138,7 @@ fn read_only(request: &Request) -> bool {
             | Request::GetConnections
             | Request::GetFirewallStatus
             | Request::ListUwpLoopback
+            | Request::GetCapabilities
             | Request::GetUpdateStatus
     )
 }

@@ -2,7 +2,8 @@
 
 mod auth;
 pub use auth::{
-    ClientIdentity, SessionPolicy, active_console_session_id, authenticate, current_user_sid,
+    ClientIdentity, SessionPolicy, active_console_session_id, authenticate, cleanup_console_user,
+    console_user_sid, current_user_sid,
 };
 
 use std::{io, time::Duration};
@@ -68,8 +69,8 @@ pub fn not_ready(error: &Error) -> bool {
 }
 
 /// # Errors
-/// Only canonical numeric Windows user SIDs can be interpolated into the DACL.
-pub fn service_sddl(owner_sid: &str) -> Result<String> {
+/// Rejects noncanonical or non-user SID forms before SDDL interpolation.
+pub fn validate_user_sid(owner_sid: &str) -> Result<()> {
     let rest = owner_sid
         .strip_prefix("S-1-5-21-")
         .or_else(|| owner_sid.strip_prefix("S-1-12-1-"))
@@ -87,6 +88,13 @@ pub fn service_sddl(owner_sid: &str) -> Result<String> {
     if fields.next().is_some() {
         return Err(Error::Invalid("owner SID length"));
     }
+    Ok(())
+}
+
+/// # Errors
+/// Only canonical numeric Windows user SIDs can be interpolated into the DACL.
+pub fn service_sddl(owner_sid: &str) -> Result<String> {
+    validate_user_sid(owner_sid)?;
     Ok(format!(
         "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{CLIENT_ACCESS:08X};;;{owner_sid})"
     ))

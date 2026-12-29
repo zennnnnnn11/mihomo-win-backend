@@ -3346,6 +3346,20 @@ dependencies = [
  "tokio",
  "tracing",
  "windows 0.62.2",
+ "windows-service",
+]
+
+[[package]]
+name = "mihomo-provision"
+version = "0.1.0"
+dependencies = [
+ "mihomo-config",
+ "mihomo-contract",
+ "mihomo-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-service",
 ]
 
 [[package]]

@@ -1,0 +1,387 @@
+use crate::{
+    Action, Result,
+    layout::{Layout, present, unlink},
+};
+use mihomo_config::write_atomic;
+use mihomo_contract::update::Sha256Digest;
+use mihomo_platform::{
+    paths::{self, ProtectedDirectory},
+    pipe, scm,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+use windows_service::service::{ServiceAccess, ServiceState};
+
+const LOCK: &str = include_str!("../../../installer/artifacts.lock.json");
+const JOURNAL: &str = "provision-v1.json";
+const INSTALL: &str = "installation.json";
+const POLICY: &str = "policy.json";
+const PIN: &str = "core-pin.json";
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Installation {
+    product: String,
+    owner_sid: String,
+    core: Sha256Digest,
+    country: Sha256Digest,
+}
+
+impl Installation {
+    fn bundled(owner_sid: String) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Artifact {
+            sha256: Sha256Digest,
+        }
+        #[derive(Deserialize)]
+        struct Lock {
+            core: Artifact,
+            country: Artifact,
+        }
+        let lock: Lock = serde_json::from_str(LOCK)?;
+        Ok(Self {
+            product: "Meridian/v1".into(),
+            owner_sid,
+            core: lock.core.sha256,
+            country: lock.country.sha256,
+        })
+    }
+
+    fn policy(&self, layout: &Layout) -> serde_json::Value {
+        json!({
+            "owner_sid": self.owner_sid,
+            "install_dir": layout.core(),
+            "assets_dir": layout.data.join("assets"),
+            "runtime_dir": layout.data.join("runtime"),
+            "inbox_dir": layout.data.join("inbox"),
+            "pinned_core_sha256": self.core,
+            "pinned_country_sha256": self.country,
+            "allow_firewall": true,
+            "allow_uwp_loopback": true
+        })
+    }
+
+    fn verify(&self, layout: &Layout) -> Result<()> {
+        let core = ProtectedDirectory::pin(&layout.core())?;
+        let _binary = core.verify_binary(self.core)?;
+        let assets = ProtectedDirectory::pin(&layout.data.join("assets"))?;
+        let _country = assets.verify_file("Country.mmdb", self.country)?;
+        Ok(())
+    }
+}
+
+fn read(dir: &ProtectedDirectory, name: &str, limit: u64) -> Result<Option<String>> {
+    let file = match dir.open_file(name) {
+        Err(mihomo_platform::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        other => other?,
+    };
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err("oversize installation state".into());
+    }
+    Ok(Some(text))
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Backup {
+    installation: String,
+    policy: Option<String>,
+    pin: Option<String>,
+}
+
+impl Backup {
+    fn capture(layout: &Layout) -> Result<Self> {
+        paths::verify_managed(&layout.private(), None)?;
+        let dir = ProtectedDirectory::pin(&layout.private())?;
+        Ok(Self {
+            installation: read(&dir, INSTALL, 4096)?.ok_or("missing ownership record")?,
+            policy: read(&dir, POLICY, 16384)?,
+            pin: read(&dir, PIN, 256)?,
+        })
+    }
+
+    fn validate(&self, layout: &Layout) -> Result<Installation> {
+        let installed: Installation = serde_json::from_str(&self.installation)?;
+        pipe::validate_user_sid(&installed.owner_sid)?;
+        if installed.product != "Meridian/v1" {
+            return Err("unrecognized installation".into());
+        }
+        // A lost policy can be rebuilt from the protected ownership record.
+        // Never silently replace a manually administered policy.
+        if let Some(policy) = &self.policy
+            && serde_json::from_str::<serde_json::Value>(policy)? != installed.policy(layout)
+        {
+            return Err("policy differs from managed installation".into());
+        }
+        if let Some(pin) = &self.pin {
+            serde_json::from_str::<Sha256Digest>(pin)?;
+        }
+        Ok(installed)
+    }
+
+    fn restore(&self, path: &Path) -> Result<()> {
+        for (name, contents) in [
+            (INSTALL, Some(&self.installation)),
+            (PIN, self.pin.as_ref()),
+            (POLICY, self.policy.as_ref()),
+        ] {
+            let file = path.join(name);
+            if let Some(text) = contents {
+                write_atomic(&file, text.as_bytes())?;
+            } else if present(&file)? {
+                fs::remove_file(file)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Stage {
+    Prepared,
+    Publishing,
+    Published,
+    Ready,
+    Uninstall { purge: bool },
+    Removing { purge: bool },
+    Cleaning,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Journal {
+    id: String,
+    stage: Stage,
+    owner: String,
+    running: bool,
+    previous: Option<Backup>,
+}
+
+impl Journal {
+    fn save(&self, layout: &Layout) -> Result<()> {
+        write_atomic(&layout.data.join(JOURNAL), &serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+
+    pub(super) fn prepare(layout: &Layout, id: &str, action: Action<'_>) -> Result<()> {
+        let service = layout.service(ServiceAccess::STOP)?;
+        let (owner, previous, stage) = match action {
+            Action::Install(expected) => {
+                layout.require_fresh(service.is_some())?;
+                let owner = pipe::console_user_sid()?;
+                if owner != expected {
+                    return Err("console user changed".into());
+                }
+                paths::create_managed(&layout.data, None)?;
+                (owner, None, Stage::Prepared)
+            }
+            Action::Maintain | Action::Uninstall { .. } => {
+                paths::verify_managed(&layout.data, None)?;
+                if present(&layout.data.join(JOURNAL))? {
+                    return Err("previous transaction requires recovery".into());
+                }
+                let old = Backup::capture(layout)?;
+                let installed = old.validate(layout)?;
+                layout.check(&installed.owner_sid)?;
+                let stage = if let Action::Uninstall { purge } = action {
+                    if pipe::console_user_sid()? != installed.owner_sid {
+                        return Err("uninstall requires the enrolled console user".into());
+                    }
+                    Stage::Uninstall { purge }
+                } else {
+                    Stage::Prepared
+                };
+                (installed.owner_sid, Some(old), stage)
+            }
+            _ => return Err("expected preparation action".into()),
+        };
+        let running = match service
+            .as_ref()
+            .map(windows_service::service::Service::query_status)
+            .transpose()?
+        {
+            Some(status) => matches!(
+                status.current_state,
+                ServiceState::Running | ServiceState::StartPending
+            ),
+            None => false,
+        };
+        let journal = Self {
+            id: id.into(),
+            owner,
+            previous,
+            running,
+            stage,
+        };
+        if let Err(error) = journal.save(layout) {
+            if journal.previous.is_none() {
+                fs::remove_dir(&layout.data)?;
+            }
+            return Err(error);
+        }
+        if let Some(service) = service {
+            scm::stop_and_wait(&service)?;
+        }
+        if journal.previous.is_none() {
+            layout.create(&journal.owner)?;
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self, layout: &Layout) -> Result<()> {
+        layout.check(&self.owner)?;
+        if let Some(service) = layout.service(ServiceAccess::empty())?
+            && service.query_status()?.current_state != ServiceState::Stopped
+        {
+            return Err("service must be stopped before publication".into());
+        }
+        let install = Installation::bundled(self.owner.clone())?;
+        install.verify(layout)?;
+        if let Some(old) = &mut self.previous {
+            // The service may have completed a pin update during shutdown.
+            let current = Backup::capture(layout)?;
+            if current.validate(layout)?.owner_sid != self.owner
+                || old.installation != current.installation
+                || old.policy != current.policy
+            {
+                return Err("installation changed during maintenance".into());
+            }
+            old.pin = current.pin;
+        }
+        self.stage = Stage::Publishing;
+        self.save(layout)?;
+        let dir = ProtectedDirectory::pin(&layout.private())?;
+        unlink(&dir, PIN)?;
+        write_atomic(&dir.path().join(INSTALL), &serde_json::to_vec(&install)?)?;
+        write_atomic(
+            &dir.path().join(POLICY),
+            &serde_json::to_vec(&install.policy(layout))?,
+        )?;
+        self.stage = Stage::Published;
+        self.save(layout)
+    }
+
+    pub(super) fn resume(layout: &Layout, id: &str, action: Action<'_>) -> Result<()> {
+        if action == Action::Rollback && !present(&layout.data)? {
+            return Ok(());
+        }
+        paths::verify_managed(&layout.data, None)?;
+        let root = ProtectedDirectory::pin(&layout.data)?;
+        let Some(text) = read(&root, JOURNAL, 128 * 1024)? else {
+            return if action == Action::Rollback {
+                Ok(())
+            } else {
+                Err("missing transaction".into())
+            };
+        };
+        let mut journal = Self::decode(&text, id, layout)?;
+        match (&journal.stage, action) {
+            (Stage::Prepared, Action::Provision) => return journal.publish(layout),
+            (Stage::Published, Action::VerifyReady) => {
+                layout.check(&journal.owner)?;
+                let current = Backup::capture(layout)?;
+                if current.policy.is_none()
+                    || current.pin.is_some()
+                    || current.validate(layout)? != Installation::bundled(journal.owner.clone())?
+                    || layout
+                        .service(ServiceAccess::empty())?
+                        .ok_or("missing service")?
+                        .query_status()?
+                        .current_state
+                        != ServiceState::Running
+                {
+                    return Err("service not ready".into());
+                }
+                journal.stage = Stage::Ready;
+                return journal.save(layout);
+            }
+            (Stage::Cleaning, Action::Commit) => {}
+            (Stage::Uninstall { purge } | Stage::Removing { purge }, Action::Commit) => {
+                let purge = *purge;
+                if layout.service(ServiceAccess::empty())?.is_some() {
+                    return Err("MSI has not removed service".into());
+                }
+                layout.check(&journal.owner)?;
+                // The MSI script has succeeded. Any interrupted cleanup must
+                // resume forward, never claim to roll user data back.
+                journal.stage = Stage::Removing { purge };
+                journal.save(layout)?;
+                pipe::cleanup_console_user(
+                    &journal.owner,
+                    &layout.app.join("mihomo-app.exe"),
+                    purge,
+                )?;
+                layout.remove_firewall()?;
+                journal.stage = Stage::Cleaning;
+                journal.save(layout)?;
+            }
+            (Stage::Ready, Action::Commit) => return unlink(&root, JOURNAL),
+            (Stage::Removing { .. } | Stage::Cleaning, Action::Rollback) => {
+                return Err("cleanup already committed".into());
+            }
+            (_, Action::Rollback) => {
+                if let Some(previous) = journal.previous {
+                    layout.check(&journal.owner)?;
+                    if matches!(
+                        journal.stage,
+                        Stage::Publishing | Stage::Published | Stage::Ready
+                    ) {
+                        previous.restore(&layout.private())?;
+                    }
+                    if journal.running {
+                        let service = layout
+                            .service(ServiceAccess::START)?
+                            .ok_or("service not restored")?;
+                        if service.query_status()?.current_state == ServiceState::Stopped {
+                            service.start::<&str>(&[])?;
+                        }
+                    }
+                    return unlink(&root, JOURNAL);
+                }
+            }
+            _ => return Err("unexpected provisioning sequence".into()),
+        }
+        layout.clean(&journal.owner)?;
+        for entry in fs::read_dir(&layout.data)? {
+            if entry?.file_name() != JOURNAL {
+                return Err("unexpected installation data retained".into());
+            }
+        }
+        unlink(&root, JOURNAL)?;
+        drop(root);
+        fs::remove_dir(&layout.data)?;
+        Ok(())
+    }
+
+    fn decode(text: &str, id: &str, layout: &Layout) -> Result<Self> {
+        let journal: Self = serde_json::from_str(text)?;
+        pipe::validate_user_sid(&journal.owner)?;
+        if journal.id != id
+            || match &journal.previous {
+                Some(old) => old.validate(layout)?.owner_sid != journal.owner,
+                None => {
+                    journal.running
+                        || matches!(
+                            journal.stage,
+                            Stage::Uninstall { .. } | Stage::Removing { .. } | Stage::Cleaning
+                        )
+                }
+            }
+        {
+            return Err("transaction identity mismatch".into());
+        }
+        Ok(journal)
+    }
+}
+
+#[cfg(test)]
+mod tests;

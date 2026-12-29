@@ -14,6 +14,7 @@ pub mod paths;
 pub mod pipe;
 pub mod process;
 pub mod proxy;
+pub mod scm;
 pub mod single_instance;
 pub mod tray;
 

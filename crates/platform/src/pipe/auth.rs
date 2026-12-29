@@ -5,14 +5,15 @@ use windows::{
     Win32::{
         Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE},
         Security::{
-            GetTokenInformation, RevertToSelf, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
-            TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
-            TokenAppContainerSid, TokenImpersonationLevel, TokenIntegrityLevel,
-            TokenIsAppContainer, TokenLogonSid, TokenSessionId, TokenUser,
+            GetTokenInformation, ImpersonateLoggedOnUser, RevertToSelf,
+            TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+            TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenAppContainerSid,
+            TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenLogonSid,
+            TokenSessionId, TokenUser,
         },
         System::{
             Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient},
-            RemoteDesktop::WTSGetActiveConsoleSessionId,
+            RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
             SystemServices::{SE_GROUP_LOGON_ID, SECURITY_MANDATORY_MEDIUM_RID},
             Threading::{
                 GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken,
@@ -145,6 +146,47 @@ fn console_session_id(raw: u32) -> Option<NonZeroU32> {
 pub fn active_console_session_id() -> Option<NonZeroU32> {
     // SAFETY: This parameterless query returns a numeric session ID and transfers no resources.
     console_session_id(unsafe { WTSGetActiveConsoleSessionId() })
+}
+
+fn console_token() -> Result<(Owned<HANDLE>, String)> {
+    let session = active_console_session_id().ok_or(Error::Denied("no physical console"))?;
+    let mut token = HANDLE::default();
+    // SAFETY: WTS writes a primary token to this live output on success.
+    unsafe { WTSQueryUserToken(session.get(), &raw mut token)? };
+    // SAFETY: Transfer the newly acquired token's sole CloseHandle obligation.
+    let token = unsafe { Owned::new(token) };
+    let client = identity(*token, None)?;
+    if client.session_id != session.get() || active_console_session_id() != Some(session) {
+        return Err(Error::Denied("console session changed"));
+    }
+    super::validate_user_sid(&client.user_sid)?;
+    Ok((token, client.user_sid))
+}
+
+/// # Errors
+/// Requires `LocalSystem` with `SeTcbPrivilege` and a signed-in physical console.
+pub fn console_user_sid() -> Result<String> {
+    console_token().map(|(_, sid)| sid)
+}
+
+/// Remove only the enrolled desktop's matching startup entry and optional local data.
+///
+/// # Errors
+/// Fails closed on session changes, impersonation errors or unsafe profile paths.
+pub fn cleanup_console_user(expected: &str, app: &std::path::Path, purge: bool) -> Result<()> {
+    let (token, sid) = console_token()?;
+    if sid != expected {
+        return Err(Error::Denied("different console user"));
+    }
+    // SAFETY: The verified WTS primary token stays live until after the thread
+    // reverts. No callbacks or asynchronous work cross this synchronous scope.
+    unsafe { ImpersonateLoggedOnUser(*token)? };
+    let _guard = ImpersonationGuard(PhantomData);
+    crate::autostart::Autostart::with_args("Mihomo", app, &["--silent"])?.remove_owned()?;
+    if purge {
+        crate::paths::purge_local_data(*token)?;
+    }
+    Ok(())
 }
 
 /// Selected by trusted service policy independently of the client's claims.

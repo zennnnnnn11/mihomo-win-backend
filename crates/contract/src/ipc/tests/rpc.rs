@@ -178,6 +178,10 @@ async fn admin_operations_round_trip_without_client_supplied_policy() {
             Request::SetUwpLoopbackExemption { id, exempt: true },
             Response::Applied,
         ),
+        (
+            Request::GetCapabilities,
+            Response::Capabilities(crate::ipc::Capabilities::default()),
+        ),
         (Request::GetUpdateStatus, Response::UpdateStatus(None)),
         (
             Request::TriggerUpdate {

@@ -47,7 +47,7 @@ impl Fixture {
         Ok(Self { assets, home, root })
     }
     fn sync(&self) {
-        provision(&self.assets, &self.home, true, &[], true).unwrap();
+        provision(&self.assets, &self.home, true, &[], None, true).unwrap();
     }
 }
 
@@ -104,6 +104,7 @@ fn nested_providers_and_catalog_reconcile_without_touching_runtime_state() -> Te
             &f.home,
             true,
             std::slice::from_ref(&catalog),
+            None,
             true,
         )
     };
@@ -133,7 +134,7 @@ fn nested_providers_and_catalog_reconcile_without_touching_runtime_state() -> Te
     fs::remove_dir(source.join("nested"))?;
     f.sync();
     assert!(!target.join("nested").exists());
-    provision(&f.assets, &f.home, false, &[], true).unwrap();
+    provision(&f.assets, &f.home, false, &[], None, true).unwrap();
     assert!(!target.join("added").exists());
     for name in ["cache.db", "active.yaml", "rules/cache", "proxies/cache"] {
         assert_eq!(fs::read(f.home.0.join(name))?, b"keep");
@@ -167,7 +168,7 @@ fn provider_type_changes_prune_bottom_up_and_catalog_collisions_fail_closed() ->
     }))?;
     fs::write(source.join("MRS-SAMPLE.mrs"), b"conflict")?;
     assert_eq!(
-        provision(&f.assets, &f.home, true, &[catalog], true),
+        provision(&f.assets, &f.home, true, &[catalog], None, true),
         Err(IntegrityCheck)
     );
     assert!(!target.join("MRS-SAMPLE.mrs").exists());
@@ -218,7 +219,7 @@ fn preflight_is_independent_and_failed_copy_never_publishes_partial_bytes() -> T
     let home = TempTree(f.root.path().join("preflight"));
     fs::create_dir(&home.0)?;
     fs::write(&source, b"check")?;
-    provision(&f.assets, &home, true, &[], false).unwrap();
+    provision(&f.assets, &home, true, &[], None, false).unwrap();
     assert!(!home.0.join(MANIFEST).exists());
     assert_eq!(fs::read(home.0.join("ASN.mmdb"))?, b"check");
     let mut file = File::open(source)?;
@@ -235,5 +236,26 @@ fn preflight_is_independent_and_failed_copy_never_publishes_partial_bytes() -> T
     );
     assert_eq!(fs::read(f.home.0.join("ASN.mmdb"))?, b"live");
     assert_eq!(fs::read_dir(&f.home.0)?.count(), 5);
+    Ok(())
+}
+
+#[test]
+fn pinned_country_is_required_even_with_a_cached_copy() -> TestResult {
+    for live in [false, true] {
+        let f = Fixture::new()?;
+        let pin = Sha256Digest(Sha256::digest(b"country").into());
+        let source = f.assets.0.join("Country.mmdb");
+        let target = f.home.0.join("Country.mmdb");
+        let stage = || provision(&f.assets, &f.home, false, &[], Some(pin), live);
+        assert!(matches!(stage(), Err(IntegrityCheck)));
+        fs::write(&source, b"country")?;
+        stage().unwrap();
+        assert_eq!(fs::read(&target)?, b"country");
+        fs::write(&source, b"changed")?;
+        assert!(matches!(stage(), Err(IntegrityCheck)));
+        fs::remove_file(&source)?;
+        assert!(matches!(stage(), Err(IntegrityCheck)));
+        assert_eq!(fs::read(&target)?, b"country");
+    }
     Ok(())
 }

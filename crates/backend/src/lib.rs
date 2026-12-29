@@ -14,7 +14,11 @@ pub use facade::Backend;
 pub use mihomo_config::{
     ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, RuntimeSettings,
 };
-pub use mihomo_contract::{config, controller, ipc::ErrorCode, lifecycle, update, windows};
+pub use mihomo_contract::{
+    config, controller,
+    ipc::{Capabilities, ErrorCode},
+    lifecycle, update, windows,
+};
 pub use mihomo_platform::{Error as PlatformError, monitor::Event, proxy::WinInetBackend};
 pub use mihomo_subscription::{
     ProxyStrategy, SourceKind, SubscriptionError, SubscriptionUsage, TransportRoute,

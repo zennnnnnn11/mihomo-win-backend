@@ -10,11 +10,12 @@ use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
         System::Registry::{
-            HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
-            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+            HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_ROUTINE_FLAGS, REG_SZ,
+            RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegOpenCurrentUser,
+            RegSetKeyValueW,
         },
     },
-    core::{PCWSTR, w},
+    core::{Owned, PCWSTR, w},
 };
 
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -22,20 +23,15 @@ const APPROVED: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 const MAX_RUN_UNITS: usize = 1024;
 
-fn read(key: PCWSTR, name: PCWSTR, kind: REG_ROUTINE_FLAGS) -> Result<Option<Vec<u16>>> {
+fn read(
+    root: HKEY,
+    key: PCWSTR,
+    name: PCWSTR,
+    kind: REG_ROUTINE_FLAGS,
+) -> Result<Option<Vec<u16>>> {
     let mut size = 0;
     // SAFETY: The static key and borrowed name are terminated. Null data requests the size.
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key,
-            name,
-            kind,
-            None,
-            None,
-            Some(&raw mut size),
-        )
-    };
+    let result = unsafe { RegGetValueW(root, key, name, kind, None, None, Some(&raw mut size)) };
     if matches!(result, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
         return Ok(None);
     }
@@ -48,7 +44,7 @@ fn read(key: PCWSTR, name: PCWSTR, kind: REG_ROUTINE_FLAGS) -> Result<Option<Vec
     // SAFETY: Buffer is UTF-16 aligned with spare NUL capacity. Size is in bytes.
     unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             key,
             name,
             kind,
@@ -65,9 +61,9 @@ fn read(key: PCWSTR, name: PCWSTR, kind: REG_ROUTINE_FLAGS) -> Result<Option<Vec
     Ok(Some(words))
 }
 
-fn clear(key: PCWSTR, name: PCWSTR) -> Result<()> {
+fn clear(root: HKEY, key: PCWSTR, name: PCWSTR) -> Result<()> {
     // SAFETY: These are terminated subkey and nonempty value names under HKCU.
-    let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) };
+    let result = unsafe { RegDeleteKeyValueW(root, key, name) };
     if !matches!(result, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
         result.ok()?;
     }
@@ -119,15 +115,35 @@ impl Autostart {
     }
 
     fn entry(&self) -> Result<Option<Vec<u16>>> {
-        read(RUN, self.name(), RRF_RT_REG_SZ)
+        read(HKEY_CURRENT_USER, RUN, self.name(), RRF_RT_REG_SZ)
+    }
+
+    fn owns(&self, value: Option<&[u16]>) -> bool {
+        value == Some(self.command.as_slice())
+    }
+
+    pub(crate) fn remove_owned(&self) -> Result<()> {
+        let mut key = HKEY::default();
+        // SAFETY: The calling thread impersonates the verified console user.
+        // Unlike predefined HKCU, this handle is resolved for that thread.
+        unsafe { RegOpenCurrentUser((KEY_READ | KEY_WRITE).0, &raw mut key) }.ok()?;
+        // SAFETY: A successful open transfers one RegCloseKey obligation.
+        let root = unsafe { Owned::new(key) };
+        if self.owns(read(*root, RUN, self.name(), RRF_RT_REG_SZ)?.as_deref()) {
+            clear(*root, RUN, self.name())?;
+            clear(*root, APPROVED, self.name())?;
+        }
+        Ok(())
     }
 
     /// # Errors
     /// Returns registry access and type errors.
     pub fn query(&self) -> Result<AutostartStatus> {
         Ok(AutostartStatus {
-            run_entry_matches: self.entry()?.as_ref() == Some(&self.command),
-            approval: approval(read(APPROVED, self.name(), RRF_RT_REG_BINARY)?.as_deref()),
+            run_entry_matches: self.owns(self.entry()?.as_deref()),
+            approval: approval(
+                read(HKEY_CURRENT_USER, APPROVED, self.name(), RRF_RT_REG_BINARY)?.as_deref(),
+            ),
         })
     }
 
@@ -157,7 +173,7 @@ impl Autostart {
             )
         }
         .ok()?;
-        clear(APPROVED, self.name())?;
+        clear(HKEY_CURRENT_USER, APPROVED, self.name())?;
         let status = self.query()?;
         if !status.run_entry_matches
             || !matches!(
@@ -174,8 +190,8 @@ impl Autostart {
     /// Refuses to remove a different command. Propagates registry errors.
     pub fn disable(&self) -> Result<AutostartStatus> {
         self.check_name()?;
-        clear(RUN, self.name())?;
-        clear(APPROVED, self.name())?;
+        clear(HKEY_CURRENT_USER, RUN, self.name())?;
+        clear(HKEY_CURRENT_USER, APPROVED, self.name())?;
         let status = self.query()?;
         if status.run_entry_matches || status.approval != StartupApproval::Unset {
             return Err(Error::Verification("autostart disable"));
@@ -187,6 +203,16 @@ impl Autostart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_requires_the_exact_desktop_command() {
+        let app = Path::new(r"C:\Program Files\Mihomo\mihomo-app.exe");
+        let startup = Autostart::with_args("Mihomo", app, &["--silent"]).unwrap();
+        let other = Autostart::new("Mihomo", app).unwrap();
+        assert!(startup.owns(Some(&startup.command)));
+        assert!(!startup.owns(Some(&other.command)));
+        assert!(!startup.owns(None));
+    }
 
     #[test]
     fn startup_approval_is_distinct_from_presence() {

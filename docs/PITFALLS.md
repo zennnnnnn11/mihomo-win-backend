@@ -250,6 +250,11 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 - The guest rejected IPv4 and IPv6 CIDRs, paths and `http:///example.test` with `ERROR_INVALID_PARAMETER` (87). It changed `http://` to `http://*` and `//example.test` to `example.test`. Reject these inputs before writing. Never expand CIDR into wildcard rules.
 - Apply W-024 only to trailing slashes. A bare `2001:db8::/` becomes `[2001:db8::]` and `http://example.test/` becomes `http://example.test`. Keep a single `://` between an [RFC 3986 scheme](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.1) or `*` and a nonempty host pattern with an optional decimal port. [IPv6 in a URI](https://learn.microsoft.com/en-us/windows/win32/wininet/ip-version-6-support) requires brackets. The guest round-tripped `http://[::1]:80`, `ftp://example.test` and `*://example.test` exactly.
 
+### W-031 — Inbox create rights differ between icacls and SDDL
+
+- [`icacls`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) displays add-file as `WD`. In an [SDDL ACE](https://learn.microsoft.com/en-us/windows/win32/secauthz/ace-strings) the same letters grant `WRITE_DAC`, allowing the recipient to change the ACL.
+- Use the non-inheriting [`FILE_ADD_FILE`](https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants) mask `0x00000002`. Verify the owner, protected DACL and actual ACE masks after creation and before maintenance.
+
 ## 3. Meridian and GPUI 0.3.0
 
 The source references below refer to the installed crates.io 0.3.0 packages unless a different version is named. Recheck these paths on upgrades.

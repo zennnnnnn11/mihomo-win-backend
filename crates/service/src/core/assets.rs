@@ -341,8 +341,26 @@ fn provision<D: Directory>(
     home: &D,
     providers: bool,
     catalog: &[Entry],
+    country: Option<Sha256Digest>,
     live: bool,
 ) -> Result<()> {
+    // Keep the deny-write/delete handle through publication in either home.
+    let mut mmdb = optional(
+        assets.open(&filename(&Asset::CountryMmdb)),
+        "open Country.mmdb",
+    )?;
+    if let Some(pin) = country {
+        let Some(file) = &mut mmdb else {
+            tracing::warn!("pinned Country.mmdb missing");
+            return Err(IntegrityCheck);
+        };
+        if transfer(file, byte_limit(&Asset::CountryMmdb), io::sink())? != pin {
+            tracing::warn!("Country.mmdb digest mismatch");
+            return Err(IntegrityCheck);
+        }
+        file.rewind()
+            .map_err(failure("rewind Country.mmdb", IntegrityCheck))?;
+    }
     let previous = if live { read_manifest(home)? } else { None };
     let mut sync = Staging {
         assets,
@@ -366,7 +384,11 @@ fn provision<D: Directory>(
     subdir(home, "proxies")?;
     for asset in GEO {
         let leaf = filename(&asset);
-        let file = optional(assets.open(&leaf), "open geo source")?;
+        let file = if asset == Asset::CountryMmdb {
+            mmdb.take()
+        } else {
+            optional(assets.open(&leaf), "open geo source")?
+        };
         sync.file(file, home, &leaf, byte_limit(&asset))?;
     }
     if live && sync.previous.as_ref() != Some(&sync.next) {
@@ -401,6 +423,7 @@ fn stage(ctx: &Context, home: &ProtectedDirectory, live: bool) -> Result<()> {
         home,
         ctx.policy.allow_file_providers,
         &ctx.policy.update_policy.catalog,
+        ctx.policy.pinned_country_sha256,
         live,
     )
 }

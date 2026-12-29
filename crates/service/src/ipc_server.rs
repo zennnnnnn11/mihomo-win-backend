@@ -86,6 +86,7 @@ fn mutates(req: &Request) -> bool {
             | Request::GetConnections
             | Request::GetFirewallStatus
             | Request::ListUwpLoopback // Dedicated worker limit shared with UWP writes.
+            | Request::GetCapabilities
             | Request::GetUpdateStatus
             | Request::Subscribe { .. }
     )
@@ -183,7 +184,10 @@ struct Service {
 
 impl Backend for Service {
     async fn request(&self, request: Request) -> Rpc {
-        self.handle.request(request).await
+        match request {
+            Request::GetCapabilities => Ok(Response::Capabilities(self.ctx.policy.capabilities())),
+            other => self.handle.request(other).await,
+        }
     }
     async fn list(&self) -> Result<Vec<LoopbackStatus>, Error> {
         self.uwp.list().await

@@ -142,6 +142,7 @@ pub enum Request {
         id: AppContainerId,
         exempt: bool,
     },
+    GetCapabilities,
     GetUpdateStatus,
     TriggerUpdate {
         asset: Asset,
@@ -179,6 +180,15 @@ impl Request {
     }
 }
 
+/// Public operations configured by the service administrator.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capabilities {
+    pub assets: Vec<Asset>,
+    pub allow_firewall: bool,
+    pub allow_uwp_loopback: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
@@ -202,6 +212,7 @@ pub enum Response {
     DnsResult(DnsResponse),
     FirewallStatus(FirewallStatus),
     UwpLoopback(Vec<LoopbackEntry>),
+    Capabilities(Capabilities),
     UpdateStatus(Option<UpdateProgress>),
     UpdateAccepted,
     Applied,

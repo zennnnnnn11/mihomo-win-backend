@@ -262,6 +262,19 @@ Choose exactly one update target. Both batch modes write an array of `Subscripti
 
 The [service entry point](../crates/service/src/scm.rs) supports `install --name NAME --policy PATH [--auto-start]`, `run-service --policy PATH`, `uninstall --name NAME` and `run-console --policy PATH`. Installation requires the service executable and policy in administrator-protected directories. The name must match policy. SCM runs an own-process `LocalSystem` service with restart delays of 5, 15 and 60 seconds. The start type defaults to on-demand. Pass `--auto-start` for automatic SCM startup at boot. SCM supplies the service name. The image command line supplies the policy path. Console mode uses the same protection and authorization checks and handles Ctrl-C.
 
+#### Packaged deployment boundary
+
+[`mihomo-provision`](../crates/provision/src/main.rs) is a LocalSystem helper for non-impersonating MSI actions. It accepts a fresh 32-hex-digit transaction ID after each verb. All actions in the same transaction use the same ID. Resolve native Program Files and ProgramData through Known Folders. MSI owns standard files, shortcuts, service registration and their rollback. Keep the helper outside the installed payload and leave its directories in place for cleanup.
+
+1. Schedule [rollback](https://learn.microsoft.com/en-us/windows/win32/msi/rollback-custom-actions) before preparation. Require rollback support. Run `prepare-stop ID install SID` before MSI creates files or directories. The expected SID must match the physical console token. `prepare-stop ID maintain` retains the protected enrollment during repair or major upgrade. Pair a major upgrade with a single maintenance transaction and suppress outgoing product cleanup.
+2. Install the desktop, CLI and service under `Program Files\Mihomo`, the locked executable under `core` and `Country.mmdb` under `ProgramData\Mihomo\assets`. Use the [artifact lock](../installer/artifacts.lock.json) with `Accept: application/octet-stream` for the GitHub asset ID. Reject missing or changed assets. Verify the ZIP and member separately. The helper checks both installed payloads before `provision ID` publishes private state and retires the previous updater pin.
+3. Register `MihomoWinService` as an own-process LocalSystem service with [the exact quoted command](../crates/provision/src/layout.rs). Start it, then run `verify-ready ID`. SCM reports running only after listener binding. On failure unwind MSI files and registration before `rollback ID` restores private state and resumes a previously running service. A pending `provision-v1.json` blocks a new transaction.
+4. For removal, `uninstall ID [--purge]` requires the enrolled console user and drains the service. MSI stops and removes the service and payload. Run `commit ID` last on success. [Commit cleanup](https://learn.microsoft.com/en-us/windows/win32/msi/commit-custom-actions) is forward-only once user cleanup starts. Record failures for retry with the same ID. Keep user files by default. Explicit purge checks recognized desktop files under impersonation and refuses unknown data or outstanding proxy recovery.
+
+`GetCapabilities` returns catalog asset IDs and firewall/UWP permissions over the authenticated session. Packaged policy enables the two scoped integrations with an empty catalog. An optional `pinned_country_sha256` requires the protected MMDB on both staging paths and excludes a conflicting Country updater. Legacy policies can omit the pin.
+
+#### Manual deployment
+
 Use one private policy directory per installation. Provision the install, runtime, asset and inbox directories in advance. The service checks policy ownership, DACL, single-link status and final handle location. The [policy loader](../crates/service/src/policy.rs) supplies defaults for omitted optional fields.
 
 Use an elevated administrator account inside the guest or on the deployment machine. Put the release service in `C:\Program Files\Mihomo`, the verified `mihomo.exe` in the `core` subdirectory and the following UTF-8 policy in `C:\ProgramData\Mihomo\private\policy.json`. Replace the SID with the intended console user's SID and verify the digest against your trusted core. The example pins the v1.19.36 test binary.
@@ -277,7 +290,7 @@ Use an elevated administrator account inside the guest or on the deployment mach
 }
 ```
 
-Create the directories on a fixed local drive before writing the policy. For the private policy directory and the four policy paths, use SYSTEM or Administrators ownership and protected ACLs granting only those principals inheritable full control. Block inherited user writes and keep the directory chain free of reparse points. Grant the enrolled SID **create files only** (`WD`, this folder only) on the inbox. Keep the client in a user-readable location.
+Create the directories on a fixed local drive before writing the policy. For the private policy directory and the four policy paths, use SYSTEM or Administrators ownership and protected ACLs granting only those principals inheritable full control. Block inherited user writes and keep the directory chain free of reparse points. Grant the enrolled SID **create files only** (`icacls` `WD`, SDDL `0x00000002`, this folder only) on the inbox. Keep the client in a user-readable location.
 
 ```powershell
 $service = 'C:\Program Files\Mihomo\mihomo-service.exe'

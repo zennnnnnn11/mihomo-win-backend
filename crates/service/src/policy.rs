@@ -95,6 +95,8 @@ pub(crate) struct PolicyFile {
     pub assets_dir: PathBuf,
     pub pinned_core_sha256: Sha256Digest,
     #[serde(default)]
+    pub pinned_country_sha256: Option<Sha256Digest>,
+    #[serde(default)]
     pub session_mode: SessionMode,
     #[serde(default)]
     pub delay_probe: DelayProbe,
@@ -129,6 +131,19 @@ fn bounded(file: File, limit: u64) -> Result<Vec<u8>> {
 }
 
 impl PolicyFile {
+    pub(crate) fn capabilities(&self) -> mihomo_contract::ipc::Capabilities {
+        mihomo_contract::ipc::Capabilities {
+            assets: self
+                .update_policy
+                .catalog
+                .iter()
+                .map(|entry| entry.asset().clone())
+                .collect(),
+            allow_firewall: self.allow_firewall,
+            allow_uwp_loopback: self.allow_uwp_loopback,
+        }
+    }
+
     fn parse(data: &[u8]) -> Result<Self> {
         let p: Self = serde_json::from_slice(data).map_err(failure("decode policy", Policy))?;
         pipe::service_sddl(&p.owner_sid)?;
@@ -153,6 +168,7 @@ impl PolicyFile {
                 Entry::Remote { manifest, .. } => (&manifest.url, manifest.size_bytes.get(), 65536),
             };
             if size > cap
+                || (p.pinned_country_sha256.is_some() && *entry.asset() == Asset::CountryMmdb)
                 || !p.update_policy.allowed_origins.allows(url)
                 || !names.insert(filename(entry.asset()).to_ascii_lowercase())
             {
@@ -254,6 +270,18 @@ mod tests {
         assert_eq!(p.pipe_name, pipe::SERVICE_PIPE);
         assert_eq!(p.service_name, "MihomoWinService");
         assert!(!p.allow_file_providers);
+        assert_eq!(p.pinned_country_sha256, None);
+        assert_eq!(
+            p.capabilities(),
+            mihomo_contract::ipc::Capabilities::default()
+        );
+        value["pinned_country_sha256"] = json!("bogus");
+        assert!(parse(&value).is_err());
+        value["pinned_country_sha256"] = json!("02".repeat(32));
+        assert_eq!(
+            parse(&value).unwrap().pinned_country_sha256,
+            Some(Sha256Digest([2; 32]))
+        );
         assert!(matches!(p.session_mode, SessionMode::InteractiveConsole));
         value["session_mode"] = json!({"exact_session":0});
         assert_eq!(
@@ -278,6 +306,18 @@ mod tests {
         value["update_policy"] = json!({"catalog":[{"asset":"core","version":"v2","size_bytes":42,"sha256":"ab".repeat(32),"url":"https://unknown.test/a"}]});
         assert!(parse(&value).is_err());
         value["update_policy"]["allowed_origins"] = json!(["https://unknown.test"]);
+        value["allow_firewall"] = json!(true);
+        let caps = parse(&value).unwrap().capabilities();
+        assert_eq!(caps.assets, [Asset::Core]);
+        assert!(caps.allow_firewall && !caps.allow_uwp_loopback);
+        assert!(
+            !serde_json::to_string(&caps)
+                .unwrap()
+                .contains("unknown.test")
+        );
+        value["update_policy"]["catalog"][0]["asset"] = json!(Asset::CountryMmdb);
+        assert!(parse(&value).is_err());
+        value["pinned_country_sha256"] = json!(null);
         assert!(parse(&value).is_ok());
     }
 }

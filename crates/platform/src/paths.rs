@@ -1,6 +1,9 @@
 //! User storage and handle-based validation of service-controlled paths.
 
 mod acl;
+mod managed;
+pub(crate) use managed::purge_local_data;
+pub use managed::{create_managed, verify_managed};
 
 use crate::{
     Error, Result,
@@ -17,6 +20,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::HANDLE,
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -26,7 +30,8 @@ use windows::{
         },
         System::{Com::CoTaskMemFree, WindowsProgramming::DRIVE_FIXED},
         UI::Shell::{
-            FOLDERID_LocalAppData, FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+            FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT,
+            SHGetKnownFolderPath,
         },
     },
     core::{GUID, PCWSTR, PWSTR},
@@ -41,9 +46,9 @@ impl Drop for ShellPath {
     }
 }
 
-fn known_folder(id: &GUID) -> Result<PathBuf> {
+fn known_folder(id: &GUID, token: Option<HANDLE>) -> Result<PathBuf> {
     // SAFETY: The GUID is valid for the call and the returned allocation is immediately owned.
-    let path = ShellPath(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)? });
+    let path = ShellPath(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, token)? });
     // SAFETY: The shell returns a terminated path, kept alive until after this copy.
     Ok(OsString::from_wide(unsafe { path.0.as_wide() }).into())
 }
@@ -51,13 +56,19 @@ fn known_folder(id: &GUID) -> Result<PathBuf> {
 /// # Errors
 /// Returns the shell lookup error for the current user's local data root.
 pub fn local_app_data() -> Result<PathBuf> {
-    known_folder(&FOLDERID_LocalAppData)
+    known_folder(&FOLDERID_LocalAppData, None)
 }
 
 /// # Errors
 /// Returns the shell lookup error for the machine data root.
 pub fn program_data() -> Result<PathBuf> {
-    known_folder(&FOLDERID_ProgramData)
+    known_folder(&FOLDERID_ProgramData, None)
+}
+
+/// # Errors
+/// Fails if the system cannot resolve the native x64 Program Files directory.
+pub fn program_files() -> Result<PathBuf> {
+    known_folder(&FOLDERID_ProgramFilesX64, None)
 }
 
 /// User-session data only. A missing directory selects installed mode.
@@ -162,7 +173,7 @@ struct Directory {
 }
 
 impl Directory {
-    fn pin(path: &Path, inbox_owner: Option<&str>) -> Result<Self> {
+    fn pin(path: &Path, scope: Option<acl::Scope<'_>>) -> Result<Self> {
         let (mut current, parts) = local_components(path)?;
         let root = wide(&current)?;
         // SAFETY: The local drive root is terminated and lives across the call.
@@ -186,16 +197,21 @@ impl Directory {
             if i > 0 && (volume != serial || resolved.parent() != Some(&canonical)) {
                 return Err(Error::Denied("directory outside pinned chain"));
             }
-            acl::check(
-                &dir,
-                if i == 0 && is_volume_root(&current, &resolved) {
-                    acl::Scope::VolumeRoot
-                } else if i < parts.len() {
-                    acl::Scope::Ancestor
-                } else {
-                    acl::Scope::Directory(inbox_owner)
-                },
-            )?;
+            if i == 0 && !is_volume_root(&current, &resolved) {
+                return Err(Error::Denied("aliased volume root"));
+            }
+            if let Some(leaf) = scope {
+                acl::check(
+                    &dir,
+                    if i == 0 {
+                        acl::Scope::VolumeRoot
+                    } else if i < parts.len() {
+                        acl::Scope::Ancestor
+                    } else {
+                        leaf
+                    },
+                )?;
+            }
             volume = serial;
             canonical = resolved;
             chain.push(dir);
@@ -229,7 +245,7 @@ impl ProtectedDirectory {
     /// # Errors
     /// Rejects untrusted owners, writable ACLs, aliases crossing directories and reparse points.
     pub fn pin(path: &Path) -> Result<Self> {
-        Directory::pin(path, None).map(Self)
+        Directory::pin(path, Some(acl::Scope::Directory(None))).map(Self)
     }
 
     #[must_use]
@@ -263,7 +279,16 @@ impl ProtectedDirectory {
     /// # Errors
     /// Fails on unsafe files, I/O or digest mismatch.
     pub fn verify_binary(&self, expected: Sha256Digest) -> Result<VerifiedBinary<'_>> {
-        let mut file = self.open_file("mihomo.exe")?;
+        Ok(VerifiedBinary {
+            _file: self.verify_file("mihomo.exe", expected)?,
+            directory: self,
+        })
+    }
+
+    /// # Errors
+    /// Rejects unsafe files or a digest mismatch and retains the checked handle.
+    pub fn verify_file(&self, leaf: &str, expected: Sha256Digest) -> Result<File> {
+        let mut file = self.open_file(leaf)?;
         let mut digest = Sha256::new();
         let mut buffer = [0; 16384];
         loop {
@@ -276,10 +301,7 @@ impl ProtectedDirectory {
         if digest.finalize()[..] != expected.0 {
             return Err(Error::Verification("binary SHA-256"));
         }
-        Ok(VerifiedBinary {
-            _file: file,
-            directory: self,
-        })
+        Ok(file)
     }
 }
 
@@ -301,7 +323,7 @@ impl VerifiedBinary<'_> {
 /// # Errors
 /// Requires an administrator-pinned inbox and a single-link file owned by the enrolled user.
 pub fn open_inbox(directory: &Path, owner_sid: &str, name: &ConfigName) -> Result<File> {
-    let pin = Directory::pin(directory, Some(owner_sid))?;
+    let pin = Directory::pin(directory, Some(acl::Scope::Directory(Some(owner_sid))))?;
     let file = pin.open(OsStr::new(name.as_str()))?;
     acl::check(&file, acl::Scope::Candidate(owner_sid))?;
     Ok(file)
