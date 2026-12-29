@@ -7,7 +7,7 @@ use crate::{
 };
 use mihomo_contract::ipc::Request;
 use mihomo_platform::{
-    monitor::{Events, Monitor},
+    monitor::{Events, SessionMonitor},
     single_instance::SingleInstance,
 };
 use std::{
@@ -21,48 +21,41 @@ use tokio::{
     time,
 };
 
-/// Both native registrations and the instance mutex must drop on their
-/// creating thread. Only the event receiver crosses into the Tokio runtime.
-pub(crate) struct Guard {
+/// Release the instance mutex on its acquiring thread.
+pub(crate) struct Instance {
     stop: std_channel::Sender<()>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
-impl Guard {
-    fn retain<G, T: Send + 'static>(
-        acquire: impl FnOnce() -> Result<(G, T)> + Send + 'static,
-    ) -> Result<(Self, T)> {
+impl Instance {
+    pub(crate) fn acquire(name: String) -> Result<Self> {
         let (ready, rx) = std_channel::sync_channel(1);
         let (stop, wait) = std_channel::channel();
         let thread = thread::Builder::new()
-            .name("mihomo-registration".into())
-            .spawn(move || match acquire() {
-                Ok((_guard, events)) => {
-                    if ready.send(Ok(events)).is_ok() {
+            .name("mihomo-instance".into())
+            .spawn(move || match SingleInstance::acquire(&name) {
+                Ok(Some(_guard)) => {
+                    if ready.send(Ok(())).is_ok() {
                         let _ = wait.recv();
                     }
                 }
+                Ok(None) => {
+                    let _ = ready.send(Err(Error::Busy));
+                }
                 Err(e) => {
-                    let _ = ready.send(Err(e));
+                    let _ = ready.send(Err(e.into()));
                 }
             })?;
-        let result = rx.recv().map_err(std::io::Error::other)??;
-        Ok((
-            Self {
-                stop,
-                thread: Some(thread),
-            },
-            result,
-        ))
-    }
-
-    pub(crate) fn instance(name: String) -> Result<Self> {
-        Self::retain(move || Ok((SingleInstance::acquire(&name)?.ok_or(Error::Busy)?, ())))
-            .map(|(guard, ())| guard)
+        let guard = Self {
+            stop,
+            thread: Some(thread),
+        };
+        rx.recv().map_err(std::io::Error::other)??;
+        Ok(guard)
     }
 }
 
-impl Drop for Guard {
+impl Drop for Instance {
     fn drop(&mut self) {
         let _ = self.stop.send(());
         if self.thread.take().is_some_and(|t| t.join().is_err()) {
@@ -93,10 +86,25 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         if self.monitor.is_some() {
             return Err(Error::Busy);
         }
-        let (guard, events) = Guard::retain(|| Ok(Monitor::register()?))?;
+        // Subscribe before the window can receive its first shutdown message.
+        let cancel = self.cancel.subscribe();
+        let (guard, events) = SessionMonitor::start(self.session_end_handler())?;
         self.registration = Some(guard);
-        self.spawn_monitor(Source::Windows(events));
+        self.spawn_monitor(Source::Windows(events), cancel);
         Ok(())
+    }
+
+    pub(crate) fn session_end_handler(&self) -> impl FnOnce() + Send + 'static + use<B> {
+        let data = self.data.clone();
+        let cancel = self.cancel.clone();
+        move || {
+            data.shutting_down
+                .store(true, std::sync::atomic::Ordering::Release);
+            cancel.send_replace(());
+            if let Err(error) = data.restore_on_session_end() {
+                tracing::error!(%error, "session-end proxy recovery required on next startup");
+            }
+        }
     }
 
     /// Inject a debounced event source instead of registering OS callbacks.
@@ -106,13 +114,12 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         if self.monitor.is_some() {
             return Err(Error::Busy);
         }
-        self.spawn_monitor(Source::Injected(events));
+        self.spawn_monitor(Source::Injected(events), self.cancel.subscribe());
         Ok(())
     }
 
-    fn spawn_monitor(&mut self, source: Source) {
+    fn spawn_monitor(&mut self, source: Source, mut cancel: watch::Receiver<()>) {
         self.state.send_replace(State::Connecting);
-        let mut cancel = self.cancel.subscribe();
         let watch = Watchdog {
             data: self.data.clone(),
             rpc: self.rpc.clone(),

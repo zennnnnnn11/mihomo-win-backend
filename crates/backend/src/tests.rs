@@ -1,4 +1,5 @@
 mod remote;
+mod session;
 
 use crate::{
     lifecycle::{BackendState, CoreFailure, CoreState},
@@ -35,16 +36,22 @@ rules: ['MATCH,choice']
 ";
 
 #[derive(Clone)]
-struct Inet(Arc<Mutex<Vec<ProxySettings>>>);
+struct Inet {
+    history: Arc<Mutex<Vec<ProxySettings>>>,
+    before_write: Option<Arc<dyn Fn() -> mihomo_platform::Result<()> + Send + Sync>>,
+}
 
 impl Inet {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(vec![ProxySettings {
-            flags: 13,
-            server: Some("corp:8080".into()),
-            bypass: None,
-            auto_config_url: Some("https://corp/pac".into()),
-        }])))
+        Self {
+            history: Arc::new(Mutex::new(vec![ProxySettings {
+                flags: 13,
+                server: Some("corp:8080".into()),
+                bypass: None,
+                auto_config_url: Some("https://corp/pac".into()),
+            }])),
+            before_write: None,
+        }
     }
     fn current(&self) -> ProxySettings {
         self.query(None).unwrap()
@@ -53,10 +60,13 @@ impl Inet {
 
 impl WinInetBackend for Inet {
     fn query(&self, _: Option<&str>) -> mihomo_platform::Result<ProxySettings> {
-        Ok(self.0.lock().unwrap().last().unwrap().clone())
+        Ok(self.history.lock().unwrap().last().unwrap().clone())
     }
     fn apply(&mut self, _: Option<&str>, v: &ProxySettings) -> mihomo_platform::Result<()> {
-        self.0.lock().unwrap().push(v.clone());
+        if let Some(before) = &self.before_write {
+            before()?;
+        }
+        self.history.lock().unwrap().push(v.clone());
         Ok(())
     }
 }
@@ -314,7 +324,7 @@ async fn profile_staging_cli_handoff_and_atomic_port_change() -> Result<()> {
     assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:7890"));
     b.reload_active().await?;
     assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:8181"));
-    assert_eq!(f.inet.0.lock().unwrap().len(), 3);
+    assert_eq!(f.inet.history.lock().unwrap().len(), 3);
     b.set_override_yaml(Some("mixed-port: 9191".into()))?;
     b.reload_active().await?;
     assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:9191"));

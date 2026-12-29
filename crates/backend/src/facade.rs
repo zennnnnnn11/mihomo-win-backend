@@ -2,14 +2,14 @@ use crate::{
     BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, Result, RuntimeSettings,
     ServiceTransport, Settings, WinInetBackend,
     lifecycle::{BackendState, CoreState},
-    monitor::Guard,
+    monitor::Instance,
     rpc::{NamedPipe, Rpc},
     state::Data,
     windows::{AutostartStatus, ProxyOwnership, ServiceStatus, SystemProxyStatus},
 };
 use mihomo_config::{ProfileStore, compiler::mixed_port, write_atomic};
 use mihomo_contract::ipc::Request;
-use mihomo_platform::{autostart::Autostart, paths, proxy::WinInet};
+use mihomo_platform::{autostart::Autostart, monitor::SessionMonitor, paths, proxy::WinInet};
 use mihomo_subscription::ReqwestTransport;
 use std::{
     fs::File,
@@ -30,8 +30,8 @@ pub struct Backend<B: WinInetBackend + Clone = WinInet> {
     pub(crate) cancel: watch::Sender<()>,
     pub(crate) refresh: watch::Sender<()>,
     pub(crate) monitor: Option<JoinHandle<Result<()>>>,
-    pub(crate) registration: Option<Guard>,
-    instance: Option<Guard>,
+    pub(crate) registration: Option<SessionMonitor>,
+    instance: Option<Instance>,
 }
 
 impl Backend {
@@ -89,7 +89,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             .config
             .single_instance_name
             .clone()
-            .map(Guard::instance)
+            .map(Instance::acquire)
             .transpose()?;
         let client = Self {
             data: Arc::new(data),
@@ -510,13 +510,13 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             None => Ok(()),
         };
         self.cancel.closed().await;
-        self.registration.take();
         self.state.send_replace(BackendState::ShuttingDown);
         if stop_core {
             self.stop_core().await?;
         } else {
             self.data.restore(false)?;
         }
+        self.registration.take();
         self.instance.take();
         monitor
     }
@@ -529,7 +529,7 @@ impl<B: WinInetBackend + Clone> Drop for Backend<B> {
         if let Some(task) = &self.monitor {
             task.abort();
         }
-        if (self.monitor.is_some() || self.instance.is_some())
+        if (self.monitor.is_some() || self.registration.is_some() || self.instance.is_some())
             && let Err(e) = self.data.restore(false)
         {
             tracing::error!(error=%e, "proxy recovery required on next startup");

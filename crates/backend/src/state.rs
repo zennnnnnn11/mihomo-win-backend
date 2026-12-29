@@ -21,6 +21,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug)]
@@ -61,6 +62,10 @@ pub struct Settings {
     pub active_port: Option<NonZeroU16>,
     pub override_yaml: Option<String>,
     pub system_proxy_enabled: bool,
+    /// An outside edit discovered during shutdown blocks automatic takeover
+    /// until the user explicitly enables the proxy again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system_proxy_overridden: bool,
     /// Semicolon-separated exceptions, in the form used for the next native write.
     pub system_proxy_bypass: String,
 }
@@ -94,6 +99,7 @@ impl Default for Settings {
             active_port: None,
             override_yaml: None,
             system_proxy_enabled: false,
+            system_proxy_overridden: false,
             system_proxy_bypass: concat!(
                 "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;",
                 "172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;",
@@ -215,21 +221,60 @@ impl<B: WinInetBackend + Clone> Data<B> {
 
     pub(crate) fn restore(&self, forget: bool) -> Result<ProxyOwnership> {
         let _lock = self.lock()?;
+        self.restore_locked(forget)
+    }
+
+    // The caller has already closed the apply gate. Give any in-flight writer
+    // (including the 500 ms listener check) time to finish, without spending
+    // Windows' whole shutdown interval waiting for another process.
+    pub(crate) fn restore_on_session_end(&self) -> Result<ProxyOwnership> {
+        let start = Instant::now();
+        let lock = lock_file(&self.config.data_dir.join("backend.lock"))?;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return self.restore_locked(false),
+                Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+                Err(fs::TryLockError::WouldBlock) if start.elapsed() >= Duration::from_secs(1) => {
+                    return Err(Error::Busy);
+                }
+                Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+
+    fn record_override(&self, s: &mut Settings) -> Result<()> {
+        if s.system_proxy_overridden || !s.system_proxy_enabled {
+            return Ok(());
+        }
+        if self.shutting_down.load(Ordering::Acquire) {
+            // Keep the preference without letting the next monitor silently
+            // reclaim an endpoint the user changed just before logoff.
+            s.system_proxy_overridden = true;
+        } else {
+            s.system_proxy_enabled = false;
+        }
+        self.save(s)
+    }
+
+    fn restore_locked(&self, forget: bool) -> Result<ProxyOwnership> {
         let mut manager = self.manager()?;
+        if !forget {
+            return manager
+                .recover_with_external_change(|| self.record_override(&mut self.settings()?));
+        }
         let recovery = manager.recover();
         // Always attempt recovery even if the preferences file is unreadable.
         // Keep an explicit opt-out even if the OS needs a later restore retry.
-        if forget || matches!(recovery, Ok(ProxyOwnership::ExternallyChanged)) {
-            let save = self.settings().and_then(|mut s| {
-                s.system_proxy_enabled = false;
-                self.save(&s)
-            });
-            if let Err(error) = save {
-                if let Err(e) = recovery {
-                    tracing::error!(error=%e, "proxy restoration remains pending");
-                }
-                return Err(error);
+        let save = self.settings().and_then(|mut s| {
+            s.system_proxy_enabled = false;
+            s.system_proxy_overridden = false;
+            self.save(&s)
+        });
+        if let Err(error) = save {
+            if let Err(e) = recovery {
+                tracing::error!(error=%e, "proxy restoration remains pending");
             }
+            return Err(error);
         }
         Ok(recovery?)
     }
@@ -240,7 +285,8 @@ impl<B: WinInetBackend + Clone> Data<B> {
             return Err(Error::Disconnected);
         }
         let mut s = self.settings()?;
-        if !explicit && !s.system_proxy_enabled {
+        let automatic = s.system_proxy_enabled && !s.system_proxy_overridden;
+        if !explicit && !automatic {
             self.manager()?.recover()?;
             return Ok(());
         }
@@ -251,16 +297,15 @@ impl<B: WinInetBackend + Clone> Data<B> {
         let mut manager = self.manager()?;
         let status = manager.status()?;
         if status.ownership == ProxyOwnership::ExternallyChanged {
+            self.record_override(&mut s)?;
             manager.recover()?;
-            s.system_proxy_enabled = false;
-            self.save(&s)?;
             return Err(crate::PlatformError::Conflict("proxy changed externally").into());
         }
         if matches!(
             status.ownership,
             ProxyOwnership::Pending | ProxyOwnership::RestorePending
         ) {
-            manager.recover()?;
+            manager.recover_with_external_change(|| self.record_override(&mut s))?;
             return Err(crate::PlatformError::Conflict("recovered pending proxy change").into());
         }
         let intended = ProxySettings {
@@ -272,22 +317,31 @@ impl<B: WinInetBackend + Clone> Data<B> {
         if explicit || status.ownership != ProxyOwnership::Owned || status.current != intended {
             (self.verify_listener)(port)?;
         }
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(Error::Disconnected);
+        }
         let commit = if status.ownership == ProxyOwnership::Owned {
             manager.replace_owned(intended)
         } else {
             manager.enable(intended)
         };
         if manager.ownership() == ProxyOwnership::ExternallyChanged {
-            s.system_proxy_enabled = false;
-            self.save(&s)?;
+            self.record_override(&mut s)?;
         }
         commit?;
-        if explicit && !s.system_proxy_enabled {
+        if explicit && !automatic {
             s.system_proxy_enabled = true;
+            s.system_proxy_overridden = false;
             if let Err(error) = self.save(&s) {
                 manager.recover()?;
                 return Err(error);
             }
+        }
+        // A native write can outlast the session-end lock budget. In that
+        // case the writer itself still owns the lock and must undo the write.
+        if self.shutting_down.load(Ordering::Acquire) {
+            manager.recover_with_external_change(|| self.record_override(&mut s))?;
+            return Err(Error::Disconnected);
         }
         manager.handoff();
         Ok(())

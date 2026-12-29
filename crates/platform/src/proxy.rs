@@ -257,6 +257,18 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
     /// # Errors
     /// Leaves the transaction intact on query, write, verification or journal failure.
     pub fn recover(&mut self) -> Result<ProxyOwnership> {
+        self.recover_with_external_change(|| Ok(()))
+    }
+
+    /// Recover as in [`Self::recover`], persisting the caller's decision to stop
+    /// automatic takeover before discarding evidence of an outside edit.
+    ///
+    /// # Errors
+    /// Also leaves `RestorePending` if recording the outside edit fails.
+    pub fn recover_with_external_change<E: From<Error>>(
+        &mut self,
+        record: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<ProxyOwnership, E> {
         self.restore_on_drop = false;
         let Some(entry) = &mut self.entry else {
             return Ok(self.state);
@@ -265,26 +277,39 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         self.state = ProxyOwnership::RestorePending;
         entry.state = self.state;
         entry.save(&self.path)?;
-        let current = self.backend.query(self.connection.as_deref())?;
+        let outcome = Self::restore_snapshot(&mut self.backend, entry, retry)?;
+        if outcome == ProxyOwnership::ExternallyChanged {
+            record()?;
+        }
+        Ok(self.relinquish(outcome)?)
+    }
+
+    fn restore_snapshot(
+        backend: &mut B,
+        entry: &ProxyJournal,
+        retry: bool,
+    ) -> Result<ProxyOwnership> {
+        let connection = entry.connection.as_deref();
+        let current = backend.query(connection)?;
         if current == entry.previous {
-            return self.relinquish(ProxyOwnership::Unowned);
+            return Ok(ProxyOwnership::Unowned);
         }
         // A crash or notification failure can leave the replayed value live.
         // An invalid legacy restore target must never block relinquishing an outside edit.
         let restore = bypass::for_write(entry.previous.clone());
         if retry && restore.as_ref().is_ok_and(|target| target == &current) {
-            return self.relinquish(ProxyOwnership::Unowned);
+            return Ok(ProxyOwnership::Unowned);
         }
         if !entry.matches_endpoint(&current) {
-            return self.relinquish(ProxyOwnership::ExternallyChanged);
+            return Ok(ProxyOwnership::ExternallyChanged);
         }
         let restore = restore?;
-        self.backend.apply(self.connection.as_deref(), &restore)?;
-        let actual = self.backend.query(self.connection.as_deref())?;
+        backend.apply(connection, &restore)?;
+        let actual = backend.query(connection)?;
         if actual == restore || actual == entry.previous {
-            self.relinquish(ProxyOwnership::Unowned)
+            Ok(ProxyOwnership::Unowned)
         } else if !entry.matches_endpoint(&actual) {
-            self.relinquish(ProxyOwnership::ExternallyChanged)
+            Ok(ProxyOwnership::ExternallyChanged)
         } else {
             Err(Error::Verification("proxy restore"))
         }

@@ -1,6 +1,7 @@
 //! Power transitions are ordered. Network bursts use one outstanding wakeup.
 
 mod registration;
+mod session;
 
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -9,6 +10,7 @@ use tokio::{
 };
 
 pub use registration::Monitor;
+pub use session::SessionMonitor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
