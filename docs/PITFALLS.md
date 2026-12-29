@@ -224,3 +224,63 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 - The [write filter](../crates/platform/src/proxy/bypass.rs) conservatively rejects the union of Unicode 17.0 [format characters (Cf)](https://www.unicode.org/Public/17.0.0/ucd/extracted/DerivedGeneralCategory.txt), [Default_Ignorable_Code_Point](https://www.unicode.org/Public/17.0.0/ucd/DerivedCoreProperties.txt) and table B.1. U+1806 is the only additional B.1 character. Preserve ordinary internationalized patterns such as `*.例子.test` verbatim.
 - The guest rejected IPv4 and IPv6 CIDRs, paths and `http:///example.test` with `ERROR_INVALID_PARAMETER` (87). It changed `http://` to `http://*` and `//example.test` to `example.test`. Reject these inputs before writing. Never expand CIDR into wildcard rules.
 - Apply W-024 only to trailing slashes. A bare `2001:db8::/` becomes `[2001:db8::]` and `http://example.test/` becomes `http://example.test`. Keep a single `://` between an [RFC 3986 scheme](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.1) or `*` and a nonempty host pattern with an optional decimal port. [IPv6 in a URI](https://learn.microsoft.com/en-us/windows/win32/wininet/ip-version-6-support) requires brackets. The guest round-tripped `http://[::1]:80`, `ftp://example.test` and `*://example.test` exactly.
+
+## 3. Meridian and GPUI 0.3.0
+
+The source references below refer to the installed crates.io 0.3.0 packages unless a different version is named. Recheck these paths on upgrades.
+
+### G-001 — Disabling defaults does not isolate Cargo features
+
+Both direct GPUI dependencies disable defaults. `gpui_platform/Cargo.toml` selects the Windows manifest and depends on `gpui_platform_windows` with its defaults, including D3D11 and `gpui/default`. Feature unification can therefore show `font-kit`, `x11` and `wayland` on `gpui`. The Linux implementation is target-gated. Check `cargo tree -p mihomo-app --target x86_64-pc-windows-msvc`, where no Linux platform, Wayland or X11 package is built. Cargo.lock includes packages for other targets.
+
+### G-002 — The platform and the styled kit have different responsibilities
+
+`gpui_platform/src/gpui_platform.rs` constructs the Windows platform and supplies it to `Application::with_platform`. Use `gpui_platform::application()` for a desktop window. Await or detach the task returned by `App::open_window`. Dropping it early cancels creation. Handle failure and quit the loop so session cleanup runs.
+
+In gpui-kit 1.2.0, `gpui-base/src/input/base/state.rs` implements GPUI's UTF-16 and marked-text input contract for IME composition. `virtual_list.rs` handles variable extents, `scrollbar.rs` owns scrolling presentation, `motion.rs` and `reduce_motion.rs` manage transitions and platform preferences, and the focus modules cover group arrow keys and modal focus traps. Some helpers such as roving steps are crate-private. Its manifest also brings Ropey, LSP types, HTML parsing and Markdown into ordinary builds. `gpui-component` adds styled widgets, charts, themes and assets, with optional syntax integrations including tree-sitter. Neither kit is needed for F1. Reconsider the base input at the first editable field. No kit code was copied.
+
+### G-003 — Client decorations alone leave the Windows title bar intact
+
+`WindowDecorations::Client` primarily selects a Linux decoration policy. In `gpui_platform_windows/src/window.rs`, `TitlebarOptions::appears_transparent` hides the native caption while resizable and minimizable styles remain available. Keep the endpoint hitbox outside the drag region. GPUI checks the registered areas in order. `events.rs` maps Drag, Min, Max and Close to native non-client hit tests and dispatches the corresponding button actions. A second click handler can double-toggle maximize. Keep Max resizable for [Windows Snap Layouts](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu). A zone narrower than the minimum width cannot fit this window.
+
+### G-004 — Mica needs both a backdrop and an alpha path
+
+`gpui_platform_windows/src/window.rs` maps Mica and Mica Alt to [DWM main and tabbed backdrops](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type). The helper returns early below Windows 11 build 22621. It exposes no success result. The opaque setter takes a different composition path. Paint a fully opaque porcelain base when Mica is off.
+
+`gpui_renderer_d3d11/src/directx_renderer.rs` clears opaque windows to white and other modes to transparent black. The standard DirectComposition swap chain uses premultiplied alpha and the HWND has `WS_EX_NOREDIRECTIONBITMAP`. A solid root hides the backdrop. `GPUI_DISABLE_DIRECT_COMPOSITION=1` or `true` selects an HWND swap chain with ignored alpha at startup. A translucent scene may look dark on that path. Use opaque mode there. D3D readback precedes DWM composition, so a frame image cannot demonstrate wallpaper tint or prove a particular backdrop was accepted.
+
+On Windows 11 build 26300, the hidden-window test sampled a blank patch of the D3D target after each render. Alpha was below 255 for Mica and 255 for opaque, including in a separate process with `GPUI_DISABLE_DIRECT_COMPOSITION=1`. The swap chain's alpha mode controls what reaches the desktop after that test point.
+
+### G-005 — Rounded quads cannot draw continuous corners
+
+`gpui_renderer_d3d11/src/shaders.hlsl` uses a circular signed-distance function for quad corners. Its path tile shader accumulates curve winding and coverage. `gpui/src/path_builder.rs` takes **endpoint first** in `cubic_bezier_to(to, control_a, control_b)` and converts cubics to quadratic pieces. Match curvature to the actual central cubic. Clamp the reach before laying out adjacent corners. One physical pixel is `1 / window.scale_factor()` logical pixels. Inset a centered border by half that width.
+
+`paint_path` paints geometry without establishing a child clip. Use padded transparent content, inset dividers, rectangular viewport masks and a stable rectangular hit target. The native blurred shadow uses an approximate radius under the path. The glass finish uses translucent paint over the window backdrop. There is no independent live blur of arbitrary content behind a card.
+
+### G-006 — Grain tiles are atlas sprites
+
+`gpui/src/assets.rs` expects BGRA frames in `RenderImage`. Neutral RGB channels avoid a swizzle. Rebuilding the image allocates a new image ID and defeats atlas reuse. Pass visible bounds and the full tile destination separately to `Window::paint_image` to crop the last row and column without stretching them. GPUI exposes sprite placement here, with no repeat sampler. Cache the grain entity and reuse its scene. Initial placement, resize and cache invalidation still have CPU cost.
+
+### G-007 — DirectWrite can substitute both face and weight
+
+On Windows 11 build 26300, [Microsoft YaHei UI](https://learn.microsoft.com/en-us/typography/fonts/windows_11_font_list) ships Light (`msyhl.ttc`), Regular 400 (`msyh.ttc`) and Bold 700 (`msyhbd.ttc`). There is no Medium 500 or Semibold 600 face. In the original preferences frame, the 500 request kept “Mica” at Medium in Segoe UI Variable but “半透明窗口” fell back to YaHei UI Bold. The 600 active navigation label also appeared heavy.
+
+`gpui_platform_windows/src/direct_write.rs` builds fallback mappings from installed fonts and appends system fallback. The shared row and navigation label requests Regular 400, available in both YaHei UI and the Noto Sans SC variable font. Darker text, the cobalt icon and the elevated pill indicate selection without changing glyph weight or width. Keep tabular features on the stacks and a fixed-width face for the endpoint and counters. `gpui/src/window.rs` disables subpixel rendering on non-opaque backdrops, so compare both modes at the same DPI before changing sizes.
+
+### G-008 — Idle animation and process CPU have different boundaries
+
+GPUI's reduce-motion flag needs initialization. [SPI_GETCLIENTAREAANIMATION](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow) writes a BOOL whose **true** value permits animation. Combine the safe platform query with the local switch and settle all tracks, including an interrupted transition. Manual `request_animation_frame` calls require an explicit stop condition.
+
+The F1 clock has no repeating task. The visual test sees one next-frame callback during concurrent transitions and zero after reducing motion. In `gpui_platform_windows/src/platform.rs`, `begin_vsync_thread` still waits for vsync, checks presentability and invalidates HWNDs. GPUI decides whether to draw. The existing backend watchdog and subscription scheduler also wake independently in live mode. Zero Meridian animation requests at rest cannot guarantee literally zero process CPU.
+
+### G-009 — Headless Windows has no D3D scene renderer
+
+`gpui_platform::headless()` creates a platform without real Windows text or window creation. `current_headless_renderer()` returns `None` on Windows. Enable the optional `visual-tests` feature for `Window::render_to_image` on a hidden desktop window. With `show = false`, Windows stores the requested placement for later. Both initial test sizes produced the same default frame until the test explicitly resized the window and checked its viewport. Keep the same window for both sizes because closing the last one can end the loop. Dispatch test events through GPUI and release the arena token after a manual draw.
+
+### G-010 — Preview must branch before discovery
+
+`Backend::open` can reconcile a journal even before the first status update, and `start_monitor` starts scheduled work. Never construct a live backend as a fallback for preview. Follow W-005 and inject the in-memory service for host tests. Publish an empty endpoint after a disconnect. Do not show a pending runtime edit or the preview port as a live listener.
+
+### G-011 — Test helpers and workspace lints
+
+The workspace permits unwraps in tests, but Clippy still checks ordinary helper functions in a separately feature-gated module. Propagate errors from the visual review helper. Use fixed array chunks for path segments and pixel checks. Exercise the optional feature separately with `cargo clippy -p mihomo-app --features visual-tests --all-targets -- -D warnings` because the standard workspace gate leaves it disabled.

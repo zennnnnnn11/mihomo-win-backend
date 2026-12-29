@@ -21,6 +21,27 @@ mod vm;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Whether Windows permits client-area animations. Fail closed for accessibility.
+#[must_use]
+pub fn client_animations_enabled() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+
+    let mut enabled = windows::core::BOOL::default();
+    // SAFETY: This read-only action synchronously writes one BOOL to the aligned,
+    // live output variable. It does not retain the pointer. Both flags are zero.
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+    };
+    result.is_ok() && enabled.as_bool()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Windows API failed: {0}")]

@@ -1,0 +1,345 @@
+use crate::{
+    model::{Action, AppModel, Key, Notice, Page, Route, Setting},
+    shell::Meridian,
+    squircle::Surface,
+    theme::{COBALT, GRAPHITE, INK, LINE, MUTED, RED, WHITE, mix},
+    typography::{catalog, display, label, number},
+};
+use gpui::{
+    Bounds, BoxShadow, Context, Corners, Div, MouseButton, Role, Stateful, canvas, div, fill,
+    point, prelude::*, px, rgb, rgba, size,
+};
+
+pub(crate) fn row() -> Div {
+    div().flex().items_center()
+}
+pub(crate) fn column() -> Div {
+    div().flex().flex_col()
+}
+pub(crate) fn divider() -> Div {
+    div().h(px(1.)).w_full().flex_none().bg(rgba(LINE))
+}
+
+pub(crate) struct Ui<'a, 'b> {
+    pub(crate) model: &'a AppModel,
+    pub(crate) cx: &'a Context<'b, Meridian>,
+    pub(crate) inert: bool,
+    pub(crate) short: bool,
+}
+
+impl Ui<'_, '_> {
+    pub(crate) fn fit(&self, standard: f32, compact: f32) -> gpui::Pixels {
+        px(if self.short { compact } else { standard })
+    }
+
+    pub(crate) fn highlight(&self, id: &'static str) -> f32 {
+        0.45 * self.model.value(Key::Hover(id)) + 0.55 * self.model.value(Key::Press(id))
+    }
+
+    pub(crate) fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: Action,
+    ) -> Stateful<Div> {
+        let control = row().id(id).justify_center();
+        if self.inert {
+            return control;
+        }
+        let cx = self.cx;
+        control
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(label)
+            .accessibility_id(id)
+            .focus_visible(|s| s.bg(rgba(0x194b_b721)).text_color(rgb(COBALT)))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.model.feedback(Key::Hover(id), *over);
+                if !over {
+                    this.model.feedback(Key::Press(id), false);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.model.feedback(Key::Press(id), true);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.model.feedback(Key::Press(id), false);
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(action, window, cx)))
+    }
+}
+
+pub(crate) struct GlassCard;
+impl GlassCard {
+    const ROW_INSET: f32 = 23.;
+
+    pub(crate) fn panel() -> Div {
+        column()
+            .relative()
+            .flex_none()
+            .w_full()
+            .child(Surface::glass(0.32).layer(18.))
+    }
+
+    pub(crate) fn group(rows: impl IntoIterator<Item = Div>) -> Div {
+        let mut card = Self::panel();
+        for (i, item) in rows.into_iter().enumerate() {
+            if i > 0 {
+                card = card.child(div().mx(px(Self::ROW_INSET)).child(divider()));
+            }
+            card = card.child(item);
+        }
+        card
+    }
+}
+
+pub(crate) struct CatalogHeader;
+impl CatalogHeader {
+    pub(crate) fn render(ui: &Ui<'_, '_>, page: Page, description: &'static str) -> Div {
+        column()
+            .flex_none()
+            .gap(ui.fit(6., 4.))
+            .mb(ui.fit(21., 12.))
+            .child(display(page.title(), if ui.short { 29. } else { 35. }))
+            .child(
+                div()
+                    .text_color(rgb(GRAPHITE))
+                    .text_size(px(14.))
+                    .line_height(px(21.))
+                    .child(description),
+            )
+            .child(div().mt(ui.fit(13., 5.)).child(divider()))
+    }
+}
+
+pub(crate) fn field(
+    ui: &Ui<'_, '_>,
+    title: &'static str,
+    detail: &'static str,
+    control: impl IntoElement,
+) -> Div {
+    row()
+        .justify_between()
+        .min_h(ui.fit(78., 64.))
+        .px(px(GlassCard::ROW_INSET))
+        .gap(px(12.))
+        .child(
+            column().flex_1().gap(px(4.)).child(label(title)).child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .child(detail),
+            ),
+        )
+        .child(control)
+}
+
+pub(crate) struct ToggleSwitch;
+impl ToggleSwitch {
+    pub(crate) fn render(
+        ui: &Ui<'_, '_>,
+        setting: Setting,
+        title: &'static str,
+        detail: &'static str,
+    ) -> Div {
+        let action = Action::Toggle(setting);
+        let enabled = ui.model.enabled(setting);
+        let t = ui.model.value(Key::Switch(setting));
+        let id = match setting {
+            Setting::Mica => "mica",
+            Setting::Motion => "motion",
+            Setting::Grain => "grain",
+            Setting::Proxy => "proxy-demo",
+        };
+        let hover = ui.highlight(id);
+        let track = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let color = mix(0xde_dfe1, COBALT, t).blend(rgb(INK).alpha(hover * 0.13));
+                window.paint_quad(fill(bounds, color).corner_radii(px(14.)));
+                let thumb = Bounds::new(
+                    bounds.origin + point(px(3. + 19. * t), px(3.)),
+                    size(px(22.), px(22.)),
+                );
+                window.paint_drop_shadows(
+                    thumb,
+                    Corners::all(px(11.)),
+                    &[BoxShadow::new(px(0.), px(1.), rgba(0x1317_2140).into())
+                        .blur_radius(px(2.5))],
+                );
+                window.paint_quad(fill(thumb, rgb(WHITE)).corner_radii(px(11.)));
+            },
+        )
+        .w(px(47.))
+        .h(px(28.));
+        let switch = ui
+            .button(id, title, action)
+            .role(Role::Switch)
+            .aria_toggled(enabled.into())
+            .aria_description(detail)
+            .w(px(51.))
+            .h(px(38.))
+            .flex_none()
+            .child(track);
+        field(ui, title, detail, switch)
+    }
+}
+
+pub(crate) struct SegmentedControl;
+impl SegmentedControl {
+    pub(crate) fn render(ui: &Ui<'_, '_>) -> Div {
+        const CELL: f32 = 58.;
+        let x = ui.model.value(Key::Segment) * CELL;
+        row()
+            .relative()
+            .flex_none()
+            .h(px(36.))
+            .p(px(3.))
+            .child(
+                Surface {
+                    edge: rgba(LINE),
+                    ..Surface::flat(rgba(0x403b_3710))
+                }
+                .layer(11.),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(x + 3.))
+                    .h(px(30.))
+                    .w(px(CELL))
+                    .child(Surface::glass(0.85).layer(9.)),
+            )
+            .children(Route::ALL.map(|route| {
+                let selected = route == ui.model.route;
+                let action = Action::Select(route);
+                ui.button(route.catalog(), route.title(), action)
+                    .role(Role::RadioButton)
+                    .aria_toggled(selected.into())
+                    .w(px(CELL))
+                    .h(px(30.))
+                    .text_size(px(13.))
+                    .text_color(if selected {
+                        rgb(COBALT)
+                    } else {
+                        mix(GRAPHITE, COBALT, ui.highlight(route.catalog()))
+                    })
+                    .child(route.title())
+            }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ActionButton {
+    Primary,
+    Secondary,
+    Ghost,
+    Destructive,
+}
+impl ActionButton {
+    pub(crate) fn render(
+        self,
+        ui: &Ui<'_, '_>,
+        title: &'static str,
+        action: Action,
+    ) -> Stateful<Div> {
+        let hover = ui.highlight(title);
+        let (surface, color) = match self {
+            Self::Primary => (
+                Surface {
+                    light: 0.16,
+                    elevation: 0.5,
+                    ..Surface::flat(mix(COBALT, 0x09_2559, hover * 0.48))
+                },
+                WHITE,
+            ),
+            Self::Secondary => (
+                Surface {
+                    fill: mix(WHITE, 0xd4_e1ff, hover).into(),
+                    ..Surface::glass(0.38)
+                },
+                GRAPHITE,
+            ),
+            Self::Ghost => (Surface::flat(rgb(COBALT).alpha(hover * 0.12)), COBALT),
+            Self::Destructive => (
+                Surface {
+                    edge: rgb(RED).alpha(0.16),
+                    ..Surface::flat(rgb(RED).alpha(0.035 + hover * 0.12))
+                },
+                RED,
+            ),
+        };
+        ui.button(title, title, action)
+            .relative()
+            .h(px(35.))
+            .min_w(px(88.))
+            .px(px(16.))
+            .flex_none()
+            .child(surface.layer(10.))
+            .text_size(px(13.))
+            .text_color(rgb(color))
+            .child(if action == Action::Refresh {
+                match ui.model.notice {
+                    Some(Notice::Refreshed) => "已刷新",
+                    Some(Notice::Refreshing) => "刷新中",
+                    _ => title,
+                }
+            } else {
+                title
+            })
+    }
+}
+
+pub(crate) struct StatusPill;
+impl StatusPill {
+    pub(crate) fn render(ui: &Ui<'_, '_>) -> Stateful<Div> {
+        let endpoint = ui.model.snapshot.endpoint();
+        let available = endpoint.is_some();
+        let label = if available {
+            "复制代理地址"
+        } else {
+            "刷新连接状态"
+        };
+        let hover = ui.highlight("endpoint");
+        let text = if ui.model.notice == Some(Notice::Copied) {
+            "已复制".to_owned()
+        } else {
+            endpoint.unwrap_or_else(|| "未连接".to_owned())
+        };
+        ui.button("endpoint", label, Action::Endpoint)
+            .relative()
+            .gap(px(8.))
+            .px(px(12.))
+            .h(px(28.))
+            .min_w(px(if available { 148. } else { 96. }))
+            .child(
+                Surface {
+                    edge: rgb(INK).alpha(0.08 + hover * 0.1),
+                    ..Surface::glass(0.28 + hover)
+                }
+                .layer(10.),
+            )
+            .child(div().size(px(7.)).rounded_full().bg(rgb(if available {
+                COBALT
+            } else {
+                MUTED
+            })))
+            .child(number(text, 13.).text_color(rgb(GRAPHITE)))
+    }
+}
+
+pub(crate) fn section(label: &str) -> Div {
+    catalog(label).text_color(rgb(MUTED))
+}

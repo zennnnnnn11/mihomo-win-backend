@@ -1,10 +1,10 @@
-# Windows backend architecture
+# Windows backend and Meridian architecture
 
 Milestones 1–6 implement the contract, Windows adapters, config compiler, controller, updater, elevated service, user-session backend and CLI for mihomo v1.19.36 on Rust 1.101, edition 2024. SM-1 through SM-3 add remote subscription fetching, profile synthesis and scheduled refreshes in the user session.
 
 ## Dependency graph
 
-Rows list direct runtime dependencies within the workspace without the `mihomo-` prefix. A GUI links only `backend`. IPC separates the user session from the `LocalSystem` service.
+Rows list direct runtime dependencies within the workspace without the `mihomo-` prefix. Meridian uses `backend` for all network and service operations. The only direct platform call in the GUI reads the Windows animation preference. IPC separates the user session from the `LocalSystem` service.
 
 | Crate | Depends on | Owns |
 | --- | --- | --- |
@@ -18,12 +18,37 @@ Rows list direct runtime dependencies within the workspace without the `mihomo-`
 | `service` | contract, platform, config, controller, updater | SCM executable, authorization, serialized supervision, privileged operations |
 | `backend` | contract, platform, config, subscription | User-session façade, RPC client, profiles, durable subscriptions, scheduled refresh and reload, proxy ownership, autostart |
 | `ctl` | backend | Headless CLI using the public façade, including subscription management and batch reports |
+| `app` | backend, platform | Meridian, the unprivileged GPUI desktop client and isolated preview |
 
 Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
 
 The [workspace Cargo configuration](../.cargo/config.toml) sets `-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. This links the C runtime into the binaries and test harnesses so deployment does not require a separately installed VC++ Redistributable (W-012).
 
 The [release profile](../Cargo.toml) uses optimization level 3, thin LTO, one codegen unit and symbol stripping. It retains Rust's default panic unwinding so cleanup guards can run during unwinding.
+
+## Meridian desktop client (F1)
+
+Use `cargo run -p mihomo-app -- --preview` or `target\release\mihomo-app.exe --preview` on the development host. The release executable uses the Windows GUI subsystem. Unrecognized arguments fail before backend initialization. Reserve **live mode** (no arguments) for a configured installation or the Windows VM under W-005. Opening a live backend can recover a proxy journal. Its monitor can apply existing preferences and refresh due subscriptions.
+
+### Ownership and data flow
+
+1. [main.rs](../crates/app/src/main.rs) owns the GPUI event loop and [BackendBridge](../crates/app/src/bridge.rs). The bridge owns a dedicated Tokio runtime with two worker threads. It runs a single service implementation chosen at launch. Preview emits fixed in-memory data and never discovers paths, opens a backend, registers a monitor or starts a core.
+2. Live mode discovers the installed configuration, acquires the shared `MihomoBackend` instance through `Backend::open`, calls `start_monitor` once and awaits `backend_state().changed()`. The monitor owns recovery and reconnect timing. A new state or shutdown can interrupt a pending version request. Opening failures leave the shell usable with a retry action. Normal close joins the worker after `Application::run` returns and awaits `shutdown(false)` to release session resources and restore owned proxy settings while leaving the core running.
+3. Two Tokio watch channels carry the latest request and snapshot. Refreshes coalesce. [Meridian](../crates/app/src/shell.rs) holds a foreground GPUI task that awaits changes, copies the DTO out of the watch guard, updates a weak entity and notifies the view. The UI never blocks on a pipe, reads backend files, polls for state or runs Tokio on the window thread. Only the confirmed active port of a ready backend appears as a copyable address. Missing quota and version data stay unknown. The live snapshot omits potentially large node and rule lists, credentials and provider URLs.
+4. [AppModel](../crates/app/src/model.rs) owns navigation, transient feedback, appearance choices and motion tracks. [Pages](../crates/app/src/pages.rs) provides overview and preferences plus editorial placeholders for proxies, profiles, rules and activity. Routing and proxy controls demonstrate local state only, including in live mode. The reset button restores this session's appearance and demo choices. The address pill copies a known endpoint or requests a refresh. Tab and Shift+Tab move focus. GPUI maps Enter and Space to focused controls.
+
+### Rendering
+
+- [Theme](../crates/app/src/theme.rs), [typography](../crates/app/src/typography.rs), [icons](../crates/app/src/icons.rs) and [components](../crates/app/src/components.rs) define shared colors, Windows font stacks, vector marks and interaction styles. The sidebar narrows below 920 logical pixels. Pages use compact spacing below 640 logical pixels in height, retain a scroll fallback and cap their reading width on larger displays.
+- [Squircle](../crates/app/src/squircle.rs) maps a normalized G2 corner to each quadrant. Each shoulder starts with three collinear control points and meets a central arc approximation at matching tangent and curvature. The maximum reach is half the shorter edge. A translucent gradient, one-device-pixel contour and inset glint sit over two native soft shadows. Cards inset their content and dividers because GPUI uses rectangular content masks. Switch capsules, circular thumbs and status dots intentionally use native circular primitives.
+- [Grain](../crates/app/src/grain.rs) owns one deterministic neutral 128 × 128 tile per window. A cached child view places atlas sprites at device resolution and crops edge tiles. Repainting a changed viewport may rebuild sprite placement. Animation never regenerates the noise bytes.
+- [Motion](../crates/app/src/motion.rs) samples one monotonic timestamp per render. Micro interactions and quota progress use quintic deceleration, controls use a critically damped analytic spring, and page opacity and translation use a quintic smoothstep. Retargeting samples the in-flight value. The outgoing page has no action listeners. The clock requests one frame only while any track is active. A cancellable one-shot clears copy and refresh confirmations. The Windows animation setting is sampled at startup and activation. Either system or local disablement settles every track immediately.
+
+### Verification
+
+`cargo test --workspace` covers model, bridge, grain, motion and geometry without opening a desktop window. On an interactive Windows desktop, run `cargo test -p mihomo-app --features visual-tests preview_frames` for the optional [D3D11 test](../crates/app/src/visual_tests.rs). It dispatches GPUI events in a hidden preview window at 1080 × 710 and 760 × 550 logical pixels and checks scene readback and frame scheduling. Set `MERIDIAN_FRAME_DIR` to an existing scratch directory to keep the PNGs. The opt-in feature keeps GPUI test support out of ordinary builds.
+
+In the VM, use preview first. Check title dragging, resize borders, maximize hover, restore, minimize and close. Compare Mica with opaque on a colored desktop, toggle grain and motion, and check keyboard navigation. Then check live startup with the service absent and present, recovery, confirmed listener display and shutdown. D3D readback excludes desktop composition and native non-client behavior.
 
 ## Privilege boundary
 
