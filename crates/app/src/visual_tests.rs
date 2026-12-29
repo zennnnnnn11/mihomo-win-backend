@@ -1,5 +1,6 @@
 //! Opt in on a graphical Windows session. Render only our hidden D3D target.
 //! Set `MERIDIAN_FRAME_DIR` to an existing directory to retain PNGs for review.
+mod drawers;
 use crate::{
     BackendBridge,
     desktop::Desktop,
@@ -7,6 +8,7 @@ use crate::{
     shell::Meridian,
     workspace::{Strip, Task},
 };
+use drawers::{review_assets, review_profiles, search_input};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, MouseDownEvent, MouseUpEvent, PlatformInput, Window,
     WindowHandle, point, px, size,
@@ -75,117 +77,82 @@ async fn review(
         })?;
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
+            Page::Proxies => {}
             Page::Activity => review_activity(handle, cx)?,
             Page::Rules => {
                 review_wheel(handle, page, compact, cx)?;
                 review_rules(handle, cx)?;
             }
-            Page::Profiles => review_profiles(handle, cx)?,
-            Page::Overview => review_wheel(handle, page, compact, cx)?,
-            _ => {}
-        }
-        if page == Page::Preferences {
-            raw.update(cx, |_, w, cx| {
-                click(
-                    w,
-                    cx,
-                    if compact { 688. } else { 972. },
-                    if compact { 338. } else { 420. },
-                );
-            })?;
-            handle.update(cx, |view, _, _| assert!(view.model.advanced))?;
-            capture(handle, "Advanced", cx)?;
-            for (name, y) in [
-                ("Listener", 450.),
-                ("Windows", 885.),
-                ("Appearance", 1400.),
-                ("Core", 2200.),
-            ] {
-                handle.update(cx, |view, _, cx| {
-                    assert!(view.scroll.preferences.handle().max_offset().y > px(800.));
-                    view.scroll
-                        .preferences
-                        .handle()
-                        .set_offset(point(px(0.), px(-y)));
-                    cx.notify();
-                })?;
-                capture(handle, name, cx)?;
+            Page::Profiles => {
+                drawers::viewer(handle, cx).await?;
+                review_profiles(handle, cx)?;
             }
-            review_assets(handle, cx)?;
-            handle.update(cx, |view, w, cx| {
-                view.scroll
-                    .preferences
-                    .handle()
-                    .set_offset(point(px(0.), px(-850.)));
-                view.activate(Action::Drawer(true), w, cx);
-                view.model.notice = None;
-                assert!(view.model.drawer());
-            })?;
-            capture(handle, "Loopback", cx)?;
-            search_input(handle, cx)?;
-            raw.update(cx, |_, w, cx| click(w, cx, 74., 170.))?;
-            handle.update(cx, |view, w, cx| {
-                assert!(!view.model.drawer());
-                assert_eq!(view.model.page, Page::Preferences);
-                view.activate(Action::Advanced, w, cx);
-                view.scroll
-                    .preferences
-                    .handle()
-                    .set_offset(point(px(0.), px(0.)));
-            })?;
+            Page::Overview => review_wheel(handle, page, compact, cx)?,
+            Page::Preferences => review_preferences(handle, compact, cx).await?,
         }
     }
     Ok(())
 }
-fn review_assets(
+async fn review_preferences(
     handle: WindowHandle<Meridian>,
+    compact: bool,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::model::Form;
-    use mihomo_backend::update::{UpdateProgress, UpdateStage};
-
-    handle.update(cx, |view, w, cx| {
-        view.fields
-            .mrs
-            .update(cx, |field, cx| field.reset("rules/example.mrs".into(), cx));
-        view.activate(Action::Save(Form::Mrs), w, cx);
-        assert!(view.model.pending.is_none());
-        assert!(view.model.notice.is_some());
-        view.model.notice = None;
-        view.scroll.preferences.handle().scroll_to_bottom();
-        cx.notify();
+    let raw = AnyWindowHandle::from(handle);
+    raw.update(cx, |_, w, cx| {
+        click(
+            w,
+            cx,
+            if compact { 688. } else { 972. },
+            if compact { 338. } else { 420. },
+        );
     })?;
-    capture(handle, "MrsInvalid", cx)?;
-    handle.update(cx, |view, _, cx| {
-        view.fields
-            .mrs
-            .update(cx, |field, cx| field.reset("geosite-cn".into(), cx));
-        if let Ok(crate::bridge::Command::TriggerUpdate(asset)) =
-            view.fields.validate(Form::Mrs, cx)
-            && let Some(total_bytes) = std::num::NonZeroU64::new(100)
-        {
-            view.model.snapshot.update = Some(UpdateProgress {
-                asset,
-                stage: UpdateStage::Downloading {
-                    received_bytes: 50,
-                    total_bytes,
-                },
-            });
+    handle.update(cx, |view, _, _| assert!(view.model.advanced))?;
+    capture(handle, "Advanced", cx)?;
+    for (name, y) in [
+        ("Listener", 450.),
+        ("Windows", 885.),
+        ("DnsTools", 1140.),
+        ("Appearance", 1400.),
+        ("Core", 2200.),
+    ] {
+        handle.update(cx, |view, _, cx| {
+            assert!(view.scroll.preferences.handle().max_offset().y > px(800.));
+            view.scroll
+                .preferences
+                .handle()
+                .set_offset(point(px(0.), px(-y)));
+            cx.notify();
+        })?;
+        capture(handle, name, cx)?;
+        if name == "DnsTools" {
+            drawers::dns(handle, cx).await?;
         }
-        assert!(view.model.snapshot.update.is_some());
-        view.scroll.preferences.handle().scroll_to_bottom();
-        cx.notify();
+    }
+    review_assets(handle, cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.scroll
+            .preferences
+            .handle()
+            .set_offset(point(px(0.), px(-850.)));
+        view.activate(Action::Drawer(true), w, cx);
+        view.model.notice = None;
+        assert!(view.model.drawer());
     })?;
-    capture(handle, "MrsProgress", cx)?;
-    handle.update(cx, |view, _, cx| {
-        view.model.snapshot.update = None;
-        view.fields
-            .mrs
-            .update(cx, |field, cx| field.reset(String::new(), cx));
+    capture(handle, "Loopback", cx)?;
+    search_input(handle, cx)?;
+    raw.update(cx, |_, w, cx| click(w, cx, 74., 170.))?;
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer());
+        assert_eq!(view.model.page, Page::Preferences);
+        view.activate(Action::Advanced, w, cx);
+        view.scroll
+            .preferences
+            .handle()
+            .set_offset(point(px(0.), px(0.)));
     })?;
     Ok(())
 }
-
 fn review_wheel(
     handle: WindowHandle<Meridian>,
     page: Page,
@@ -226,41 +193,6 @@ fn review_wheel(
                 "{page:?} {delta:?}"
             );
         }
-    })?;
-    Ok(())
-}
-
-fn review_profiles(
-    handle: WindowHandle<Meridian>,
-    cx: &mut AsyncApp,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let raw = AnyWindowHandle::from(handle);
-    handle.update(cx, |view, w, cx| {
-        view.activate(Action::Desk(Task::Import), w, cx);
-        assert!(view.model.drawer());
-    })?;
-    capture(handle, "ImportSheet", cx)?;
-    raw.update(cx, |_, w, cx| {
-        click(w, cx, f32::from(w.viewport_size().width) - 80., 92.);
-    })?;
-    handle.update(cx, |view, _, _| assert!(view.model.drawer()))?;
-    raw.update(cx, |_, w, cx| click(w, cx, 90., 180.))?;
-    handle.update(cx, |view, w, cx| {
-        assert!(!view.model.drawer());
-        assert_eq!(view.model.page, Page::Profiles);
-        view.activate(Action::Desk(Task::Edit(0)), w, cx);
-    })?;
-    capture(handle, "EditSheet", cx)?;
-    let escape = gpui::Keystroke::parse("escape")?;
-    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
-    handle.update(cx, |view, w, cx| {
-        assert!(!view.model.drawer());
-        view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
-        assert_eq!(view.model.desk.tab, 1);
-    })?;
-    capture(handle, "Override", cx)?;
-    handle.update(cx, |view, w, cx| {
-        view.activate(Action::Desk(Task::Strip(Strip::Tab, 0)), w, cx);
     })?;
     Ok(())
 }
@@ -321,29 +253,6 @@ fn review_activity(
     handle.update(cx, |view, window, cx| {
         view.activate(Action::Desk(Task::Strip(Strip::Activity, 0)), window, cx);
     })?;
-    Ok(())
-}
-fn search_input(
-    handle: WindowHandle<Meridian>,
-    cx: &mut AsyncApp,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let raw = AnyWindowHandle::from(handle);
-    for (keys, expected) in [
-        (&["x", "b", "o", "x"][..], "xbox"),
-        (&["shift-left", "backspace"][..], "xbo"),
-        (&["ctrl-a", "backspace"][..], ""),
-    ] {
-        for key in keys {
-            let key = gpui::Keystroke::parse(key)?;
-            raw.update(cx, |_, w, cx| {
-                assert!(w.dispatch_keystroke(key, cx));
-                w.draw(cx).clear(cx);
-            })?;
-        }
-        handle.update(cx, |view, _, cx| {
-            assert_eq!(view.fields.search.read(cx).text(), expected);
-        })?;
-    }
     Ok(())
 }
 fn capture(

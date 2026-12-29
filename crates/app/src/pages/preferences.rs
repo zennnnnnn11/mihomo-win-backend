@@ -197,9 +197,14 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
         ),
         field(
             ui,
-            "解析缓存",
-            "清除内核中的缓存记录",
+            "DNS 解析",
+            "查询记录与清理缓存",
             row()
+                .child(ActionButton::Secondary.render(
+                    ui,
+                    "DNS 诊断",
+                    Action::Inspect(crate::diagnostics::Operation::Dns),
+                ))
                 .child(ActionButton::Ghost.render(ui, "清空 DNS", Action::FlushDns))
                 .child(ActionButton::Ghost.render(ui, "清空 FakeIP", Action::FlushFakeip)),
         ),

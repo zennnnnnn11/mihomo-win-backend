@@ -1,6 +1,6 @@
 use crate::policy::DelayProbe;
 use mihomo_contract::{
-    controller::{Rule, RuleChange},
+    controller::{Rule, RuleChange, valid_dns},
     ipc::{ErrorCode as Error, Request, Response},
 };
 use mihomo_controller::{Client, Connector, ControllerError};
@@ -14,19 +14,6 @@ fn check_rules(current: &[Rule], changes: &[RuleChange]) -> Result<(), Error> {
         return Err(Error::InvalidRequest);
     }
     Ok(())
-}
-
-fn valid_dns(name: &str) -> bool {
-    let name = name.strip_suffix('.').unwrap_or(name);
-    name.len() <= 253
-        && name.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
 }
 
 fn map_error(err: &ControllerError) -> Error {

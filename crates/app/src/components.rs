@@ -268,7 +268,7 @@ impl SegmentedControl {
             |i| Action::Desk(crate::workspace::Task::Strip(s, i)),
         )
     }
-    fn buttons(
+    pub(crate) fn buttons(
         ui: &Ui<'_, '_>,
         titles: &'static [&'static str],
         cell: f32,

@@ -8,6 +8,8 @@ use gpui::{App, AppContext, Context, Entity, Window};
 use mihomo_backend::Settings;
 
 pub(crate) struct Fields {
+    pub(crate) domain: Entity<TextField>,
+    pub(crate) viewer_focus: gpui::FocusHandle,
     pub(crate) mrs: Entity<TextField>,
     pub(crate) rules: Entity<TextField>,
     pub(crate) connections: Entity<TextField>,
@@ -76,12 +78,30 @@ impl Fields {
             e.secret();
             e
         });
+        let viewer_focus = cx.focus_handle();
+        let domain = cx.new(|cx| TextField::new("输入域名 · example.org", w, cx));
+        cx.observe(&domain, |view, field, cx| {
+            if let crate::model::Overlay::Dns(lookup) = &mut view.model.overlay {
+                if lookup
+                    .submitted
+                    .as_deref()
+                    .is_some_and(|name| name != field.read(cx).text())
+                {
+                    lookup.invalidate();
+                    view.cancel_read();
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let mut field = |hint| {
             let e = cx.new(|cx| TextField::new(hint, w, cx));
             cx.observe(&e, |_, _, cx| cx.notify()).detach();
             e
         };
         Self {
+            viewer_focus,
+            domain,
             rules,
             connections,
             logs,

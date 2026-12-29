@@ -378,3 +378,15 @@ GPUI Windows reports minimization and restoration through a deferred visibility 
 ### G-033 — Filtered row positions expire on catalog replacement
 
 A virtualized Rules row uses a position in a cached filter. Its controller index comes from the source rule. Build a single patch from the full filtered set at click time and keep the source `Arc` with the request. If a scheduled subscription reload replaces the catalog before the write runs, reject the stale request even when every numeric index still exists. Publish a changed table only after backend success so the filtered rows, counts and switches advance together.
+
+### G-034 — Profile previews can fail independently of raw reads
+
+`Backend::compile_preview` uses saved settings and overrides before the service injects its private controller configuration. An invalid override or policy violation can block compilation even when the original file is readable. Issue independent reads for the two tabs. Both calls are synchronous, so compile and index the text on the bridge worker. A drawer-owned one-shot keeps credentials and large documents out of desktop snapshots, completion messages and tray state. Closing the drawer drops the receiver. A synchronous compile already in progress may finish, but its result is discarded.
+
+### G-035 — Horizontal scrolling in a virtualized YAML document
+
+GPUI 0.3.0 measures a sample item in `uniform_list`. A short first line can hide the horizontal range needed by later lines. Give each row the indexed document width, enable `ListHorizontalSizingBehavior::Unconstrained` before binding the hidden overflow region (G-030), and offset the line numbers against horizontal movement. Virtualizing rows alone still shapes an entire single-line blob. Sparse UTF-8 checkpoints bound the fragment shaped per visible row while preserving the original text and line endings for explicit copy.
+
+### G-036 — DNS validation and reply lifetime
+
+The controller accepts underscores and a single trailing root dot. The shared `controller::valid_dns` checks ASCII labels and byte lengths so the UI and service agree even for SRV names. Only submit Enter from a focused field outside IME composition. Changing the input, record type or core state invalidates the previous result. A completed lookup can carry a nonzero RCODE or return zero answers with NOERROR. Preserve both distinctions and the numeric type of each answer, which may differ from the requested type.

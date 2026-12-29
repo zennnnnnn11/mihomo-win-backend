@@ -133,6 +133,7 @@ impl Preview {
     fn apply(&mut self, c: Command) -> Outcome {
         let s = &mut self.0;
         match c {
+            Command::Inspect(request) => request.preview(s),
             Command::SetRulesDisabled { source, changes } => {
                 s.rules = super::revised_rules(&s.rules, &source, &changes)?;
             }

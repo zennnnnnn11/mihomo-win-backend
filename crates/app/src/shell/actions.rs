@@ -41,7 +41,15 @@ impl Meridian {
         }
     }
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.model.overlay = Overlay::Closed;
+        self.cancel_read();
+        self.model.reset_overlay();
+        self.model.desk.edit = None;
+        self.fields
+            .domain
+            .update(cx, |field, cx| field.reset(String::new(), cx));
+        self.fields
+            .search
+            .update(cx, |field, cx| field.reset(String::new(), cx));
         self.model.desk.error = None;
         self.fields
             .url

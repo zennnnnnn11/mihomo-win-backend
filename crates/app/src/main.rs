@@ -5,6 +5,7 @@
 mod bridge;
 mod components;
 mod desktop;
+mod diagnostics;
 mod fields;
 mod grain;
 mod icons;

@@ -154,6 +154,17 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
             .child(
                 row()
                     .gap(px(6.))
+                    .child(
+                        Button::Ghost
+                            .render_in(
+                                ui,
+                                i,
+                                "查看",
+                                Action::Inspect(crate::diagnostics::Operation::View(i)),
+                            )
+                            .min_w(px(58.))
+                            .px(px(10.)),
+                    )
                     .child(button(Button::Ghost, "编辑", Task::Edit(i)))
                     .child(button(Button::Destructive, "删除", Task::Remove(i))),
             )

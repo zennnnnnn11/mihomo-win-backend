@@ -1,0 +1,214 @@
+use super::*;
+use crate::{
+    diagnostics::{Load, Operation as Op, Source},
+    model::Overlay,
+};
+
+type Check = Result<(), Box<dyn std::error::Error>>;
+
+async fn read(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    let task = handle
+        .update(cx, |view, _, _| view.read_task.take())?
+        .ok_or("no pending drawer read")?;
+    task.await;
+    Ok(())
+}
+
+pub(super) async fn viewer(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    for (op, frame) in [
+        (Op::View(0), "ConfigEffective"),
+        (Op::Source(Source::Raw), "ConfigRaw"),
+    ] {
+        handle.update(cx, |view, w, cx| view.activate(Action::Inspect(op), w, cx))?;
+        read(handle, cx).await?;
+        capture(handle, frame, cx)?;
+        handle.update(cx, |view, _, _| {
+            assert!(view.model.pending.is_none());
+            assert!(
+                matches!(&view.model.overlay,Overlay::Viewer(v) if matches!(v.data,Load::Ready(_)))
+            );
+            let limit = view.scroll.inspection.handle().max_offset();
+            assert!(limit.y > px(0.), "{frame} {limit:?}");
+        })?;
+    }
+    let raw = AnyWindowHandle::from(handle);
+    raw.update(cx, |_, w, cx| {
+        let position = point(w.viewport_size().width - px(240.), px(310.));
+        w.simulate_mouse_move(position, cx);
+        w.dispatch_event(
+            PlatformInput::Scroll(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(-90.), px(-600.))),
+                ..Default::default()
+            }),
+            cx,
+        );
+        w.draw(cx).clear(cx);
+    })?;
+    handle.update(cx, |view, _, _| {
+        let scroll = view.scroll.inspection.handle();
+        assert!(
+            scroll.offset().x < px(0.) && scroll.offset().y < px(0.),
+            "offset {:?} max {:?}",
+            scroll.offset(),
+            scroll.max_offset()
+        );
+    })?;
+    capture(handle, "ConfigScrolled", cx)?;
+    let escape = gpui::Keystroke::parse("escape")?;
+    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer());
+        view.activate(Action::Inspect(Op::View(0)), w, cx);
+        assert!(view.read_task.is_some());
+        view.activate(Action::Navigate(Page::Overview), w, cx);
+        assert!(!view.model.drawer() && view.read_task.is_none());
+        view.activate(Action::Navigate(Page::Profiles), w, cx);
+    })?;
+    Ok(())
+}
+
+pub(super) async fn dns(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    let raw = AnyWindowHandle::from(handle);
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Inspect(Op::Dns), w, cx);
+        view.fields
+            .domain
+            .update(cx, |field, cx| field.reset("bad..name".into(), cx));
+        view.activate(Action::Inspect(Op::Query), w, cx);
+        assert!(view.read_task.is_none());
+    })?;
+    for (host, frame, count) in [
+        ("example.org", "DnsAnswers", 8),
+        ("missing.invalid", "DnsMissing", 0),
+    ] {
+        handle.update(cx, |view, _, cx| {
+            view.fields
+                .domain
+                .update(cx, |field, cx| field.reset(host.into(), cx));
+        })?;
+        let enter = gpui::Keystroke::parse("enter")?;
+        raw.update(cx, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            assert!(w.dispatch_keystroke(enter, cx));
+        })?;
+        read(handle, cx).await?;
+        capture(handle, frame, cx)?;
+        handle.update(cx,|view,_,_| {
+            assert!(matches!(&view.model.overlay,Overlay::Dns(d) if matches!(&d.data,Load::Ready(result) if result.answers.len() == count)));
+        })?;
+    }
+    raw.update(cx, |_, w, cx| click(w, cx, 80., 180.))?;
+    handle.update(cx, |view, _, cx| {
+        assert!(!view.model.drawer());
+        assert_eq!(view.fields.domain.read(cx).text(), "");
+    })?;
+    Ok(())
+}
+pub(super) fn review_assets(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::model::Form;
+    use mihomo_backend::update::{UpdateProgress, UpdateStage};
+
+    handle.update(cx, |view, w, cx| {
+        view.fields
+            .mrs
+            .update(cx, |field, cx| field.reset("rules/example.mrs".into(), cx));
+        view.activate(Action::Save(Form::Mrs), w, cx);
+        assert!(view.model.pending.is_none());
+        assert!(view.model.notice.is_some());
+        view.model.notice = None;
+        view.scroll.preferences.handle().scroll_to_bottom();
+        cx.notify();
+    })?;
+    capture(handle, "MrsInvalid", cx)?;
+    handle.update(cx, |view, _, cx| {
+        view.fields
+            .mrs
+            .update(cx, |field, cx| field.reset("geosite-cn".into(), cx));
+        if let Ok(crate::bridge::Command::TriggerUpdate(asset)) =
+            view.fields.validate(Form::Mrs, cx)
+            && let Some(total_bytes) = std::num::NonZeroU64::new(100)
+        {
+            view.model.snapshot.update = Some(UpdateProgress {
+                asset,
+                stage: UpdateStage::Downloading {
+                    received_bytes: 50,
+                    total_bytes,
+                },
+            });
+        }
+        assert!(view.model.snapshot.update.is_some());
+        view.scroll.preferences.handle().scroll_to_bottom();
+        cx.notify();
+    })?;
+    capture(handle, "MrsProgress", cx)?;
+    handle.update(cx, |view, _, cx| {
+        view.model.snapshot.update = None;
+        view.fields
+            .mrs
+            .update(cx, |field, cx| field.reset(String::new(), cx));
+    })?;
+    Ok(())
+}
+
+pub(super) fn review_profiles(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = AnyWindowHandle::from(handle);
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Import), w, cx);
+        assert!(view.model.drawer());
+    })?;
+    capture(handle, "ImportSheet", cx)?;
+    raw.update(cx, |_, w, cx| {
+        click(w, cx, f32::from(w.viewport_size().width) - 80., 92.);
+    })?;
+    handle.update(cx, |view, _, _| assert!(view.model.drawer()))?;
+    raw.update(cx, |_, w, cx| click(w, cx, 90., 180.))?;
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer());
+        assert_eq!(view.model.page, Page::Profiles);
+        view.activate(Action::Desk(Task::Edit(0)), w, cx);
+    })?;
+    capture(handle, "EditSheet", cx)?;
+    let escape = gpui::Keystroke::parse("escape")?;
+    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer());
+        view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
+        assert_eq!(view.model.desk.tab, 1);
+    })?;
+    capture(handle, "Override", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::Tab, 0)), w, cx);
+    })?;
+    Ok(())
+}
+
+pub(super) fn search_input(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = AnyWindowHandle::from(handle);
+    for (keys, expected) in [
+        (&["x", "b", "o", "x"][..], "xbox"),
+        (&["shift-left", "backspace"][..], "xbo"),
+        (&["ctrl-a", "backspace"][..], ""),
+    ] {
+        for key in keys {
+            let key = gpui::Keystroke::parse(key)?;
+            raw.update(cx, |_, w, cx| {
+                assert!(w.dispatch_keystroke(key, cx));
+                w.draw(cx).clear(cx);
+            })?;
+        }
+        handle.update(cx, |view, _, cx| {
+            assert_eq!(view.fields.search.read(cx).text(), expected);
+        })?;
+    }
+    Ok(())
+}

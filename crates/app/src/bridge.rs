@@ -2,7 +2,9 @@
 //! are latest-value channels. No backend or file handles on the GPUI executor.
 pub(crate) mod catalog;
 mod fixtures;
+mod inspect;
 mod library;
+pub(crate) use inspect::Inspection;
 mod live;
 mod preview;
 pub(crate) mod samples;
@@ -198,6 +200,7 @@ impl Edit {
 }
 
 pub(crate) enum Command {
+    Inspect(Inspection),
     LoadRules,
     RefreshRules,
     SetRulesDisabled {

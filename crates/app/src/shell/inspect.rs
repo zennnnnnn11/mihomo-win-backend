@@ -1,0 +1,154 @@
+use super::Meridian;
+use crate::{
+    bridge::{Command, Inspection, State},
+    diagnostics::{self, Load, Lookup, Operation, Source, Viewer},
+    model::{Key, Overlay},
+    motion::Pace,
+};
+use gpui::{ClipboardItem, Context, Window};
+use tokio::sync::oneshot;
+
+impl Meridian {
+    pub(crate) fn cancel_read(&mut self) {
+        // Dropping the foreground task drops the receiver, including any
+        // unconsumed reply. An older lookup can never overwrite a new one.
+        self.read_task = None;
+        self.scroll.inspection.reset();
+    }
+
+    fn read<T: 'static>(
+        &mut self,
+        request: Inspection,
+        receiver: oneshot::Receiver<Result<T, &'static str>>,
+        apply: impl FnOnce(&mut Overlay, Load<T>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_read();
+        self.client.send(Command::Inspect(request));
+        self.read_task = Some(cx.spawn(async move |this, cx| {
+            let reply = receiver
+                .await
+                .unwrap_or(Err("后台连接不可用，请稍后重试。"));
+            let _ = this.update(cx, |view, cx| {
+                apply(&mut view.model.overlay, reply.into());
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_config(&mut self, source: Source, cx: &mut Context<Self>) {
+        let Overlay::Viewer(viewer) = &mut self.model.overlay else {
+            return;
+        };
+        let old = viewer.source;
+        if old == source && matches!(viewer.data, Load::Loading | Load::Ready(_)) {
+            return;
+        }
+        viewer.source = source;
+        viewer.data = Load::Loading;
+        let (tx, rx) = oneshot::channel();
+        let request = Inspection::Config(viewer.name.clone(), source, tx);
+        self.model.glide(
+            Key::Source,
+            Pace::Control,
+            f32::from(old == Source::Raw),
+            f32::from(source == Source::Raw),
+        );
+        self.read(
+            request,
+            rx,
+            move |overlay, data| {
+                if let Overlay::Viewer(viewer) = overlay
+                    && viewer.source == source
+                {
+                    viewer.data = data;
+                }
+            },
+            cx,
+        );
+    }
+
+    fn query(&mut self, cx: &mut Context<Self>) {
+        let Overlay::Dns(lookup) = &mut self.model.overlay else {
+            return;
+        };
+        let Some(name) = lookup.begin(
+            self.fields.domain.read(cx).text(),
+            self.model.snapshot.state == State::Running,
+        ) else {
+            return;
+        };
+        let kind = lookup.kind;
+        let (tx, rx) = oneshot::channel();
+        let request = Inspection::Dns(name, kind, tx);
+        self.read(
+            request,
+            rx,
+            move |overlay, data| {
+                if let Overlay::Dns(lookup) = overlay
+                    && lookup.kind == kind
+                {
+                    lookup.data = data;
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn inspect(&mut self, op: Operation, window: &mut Window, cx: &mut Context<Self>) {
+        match op {
+            Operation::View(index) => {
+                let Some(profile) = self.model.snapshot.library.get(index) else {
+                    return;
+                };
+                self.model.overlay = Overlay::Viewer(Viewer {
+                    name: profile.name.clone(),
+                    display: profile.display.clone(),
+                    source: Source::Effective,
+                    data: Load::Idle,
+                });
+                self.fields.viewer_focus.focus(window, cx);
+                self.load_config(Source::Effective, cx);
+            }
+            Operation::Source(source) => self.load_config(source, cx),
+            Operation::Dns => {
+                self.model.overlay = Overlay::Dns(Lookup::default());
+                self.fields.domain.read(cx).focus.clone().focus(window, cx);
+            }
+            Operation::Kind(kind) => {
+                if let Overlay::Dns(lookup) = &mut self.model.overlay
+                    && lookup.kind != kind
+                {
+                    lookup.kind = kind;
+                    lookup.invalidate();
+                    self.cancel_read();
+                }
+            }
+            Operation::Query => self.query(cx),
+            Operation::Copy | Operation::CopyAnswer(_) => {
+                let text = match &self.model.overlay {
+                    Overlay::Viewer(Viewer {
+                        data: Load::Ready(doc),
+                        ..
+                    }) => doc.text.clone(),
+                    Overlay::Dns(Lookup {
+                        data: Load::Ready(response),
+                        ..
+                    }) => {
+                        if let Operation::CopyAnswer(i) = op {
+                            let Some(record) = response.answers.get(i) else {
+                                return;
+                            };
+                            diagnostics::answer(record)
+                        } else {
+                            diagnostics::report(response)
+                        }
+                    }
+                    _ => return,
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.report("已复制到剪贴板", cx);
+            }
+        }
+    }
+}

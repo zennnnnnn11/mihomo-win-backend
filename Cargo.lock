@@ -3229,6 +3229,7 @@ dependencies = [
  "time",
  "tokio",
  "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

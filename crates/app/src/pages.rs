@@ -1,5 +1,6 @@
 mod activity;
 mod import;
+mod inspect;
 mod overview;
 mod preferences;
 mod profiles;
@@ -7,10 +8,13 @@ mod proxies;
 mod rules;
 mod uwp;
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
-    let card = if ui.model.overlay == crate::model::Overlay::Profile {
-        import::render(ui)
-    } else {
-        uwp::drawer(ui)
+    use crate::model::Overlay;
+    let card = match &ui.model.overlay {
+        Overlay::Closed => return div(),
+        Overlay::Profile => import::render(ui),
+        Overlay::Loopback => uwp::drawer(ui),
+        Overlay::Viewer(viewer) => inspect::viewer(ui, viewer),
+        Overlay::Dns(lookup) => inspect::dns(ui, lookup),
     };
     // One continuous scrim. Reserve the title strip for native dragging and
     // window controls. The card and dismiss target are siblings, so clicks
@@ -38,7 +42,12 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
         .child(card)
 }
 
-fn panel(ui: &Ui<'_, '_>, width: f32, catalog: &'static str, title: &'static str) -> Div {
+fn panel(
+    ui: &Ui<'_, '_>,
+    width: f32,
+    catalog: &'static str,
+    title: impl Into<gpui::SharedString>,
+) -> Div {
     column()
         .relative()
         .occlude()
@@ -54,7 +63,11 @@ fn panel(ui: &Ui<'_, '_>, width: f32, catalog: &'static str, title: &'static str
             .layer(22.),
         )
         .child(crate::components::section(catalog))
-        .child(crate::typography::display(title, 26.))
+        .child(
+            crate::typography::display(title, 26.)
+                .truncate()
+                .flex_none(),
+        )
 }
 
 use crate::{

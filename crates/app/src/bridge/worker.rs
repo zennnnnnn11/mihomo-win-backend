@@ -132,6 +132,12 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             () = wait(due) => (Command::RefreshDue, false),
             () = wait(updates.check), if inspect => (Command::RefreshUpdateStatus, true),
         };
+        if matches!(command, Command::Inspect(_)) {
+            // The drawer owns a typed one-shot. No global pending action,
+            // snapshot reload, completion banner or retained document.
+            let _ = service.execute(command).await;
+            continue;
+        }
         if matches!(command, Command::RefreshUpdateStatus) {
             let result = tokio::select! {
                 biased;

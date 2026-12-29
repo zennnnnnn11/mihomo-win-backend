@@ -19,6 +19,7 @@ mihomo-config.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation = "1"
+unicode-width = "0.2"
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
 image = { version = "0.25", default-features = false }

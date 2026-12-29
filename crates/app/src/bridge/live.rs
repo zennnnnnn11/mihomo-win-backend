@@ -199,6 +199,7 @@ impl Live<'_> {
     async fn perform(&mut self, c: Command) -> Outcome {
         let b = self.backend;
         match c {
+            Command::Inspect(request) => request.live(b).await,
             Command::LoadRules | Command::RefreshRules => return self.load_rules().await,
             Command::RefreshDue => return self.refresh_due().await,
             Command::SetRulesDisabled { source, changes } => {
@@ -407,7 +408,7 @@ pub(super) async fn run(
                 session.send(Event::Warning(message(&e)));
                 loop {
                     match session.requests.recv().await {
-                        Some(Some(Command::Observe)) => {}
+                        Some(Some(Command::Observe | Command::Inspect(_))) => {}
                         Some(Some(Command::Refresh)) => {
                             session.send(Event::Done(Ok("正在重新连接")));
                             break;

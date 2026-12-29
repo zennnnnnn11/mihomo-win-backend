@@ -152,6 +152,15 @@ impl Region {
         self.bind(ui, list.track_scroll(&self.list), Axis::Vertical)
     }
 
+    pub(crate) fn document(&self, ui: &Ui<'_, '_>, list: UniformList) -> UniformList {
+        self.bind(
+            ui,
+            list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(&self.list),
+            Axis::Editor,
+        )
+    }
+
     fn bind<E: InteractiveElement + Styled>(&self, ui: &Ui<'_, '_>, el: E, axis: Axis) -> E {
         // Hidden clips and still updates tracked bounds. Scroll would also
         // install GPUI's wheel mutation ahead of our bubble listener.
@@ -201,10 +210,11 @@ pub(crate) struct Scrolls {
     pub(crate) logs: Region,
     pub(crate) form: Region,
     pub(crate) uwp: Region,
+    pub(crate) inspection: Region,
 }
 
 impl Scrolls {
-    fn regions(&self) -> [&Region; 10] {
+    fn regions(&self) -> [&Region; 11] {
         [
             &self.overview,
             &self.preferences,
@@ -216,6 +226,7 @@ impl Scrolls {
             &self.logs,
             &self.form,
             &self.uwp,
+            &self.inspection,
         ]
     }
 

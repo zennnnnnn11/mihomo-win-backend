@@ -1,5 +1,6 @@
 mod actions;
 mod chrome;
+mod inspect;
 use crate::workspace::Task as Desk;
 use crate::{
     bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
@@ -28,6 +29,7 @@ pub(crate) struct Meridian {
     grain: Entity<Grain>,
     resume: crate::desktop::Resume,
     notice_timer: Option<Task<()>>,
+    pub(crate) read_task: Option<Task<()>>,
 }
 
 impl Meridian {
@@ -84,6 +86,7 @@ impl Meridian {
             grain: cx.new(|_| Grain::new()),
             resume,
             notice_timer: None,
+            read_task: None,
         };
         view.scope(window);
         view
@@ -115,6 +118,12 @@ impl Meridian {
             }
             Event::Snapshot(s) => {
                 self.fields.sync(&s.settings, cx);
+                if s.state != self.model.snapshot.state
+                    && let crate::model::Overlay::Dns(lookup) = &mut self.model.overlay
+                {
+                    lookup.invalidate();
+                    self.cancel_read();
+                }
                 let load = self.model.page == Page::Proxies
                     && self.model.snapshot.state != State::Running
                     && s.state == State::Running
@@ -197,46 +206,58 @@ impl Meridian {
         }));
     }
 
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        self.model.navigate(page);
+        self.resume.page.set(page);
+        self.model.desk.confirm = crate::workspace::Confirm::None;
+        if page == Page::Rules && self.model.snapshot.state == State::Running {
+            self.client.send(Command::LoadRules);
+        }
+        if !self.model.preview {
+            if page == Page::Proxies && self.model.pending.is_none() {
+                self.dispatch(
+                    Action::Desk(Desk::Load),
+                    Command::Nodes(crate::bridge::catalog::Probe::Load),
+                    cx,
+                );
+            } else if page == Page::Profiles {
+                self.client.send(Command::Observe);
+            }
+        }
+        self.scope(window);
+        if page == Page::Preferences
+            && !self.model.preview
+            && self.model.pending.is_none()
+            && self.model.snapshot.apps.is_none()
+            && self.model.snapshot.state != State::Offline
+        {
+            self.dispatch(Action::Drawer(true), Command::ListUwpLoopback, cx);
+        }
+    }
+
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(
+        use crate::diagnostics::Operation;
+        let replaces_drawer = matches!(
             action,
             Action::Navigate(_)
-                | Action::Drawer(_)
-                | Action::Desk(Desk::Strip(..) | Desk::Import | Desk::Edit(_))
-                | Action::Monitor(_)
-        ) {
+                | Action::Drawer(true)
+                | Action::Desk(Desk::Import | Desk::Edit(_))
+                | Action::Inspect(Operation::View(_) | Operation::Dns)
+        );
+        if replaces_drawer && self.model.drawer() {
+            self.close_sheet(window, cx);
+        }
+        if replaces_drawer
+            || matches!(
+                action,
+                Action::Drawer(false) | Action::Desk(Desk::Strip(..)) | Action::Monitor(_)
+            )
+        {
             self.scroll.cancel();
         }
         match action {
-            Action::Navigate(page) => {
-                window.blur(cx);
-                self.model.navigate(page);
-                self.resume.page.set(page);
-                self.model.desk.confirm = crate::workspace::Confirm::None;
-                if page == Page::Rules && self.model.snapshot.state == State::Running {
-                    self.client.send(Command::LoadRules);
-                }
-                if !self.model.preview {
-                    if page == Page::Proxies && self.model.pending.is_none() {
-                        self.dispatch(
-                            Action::Desk(Desk::Load),
-                            Command::Nodes(crate::bridge::catalog::Probe::Load),
-                            cx,
-                        );
-                    } else if page == Page::Profiles {
-                        self.client.send(Command::Observe);
-                    }
-                }
-                self.scope(window);
-                if page == Page::Preferences
-                    && !self.model.preview
-                    && self.model.pending.is_none()
-                    && self.model.snapshot.apps.is_none()
-                    && self.model.snapshot.state != State::Offline
-                {
-                    self.dispatch(Action::Drawer(true), Command::ListUwpLoopback, cx);
-                }
-            }
+            Action::Navigate(page) => self.navigate(page, window, cx),
             Action::Advanced => {
                 self.model.advanced = !self.model.advanced;
                 window.blur(cx);
@@ -272,6 +293,7 @@ impl Meridian {
             _ if self.model.pending.is_some() => {
                 self.model.notice = Some("请稍候，上一项操作仍在进行");
             }
+            Action::Inspect(op) => self.inspect(op, window, cx),
             Action::Desk(task) => self.desk(task, window, cx),
             Action::Save(form) => match self.fields.validate(form, cx) {
                 Ok(command) => self.dispatch(action, command, cx),
@@ -359,6 +381,12 @@ impl Render for Meridian {
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, w, cx| {
                 if this.model.drawer() && e.keystroke.key == "escape" {
                     this.activate(Action::Drawer(false), w, cx);
+                    cx.stop_propagation();
+                } else if matches!(this.model.overlay, crate::model::Overlay::Dns(_))
+                    && e.keystroke.key == "enter"
+                    && this.fields.domain.read(cx).can_submit(w)
+                {
+                    this.activate(Action::Inspect(crate::diagnostics::Operation::Query), w, cx);
                     cx.stop_propagation();
                 }
             }))

@@ -132,6 +132,7 @@ pub(crate) enum Form {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
+    Inspect(crate::diagnostics::Operation),
     Monitor(crate::monitor::Control),
     Desk(crate::workspace::Task),
     Navigate(Page),
@@ -159,6 +160,7 @@ pub(crate) enum Action {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
+    Source,
     Rule,
     Strip(crate::workspace::Strip),
     Delay,
@@ -172,8 +174,9 @@ pub(crate) enum Key {
     Hover(&'static str, usize),
     Press(&'static str, usize),
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Overlay {
+    Viewer(crate::diagnostics::Viewer),
+    Dns(crate::diagnostics::Lookup),
     Closed,
     Loopback,
     Profile,
@@ -234,7 +237,7 @@ impl AppModel {
         }
     }
     pub(crate) fn drawer(&self) -> bool {
-        self.overlay != Overlay::Closed
+        !matches!(self.overlay, Overlay::Closed)
     }
     pub(crate) fn reduced(&self) -> bool {
         !self.system_motion || !self.appearance.motion
@@ -354,6 +357,11 @@ impl AppModel {
     pub(crate) fn refreshed(&mut self) {
         self.tracks.remove(&Key::Delay);
         self.glide(Key::Delay, Pace::Control, 0., 1.);
+    }
+    pub(crate) fn reset_overlay(&mut self) {
+        self.overlay = Overlay::Closed;
+        self.tracks.remove(&Key::Source);
+        self.clear_feedback();
     }
     pub(crate) fn reset_options(&mut self) {
         self.tracks.retain(|k, _| {

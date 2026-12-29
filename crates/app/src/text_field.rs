@@ -92,6 +92,9 @@ impl TextField {
         self.scroll = Point::default();
         self.sync(value, cx);
     }
+    pub(crate) fn can_submit(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) && self.buffer.mark.is_none()
+    }
     pub(crate) fn text(&self) -> &str {
         &self.buffer.text
     }
