@@ -12,6 +12,7 @@ mod model;
 mod monitor;
 mod motion;
 mod pages;
+mod scroll;
 mod shell;
 mod squircle;
 mod text_field;

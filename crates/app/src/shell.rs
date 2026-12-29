@@ -23,7 +23,7 @@ pub(crate) struct Meridian {
     pub(crate) model: AppModel,
     client: Client,
     pub(crate) fields: Fields,
-    pub(crate) scroll: gpui::ScrollHandle,
+    pub(crate) scroll: crate::scroll::Scrolls,
     _metrics: Task<()>,
     grain: Entity<Grain>,
     resume: crate::desktop::Resume,
@@ -69,6 +69,7 @@ impl Meridian {
                 cx.set_reduce_motion(this.model.reduced());
             } else {
                 this.model.clear_feedback();
+                this.scroll.cancel();
             }
             this.scope(window);
             cx.notify();
@@ -77,7 +78,7 @@ impl Meridian {
         let view = Self {
             model,
             fields: Fields::new(window, cx),
-            scroll: gpui::ScrollHandle::new(),
+            scroll: crate::scroll::Scrolls::default(),
             _metrics: metric_task,
             client,
             grain: cx.new(|_| Grain::new()),
@@ -191,6 +192,15 @@ impl Meridian {
     }
 
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            action,
+            Action::Navigate(_)
+                | Action::Drawer(_)
+                | Action::Desk(Desk::Strip(..) | Desk::Import | Desk::Edit(_))
+                | Action::Monitor(_)
+        ) {
+            self.scroll.cancel();
+        }
         match action {
             Action::Navigate(page) => {
                 window.blur(cx);
@@ -263,6 +273,7 @@ impl Meridian {
             },
             _ => {
                 if action == Action::Drawer(true) {
+                    self.scroll.uwp.reset();
                     self.model.overlay = crate::model::Overlay::Loopback;
                     self.fields.search.read(cx).focus.clone().focus(window, cx);
                 }
@@ -279,6 +290,7 @@ impl Render for Meridian {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut frame = Frame::new(self.model.reduced());
         self.model.advance(&mut frame);
+        self.scroll.advance(&mut frame);
         frame.schedule(window);
         let small = window.viewport_size().width < px(920.);
         let short = window.viewport_size().height < px(640.);
@@ -335,7 +347,7 @@ impl Render for Meridian {
                     .min_w_0()
                     .h_full()
                     .bg(rgba(0xffff_ff69))
-                    .child(titlebar(&view, window.is_maximized(), small))
+                    .child(titlebar(&view, window, small))
                     .child(body),
             )
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, w, cx| {
@@ -344,17 +356,6 @@ impl Render for Meridian {
                     cx.stop_propagation();
                 }
             }))
-            .when(model.drawer(), |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h(px(48.))
-                        .w(px(if small { 202. } else { 224. }))
-                        .bg(rgba(0x151c_352e)),
-                )
-            })
             .when(model.drawer(), |root| {
                 root.child(pages::drawer(&Ui {
                     inert: false,

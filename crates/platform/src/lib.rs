@@ -17,6 +17,23 @@ pub mod proxy;
 pub mod single_instance;
 pub mod tray;
 
+/// Restore the borrowed desktop window to its previous placement.
+pub fn restore_window(window: &impl raw_window_handle::HasWindowHandle) {
+    use raw_window_handle::RawWindowHandle;
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync},
+    };
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(native) = handle.as_raw()
+    {
+        let hwnd = HWND(native.hwnd.get() as *mut _);
+        // SAFETY: The window handle is borrowed through this call. The command
+        // contains no pointers and Windows owns its asynchronous delivery.
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+    }
+}
+
 #[cfg(test)]
 mod vm;
 

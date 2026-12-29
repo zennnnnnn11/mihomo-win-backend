@@ -49,6 +49,7 @@ impl Meridian {
         w.blur(cx);
     }
     fn open_sheet(&mut self, idx: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.form.reset();
         self.model.reset_options();
         let p = idx.and_then(|i| self.model.snapshot.library.get(i));
         let r = p.and_then(|p| p.remote.as_ref());

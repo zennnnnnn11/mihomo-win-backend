@@ -123,10 +123,8 @@ impl TextField {
                 .min(y(current))
                 .max(y(current + 1) - bounds.size.height);
         }
-        self.scroll.y = self
-            .scroll
-            .y
-            .clamp(px(0.), (y(count) - bounds.size.height).max(px(0.)));
+        self.limit.y = (y(count) - bounds.size.height).max(px(0.));
+        self.scroll.y = self.scroll.y.clamp(px(0.), self.limit.y);
         let top = bounds.top() - self.scroll.y;
         let first = b
             .lines
@@ -185,10 +183,8 @@ impl TextField {
             self.scroll.x = self.scroll.x.min(x).max(x - bounds.size.width + px(2.));
         }
         self.follow = false;
-        self.scroll.x = self
-            .scroll
-            .x
-            .clamp(px(0.), (width - bounds.size.width + px(2.)).max(px(0.)));
+        self.limit.x = (width - bounds.size.width + px(2.)).max(px(0.));
+        self.scroll.x = self.scroll.x.clamp(px(0.), self.limit.x);
         w.with_content_mask(Some(ContentMask { bounds }), |w| {
             for line in &mut self.layout {
                 line.origin.x -= self.scroll.x;

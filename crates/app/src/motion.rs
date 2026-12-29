@@ -8,6 +8,7 @@ pub(crate) const NOTICE_LIFETIME: Duration = Duration::from_millis(1600);
 #[derive(Clone, Copy)]
 pub(crate) enum Pace {
     Micro,
+    Scroll,
     Control,
     Page,
     Ambient,
@@ -17,7 +18,7 @@ impl Pace {
     fn duration(self) -> Duration {
         Duration::from_millis(match self {
             Self::Micro => 180,
-            Self::Control => 280,
+            Self::Scroll | Self::Control => 280,
             Self::Page => 360,
             Self::Ambient => 480,
         })
@@ -29,6 +30,7 @@ impl Pace {
             return 1.;
         }
         match self {
+            Self::Scroll => 1. - (1. - t).powi(4),
             Self::Control => {
                 // Critical damping in normalized time. Normalize the residual so
                 // the endpoint is exact, even on a low refresh rate display.
@@ -115,6 +117,20 @@ impl Frame {
             window.request_animation_frame();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) const fn at(now: Instant, reduced: bool) -> Self {
+        Self {
+            now,
+            reduced,
+            active: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_active(&self) -> bool {
+        self.active
+    }
 }
 
 #[cfg(test)]
@@ -123,7 +139,13 @@ mod tests {
 
     #[test]
     fn bounded_monotonic_and_quiet_at_deadline() {
-        for pace in [Pace::Micro, Pace::Control, Pace::Page, Pace::Ambient] {
+        for pace in [
+            Pace::Micro,
+            Pace::Scroll,
+            Pace::Control,
+            Pace::Page,
+            Pace::Ambient,
+        ] {
             let start = Instant::now();
             let mut track = Track::new(pace, 0.);
             track.to(1., start);

@@ -263,6 +263,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let table = match monitor.tab {
         Tab::Connections => super::table(
             ui,
+            &ui.scroll.connections,
             format!("flows-{}", monitor.connection_query),
             monitor.connections.len(),
             62.,
@@ -271,6 +272,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         ),
         Tab::Logs => super::table(
             ui,
+            &ui.scroll.logs,
             format!("logs-{:?}-{}", monitor.level, monitor.log_query),
             monitor.logs.len(),
             36.,

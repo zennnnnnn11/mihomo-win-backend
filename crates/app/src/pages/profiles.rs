@@ -206,7 +206,11 @@ fn profiles(ui: &Ui<'_, '_>) -> Div {
                 .id("profiles-list")
                 .min_h_0()
                 .flex_1()
-                .overflow_y_scroll()
+                .map(|el| {
+                    ui.scroll
+                        .profiles
+                        .panel(ui, el, crate::scroll::Axis::Vertical)
+                })
                 .gap(px(15.))
                 .pb(px(8.))
                 .when(s.library.is_empty(), |el| {

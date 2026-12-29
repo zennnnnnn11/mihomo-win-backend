@@ -76,24 +76,13 @@ async fn review(
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
             Page::Activity => review_activity(handle, cx)?,
-            Page::Rules => review_rules(handle, cx)?,
+            Page::Rules => {
+                review_wheel(handle, page, compact, cx)?;
+                review_rules(handle, cx)?;
+            }
+            Page::Profiles => review_profiles(handle, cx)?,
+            Page::Overview => review_wheel(handle, page, compact, cx)?,
             _ => {}
-        }
-        if page == Page::Profiles {
-            handle.update(cx, |view, w, cx| {
-                view.activate(Action::Desk(Task::Import), w, cx);
-                assert!(view.model.drawer());
-            })?;
-            capture(handle, "ImportSheet", cx)?;
-            handle.update(cx, |view, w, cx| {
-                view.activate(Action::Drawer(false), w, cx);
-                view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
-                assert_eq!(view.model.desk.tab, 1);
-            })?;
-            capture(handle, "Override", cx)?;
-            handle.update(cx, |view, w, cx| {
-                view.activate(Action::Desk(Task::Strip(Strip::Tab, 0)), w, cx);
-            })?;
         }
         if page == Page::Preferences {
             raw.update(cx, |_, w, cx| {
@@ -113,29 +102,119 @@ async fn review(
                 ("Core", 2200.),
             ] {
                 handle.update(cx, |view, _, cx| {
-                    assert!(view.scroll.max_offset().y > px(800.));
-                    view.scroll.set_offset(point(px(0.), px(-y)));
+                    assert!(view.scroll.preferences.handle().max_offset().y > px(800.));
+                    view.scroll
+                        .preferences
+                        .handle()
+                        .set_offset(point(px(0.), px(-y)));
                     cx.notify();
                 })?;
                 capture(handle, name, cx)?;
             }
             handle.update(cx, |view, w, cx| {
-                view.scroll.set_offset(point(px(0.), px(-850.)));
+                view.scroll
+                    .preferences
+                    .handle()
+                    .set_offset(point(px(0.), px(-850.)));
                 view.activate(Action::Drawer(true), w, cx);
                 view.model.notice = None;
                 assert!(view.model.drawer());
             })?;
             capture(handle, "Loopback", cx)?;
             search_input(handle, cx)?;
+            raw.update(cx, |_, w, cx| click(w, cx, 74., 170.))?;
             handle.update(cx, |view, w, cx| {
-                view.activate(Action::Drawer(false), w, cx);
+                assert!(!view.model.drawer());
+                assert_eq!(view.model.page, Page::Preferences);
                 view.activate(Action::Advanced, w, cx);
-                view.scroll.set_offset(point(px(0.), px(0.)));
+                view.scroll
+                    .preferences
+                    .handle()
+                    .set_offset(point(px(0.), px(0.)));
             })?;
         }
     }
     Ok(())
 }
+fn review_wheel(
+    handle: WindowHandle<Meridian>,
+    page: Page,
+    compact: bool,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scroll = handle.update(cx, |view, _, _| match page {
+        Page::Overview => view.scroll.overview.handle(),
+        _ => view.scroll.rules.handle(),
+    })?;
+    let fits = page == Page::Overview && !compact;
+    let limit = scroll.max_offset().y;
+    assert_eq!(
+        limit == px(0.),
+        fits,
+        "{page:?} compact={compact} max={limit:?}"
+    );
+    let raw = AnyWindowHandle::from(handle);
+    raw.update(cx, |_, w, cx| {
+        let position = point(px(412.), px(377.));
+        w.simulate_mouse_move(position, cx);
+        for (delta, expected) in [
+            (gpui::ScrollDelta::Lines(point(0., -3.)), 60.),
+            (gpui::ScrollDelta::Pixels(point(px(0.), px(12.5))), 47.5),
+        ] {
+            w.dispatch_event(
+                PlatformInput::Scroll(gpui::ScrollEvent {
+                    position,
+                    delta,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            w.draw(cx).clear(cx);
+            assert_eq!(
+                scroll.offset().y,
+                -limit.min(px(expected)),
+                "{page:?} {delta:?}"
+            );
+        }
+    })?;
+    Ok(())
+}
+
+fn review_profiles(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = AnyWindowHandle::from(handle);
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Import), w, cx);
+        assert!(view.model.drawer());
+    })?;
+    capture(handle, "ImportSheet", cx)?;
+    raw.update(cx, |_, w, cx| {
+        click(w, cx, f32::from(w.viewport_size().width) - 80., 92.);
+    })?;
+    handle.update(cx, |view, _, _| assert!(view.model.drawer()))?;
+    raw.update(cx, |_, w, cx| click(w, cx, 90., 180.))?;
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer());
+        assert_eq!(view.model.page, Page::Profiles);
+        view.activate(Action::Desk(Task::Edit(0)), w, cx);
+    })?;
+    capture(handle, "EditSheet", cx)?;
+    let escape = gpui::Keystroke::parse("escape")?;
+    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer());
+        view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
+        assert_eq!(view.model.desk.tab, 1);
+    })?;
+    capture(handle, "Override", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::Tab, 0)), w, cx);
+    })?;
+    Ok(())
+}
+
 fn seed(view: &mut Meridian, page: Page) {
     view.model.notice = None;
     if page == Page::Activity {
@@ -276,7 +355,7 @@ async fn cycle(
         if pass == 2 {
             return Ok(handle);
         }
-        raw.update(cx, |_, window, _| window.remove_window())?;
+        raw.update(cx, |_, window, cx| click(window, cx, 1059., 24.))?;
         desktop.verify_closed(cx).await?;
         assert!(handle.update(cx, |_, _, _| ()).is_err());
     }

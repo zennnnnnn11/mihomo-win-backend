@@ -1,18 +1,18 @@
 use crate::{
-    components::{ActionButton, ToggleSwitch, Ui, column, row, section},
+    components::{ToggleSwitch, Ui, column, row},
     model::{Action, Setting},
-    squircle::Surface,
     theme::{LINE, MUTED},
-    typography::display,
 };
 use gpui::{Div, Role, div, prelude::*, px, rgb, rgba};
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     let query = ui.fields.search.read(ui.cx).text().trim().to_lowercase();
+    let id = gpui::SharedString::from(format!("uwp-list-{query}"));
+    ui.scroll.uwp.identify(&id);
     let mut list = column()
-        .id(gpui::SharedString::from(format!("uwp-list-{query}")))
+        .id(id)
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll();
+        .map(|el| ui.scroll.uwp.panel(ui, el, crate::scroll::Axis::Vertical));
     let mut count = 0;
     if let Some(apps) = &ui.model.snapshot.apps {
         for (i, app) in apps
@@ -56,37 +56,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
             },
         ));
     }
-    div()
-        .absolute()
-        .inset_0()
-        .top(px(48.))
-        .bg(rgba(0x151c_352e))
-        .occlude()
-        .flex()
-        .justify_end()
-        .p(px(22.))
-        .child(
-            column()
-                .relative()
-                .w(px(430.))
-                .h_full()
-                .p(px(26.))
-                .gap(px(16.))
-                .child(
-                    Surface {
-                        fill: rgba(0xfdfd_fdfc).into(),
-                        ..Surface::glass(1.)
-                    }
-                    .layer(22.),
-                )
-                .child(section("WINDOWS  /  LOOPBACK"))
-                .child(
-                    row()
-                        .justify_between()
-                        .child(display("回环豁免", 27.))
-                        .child(ActionButton::Ghost.render(ui, "完成", Action::Drawer(false))),
-                )
-                .child(ui.fields.search.clone())
-                .child(list),
-        )
+    super::panel(ui, 430., "WINDOWS  /  LOOPBACK", "回环豁免")
+        .child(ui.fields.search.clone())
+        .child(list)
 }

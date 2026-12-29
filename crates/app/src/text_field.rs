@@ -9,7 +9,7 @@ use crate::{
 use buffer::Buffer;
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, MouseButton, Pixels, Point, Render, UTF16Selection, Window, canvas, div, point,
+    KeyDownEvent, MouseButton, Pixels, Point, Render, UTF16Selection, Window, canvas, div,
     prelude::*, px, rgb, rgba,
 };
 use std::ops::Range;
@@ -29,13 +29,29 @@ pub(crate) struct TextField {
     follow: bool,
     dragging: bool,
     scroll: Point<Pixels>,
+    limit: Point<Pixels>,
+    glide: crate::scroll::Glide,
     dirty: bool,
 }
 impl TextField {
+    fn wheel(&mut self, event: &gpui::ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.glide.wheel(
+            &mut self.scroll,
+            self.limit,
+            crate::scroll::Axis::Editor,
+            event,
+            cx.reduce_motion(),
+        ) {
+            self.follow = false;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
     pub(crate) fn new(hint: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         cx.on_blur(&focus, window, |this, _, cx| {
             this.dragging = false;
+            this.glide = crate::scroll::Glide::default();
             this.buffer.mark = None;
             if !this.buffer.multiline {
                 this.scroll = Point::default();
@@ -53,6 +69,8 @@ impl TextField {
             follow: true,
             dragging: false,
             scroll: Point::default(),
+            limit: Point::default(),
+            glide: crate::scroll::Glide::default(),
             dirty: false,
         }
     }
@@ -70,6 +88,7 @@ impl TextField {
     }
     pub(crate) fn reset(&mut self, value: String, cx: &mut Context<Self>) {
         self.dirty = false;
+        self.glide = crate::scroll::Glide::default();
         self.scroll = Point::default();
         self.sync(value, cx);
     }
@@ -167,6 +186,13 @@ impl TextField {
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.follow || self.dragging {
+            self.glide = crate::scroll::Glide::default();
+        } else if self.buffer.multiline {
+            let mut frame = crate::motion::Frame::new(cx.reduce_motion());
+            self.glide.advance(&mut self.scroll, self.limit, &mut frame);
+            frame.schedule(window);
+        }
         let entity = cx.entity();
         let focus = self.focus.clone();
         let edge = if focus.is_focused(window) {
@@ -190,21 +216,7 @@ impl Render for TextField {
             .w_full()
             .when_else(
                 self.buffer.multiline,
-                |el| {
-                    el.h_full().py(px(12.)).on_scroll(cx.listener(
-                        |this, e: &gpui::ScrollEvent, _, cx| {
-                            let d = e.delta.pixel_delta(px(21.));
-                            this.scroll -= if e.modifiers.shift {
-                                point(d.y + d.x, px(0.))
-                            } else {
-                                d
-                            };
-                            this.follow = false;
-                            cx.stop_propagation();
-                            cx.notify();
-                        },
-                    ))
-                },
+                |el| el.h_full().py(px(12.)).on_scroll(cx.listener(Self::wheel)),
                 |el| el.h(px(35.)),
             )
             .px(px(11.))

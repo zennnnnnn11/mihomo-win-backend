@@ -22,7 +22,7 @@ pub(crate) fn divider() -> Div {
 
 pub(crate) struct Ui<'a, 'b> {
     pub(crate) fields: &'a crate::fields::Fields,
-    pub(crate) scroll: &'a gpui::ScrollHandle,
+    pub(crate) scroll: &'a crate::scroll::Scrolls,
     pub(crate) model: &'a AppModel,
     pub(crate) cx: &'a Context<'b, Meridian>,
     pub(crate) inert: bool,

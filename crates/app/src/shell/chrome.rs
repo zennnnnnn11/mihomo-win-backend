@@ -223,8 +223,9 @@ pub(super) fn sidebar(ui: &Ui<'_, '_>, short: bool, small: bool) -> Div {
         )
 }
 
-pub(super) fn titlebar(ui: &Ui<'_, '_>, maximized: bool, small: bool) -> Div {
+pub(super) fn titlebar(ui: &Ui<'_, '_>, window: &gpui::Window, small: bool) -> Div {
     use WindowControlArea::{Close, Drag, Max, Min};
+    let maximized = window.is_maximized();
     let model = ui.model;
     let context = match model.snapshot.settings.runtime.mode {
         RoutingMode::Rule => "RULE ROUTING",
@@ -249,19 +250,45 @@ pub(super) fn titlebar(ui: &Ui<'_, '_>, maximized: bool, small: bool) -> Div {
         )
         .child(StatusPill::render(ui))
         .child(div().w(px(12.)).h_full().window_control_area(Drag))
-        .children([Min, Max, Close].map(|area| {
-            row()
-                .w(px(42.))
-                .h_full()
-                .justify_center()
-                .window_control_area(area)
-                .hover(move |s| {
-                    s.bg(if area == Close {
-                        rgba(0xd531_2824)
-                    } else {
-                        rgba(0x282e_3912)
+        .children(
+            [
+                (Min, "caption-min", "最小化"),
+                (
+                    Max,
+                    "caption-max",
+                    if maximized { "还原" } else { "最大化" },
+                ),
+                (Close, "caption-close", "关闭"),
+            ]
+            .map(|(area, id, label)| {
+                // Only the drag strip is non-client. Native caption buttons would
+                // also get DefWindowProc hover, tooltips and mouse-up actions.
+                let tint = if area == Close {
+                    rgb(RED)
+                } else {
+                    rgb(GRAPHITE)
+                };
+                row()
+                    .id(id)
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .w(px(42.))
+                    .flex_none()
+                    .h_full()
+                    .justify_center()
+                    .when(window.is_window_hovered(), |button| {
+                        button
+                            .hover(|s| s.bg(tint.alpha(if area == Close { 0.17 } else { 0.08 })))
+                            .active(|s| s.bg(tint.alpha(if area == Close { 0.26 } else { 0.14 })))
                     })
-                })
-                .child(icons::caption(area, maximized, rgb(GRAPHITE)))
-        }))
+                    .child(icons::caption(area, maximized, rgb(GRAPHITE)))
+                    .on_click(move |_, window, _| match area {
+                        Min => window.minimize_window(),
+                        Max if window.is_maximized() => mihomo_platform::restore_window(window),
+                        Max => window.zoom_window(),
+                        Close => window.remove_window(),
+                        Drag => {}
+                    })
+            }),
+        )
 }

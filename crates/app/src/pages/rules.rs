@@ -154,6 +154,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         .child(divider())
         .child(super::table(
             ui,
+            &ui.scroll.rules,
             id,
             count,
             48.,

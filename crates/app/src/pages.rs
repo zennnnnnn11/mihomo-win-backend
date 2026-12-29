@@ -7,11 +7,54 @@ mod proxies;
 mod rules;
 mod uwp;
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
-    if ui.model.overlay == crate::model::Overlay::Profile {
+    let card = if ui.model.overlay == crate::model::Overlay::Profile {
         import::render(ui)
     } else {
         uwp::drawer(ui)
-    }
+    };
+    // One continuous scrim. Reserve the title strip for native dragging and
+    // window controls. The card and dismiss target are siblings, so clicks
+    // inside the sheet (including whitespace) never bubble to the backdrop.
+    div()
+        .absolute()
+        .inset_0()
+        .bg(gpui::rgba(0x151c_352e))
+        .flex()
+        .justify_end()
+        .p(ui.fit(22., 12.))
+        .pt(px(48.) + ui.fit(22., 12.))
+        .child(
+            div()
+                .id("dismiss-sheet")
+                .absolute()
+                .inset_0()
+                .top(px(48.))
+                .occlude()
+                .on_click(ui.cx.listener(|this, _, window, cx| {
+                    this.activate(Action::Drawer(false), window, cx);
+                    cx.stop_propagation();
+                })),
+        )
+        .child(card)
+}
+
+fn panel(ui: &Ui<'_, '_>, width: f32, catalog: &'static str, title: &'static str) -> Div {
+    column()
+        .relative()
+        .occlude()
+        .w(px(width))
+        .h_full()
+        .p(ui.fit(26., 18.))
+        .gap(ui.fit(16., 9.))
+        .child(
+            crate::squircle::Surface {
+                fill: gpui::rgba(0xfdfd_fdfc).into(),
+                ..crate::squircle::Surface::glass(1.)
+            }
+            .layer(22.),
+        )
+        .child(crate::components::section(catalog))
+        .child(crate::typography::display(title, 26.))
 }
 
 use crate::{
@@ -70,6 +113,7 @@ pub(crate) fn sheet(
     offset: f32,
     small: bool,
 ) -> Stateful<Div> {
+    let overview = page == Page::Overview;
     let content = match page {
         Page::Proxies => proxies::render(ui),
         Page::Profiles => profiles::render(ui),
@@ -89,19 +133,28 @@ pub(crate) fn sheet(
         .left_0()
         .size_full()
         .opacity(opacity)
-        .when(page == Page::Preferences, |el| el.track_scroll(ui.scroll))
-        .when(!ui.inert || ui.model.drawer(), |el| {
-            el.when_else(
-                fixed,
-                gpui::Styled::overflow_hidden,
-                gpui::StatefulInteractiveElement::overflow_y_scroll,
-            )
-            .occlude()
+        .map(|el| match page {
+            Page::Preferences => ui
+                .scroll
+                .preferences
+                .panel(ui, el, crate::scroll::Axis::Vertical),
+            Page::Overview => ui
+                .scroll
+                .overview
+                .panel(ui, el, crate::scroll::Axis::Vertical),
+            _ => el.overflow_hidden(),
         })
+        .when(
+            !ui.inert || ui.model.drawer(),
+            gpui::InteractiveElement::occlude,
+        )
         .items_center()
         .px(px(if small { 23. } else { 38. }))
-        .pt(ui.fit(31., 16.))
-        .pb(ui.fit(32., 15.))
+        .when_else(
+            overview,
+            |el| el.py(ui.fit(23., 14.)),
+            |el| el.pt(ui.fit(31., 16.)).pb(ui.fit(32., 15.)),
+        )
         .child(content.w_full().max_w(px(990.)).when_else(
             fixed,
             |e| e.flex_1().min_h_0().overflow_hidden(),
@@ -129,12 +182,15 @@ fn stopped(ui: &Ui<'_, '_>) -> Div {
 
 fn table(
     ui: &Ui<'_, '_>,
+    region: &crate::scroll::Region,
     id: String,
     count: usize,
     height: f32,
     empty: &'static str,
     render: fn(&Ui<'_, '_>, usize) -> Div,
 ) -> Div {
+    let id = gpui::SharedString::from(id);
+    region.identify(&id);
     if count == 0 {
         return column()
             .flex_1()
@@ -164,7 +220,7 @@ fn table(
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .child(gpui::uniform_list(gpui::SharedString::from(id), count, rows).size_full())
+        .child(region.list(ui, gpui::uniform_list(id, count, rows).size_full()))
 }
 fn search(ui: &Ui<'_, '_>, field: &gpui::Entity<crate::text_field::TextField>) -> Div {
     div()

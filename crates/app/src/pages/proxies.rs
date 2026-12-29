@@ -16,7 +16,11 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
     row()
         .id("groups")
         .w_full()
-        .overflow_x_scroll()
+        .map(|el| {
+            ui.scroll
+                .groups
+                .panel(ui, el, crate::scroll::Axis::Horizontal)
+        })
         .flex_none()
         .gap(px(8.))
         .py(px(4.))
@@ -270,6 +274,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         "nodes-{}-{:?}-{}",
         grid.group, m.desk.sort, m.desk.filter
     ));
+    ui.scroll.nodes.identify(&id);
     page.child(
         div()
             .relative()
@@ -291,7 +296,8 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
                         uniform_list(id, rows, move |range, _, _| {
                             range.map(|i| grid.line(i)).collect()
                         })
-                        .size_full(),
+                        .size_full()
+                        .map(|list| ui.scroll.nodes.list(ui, list)),
                     )
                 },
             ),

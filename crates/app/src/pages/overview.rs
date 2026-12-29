@@ -39,7 +39,7 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
     GlassCard::panel().child(
         row()
             .px(px(25.))
-            .py(ui.fit(17., 13.))
+            .py(ui.fit(14., 10.))
             .justify_between()
             .child(
                 column()
@@ -150,7 +150,7 @@ fn speeds(ui: &Ui<'_, '_>) -> Div {
     };
     GlassCard::panel()
         .px(px(22.))
-        .py(px(16.))
+        .py(ui.fit(14., 10.))
         .gap(px(11.))
         .child(label("实时速率"))
         .child(
@@ -181,7 +181,7 @@ fn status(ui: &Ui<'_, '_>) -> Div {
     );
     GlassCard::panel()
         .px(px(22.))
-        .py(px(16.))
+        .py(ui.fit(14., 10.))
         .gap(px(8.))
         .text_size(px(13.))
         .child(
@@ -214,21 +214,24 @@ fn status(ui: &Ui<'_, '_>) -> Div {
 }
 pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
     let s = &ui.model.snapshot;
-    let controls = GlassCard::group([
-        field(
-            ui,
-            "路由模式",
-            "选择流量的转发方式",
-            SegmentedControl::render(ui, Group::Route),
-        ),
-        super::proxy(ui),
-        ToggleSwitch::render(
-            ui,
-            Setting::Tun,
-            "TUN 虚拟网卡模式",
-            format!("{}  ·  接管系统网络流量", Group::Stack.label(s)),
-        ),
-    ]);
+    let controls = GlassCard::group(
+        [
+            field(
+                ui,
+                "路由模式",
+                "选择流量的转发方式",
+                SegmentedControl::render(ui, Group::Route),
+            ),
+            super::proxy(ui),
+            ToggleSwitch::render(
+                ui,
+                Setting::Tun,
+                "TUN 虚拟网卡模式",
+                format!("{}  ·  接管系统网络流量", Group::Stack.label(s)),
+            ),
+        ]
+        .map(|row| row.min_h(ui.fit(72., 60.))),
+    );
     let strip = if small {
         column().child(speeds(ui)).child(status(ui))
     } else {
@@ -238,7 +241,7 @@ pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
             .child(column().min_w_0().flex_1().child(status(ui).h_full()))
     };
     column()
-        .gap(ui.fit(17., 13.))
+        .gap(ui.fit(14., 11.))
         .child(hero(ui))
         .child(strip.gap(px(16.)))
         .child(controls)

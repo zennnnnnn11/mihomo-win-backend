@@ -3335,6 +3335,7 @@ name = "mihomo-platform"
 version = "0.1.0"
 dependencies = [
  "mihomo-contract",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
