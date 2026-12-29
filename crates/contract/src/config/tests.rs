@@ -23,6 +23,9 @@ fn tun_defaults_to_mips_and_rejects_zero_mtu() {
     let mut value = serde_json::json!({"enable":true,"auto_route":true,"strict_route":false});
     let tun: TunSettings = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(TunSettings::default().stack, TunStack::Mips);
+    assert!(!TunSettings::default().enable);
+    assert!(TunSettings::default().auto_route);
+    assert!(!TunSettings::default().strict_route);
     assert_eq!(tun.stack, TunStack::Mips);
     assert_eq!(tun.mtu, None);
     let encoded = serde_json::to_value(tun).unwrap();

@@ -135,7 +135,7 @@ pub enum TunStack {
 }
 
 /// Even a partial JSON input must explicitly state the intended TUN state.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TunSettings {
     pub enable: bool,
@@ -145,6 +145,18 @@ pub struct TunSettings {
     pub mtu: Option<NonZeroU16>,
     pub auto_route: bool,
     pub strict_route: bool,
+}
+
+impl Default for TunSettings {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            stack: TunStack::default(),
+            mtu: None,
+            auto_route: true,
+            strict_route: false,
+        }
+    }
 }
 
 /// Disabled leaves a profile's own sniffing policy intact.
