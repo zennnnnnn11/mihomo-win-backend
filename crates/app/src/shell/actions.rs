@@ -350,8 +350,14 @@ impl Meridian {
                 Command::CloseAllConnections
             }
             Control::Close(id) => Command::CloseConnection(id),
-            Control::Rule { index, disabled } => {
-                Command::SetRuleDisabled(mihomo_backend::controller::RuleChange { index, disabled })
+            Control::Rule { .. } | Control::Filtered { .. } => {
+                let Some(command) = desk
+                    .monitor
+                    .rule_command(&self.model.snapshot.rules, control)
+                else {
+                    return;
+                };
+                command
             }
             Control::RefreshRules => Command::RefreshRules,
         };

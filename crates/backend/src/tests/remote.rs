@@ -773,6 +773,31 @@ async fn disabling_queued_source_prevents_automatic_fetch() -> TestResult {
 }
 
 #[tokio::test(start_paused = true)]
+async fn external_schedule_preserves_watchdog_without_competing_refreshes() -> TestResult {
+    let f = Fixture::new();
+    let panel = Panel::new([Reply::provider(), Reply::body(UPDATED)]);
+    let mut backend = f.open().await.with_subscription_transport(panel.clone());
+    import(&backend).await?;
+    age_records(&f)?;
+    backend.start_profile(&name()).await?;
+    let (tx, rx) = mpsc::channel(4);
+    let mut states = backend.backend_state();
+    backend.start_injected_monitor(rx, false)?;
+    state(&mut states, BackendState::Ready).await;
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(panel.take_calls()?.len(), 1);
+    let outcomes = backend.refresh_due_subscriptions().await?;
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].reloaded);
+    assert_eq!(backend.read_profile(&name())?, UPDATED);
+    assert_eq!(panel.take_calls()?.len(), 1);
+    tx.send(Event::Suspended).await?;
+    state(&mut states, BackendState::Suspended).await;
+    backend.shutdown(false).await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn monitor_rechecks_after_a_minute_and_shutdown_drops_pending_download() -> TestResult {
     let f = Fixture::new();
     let (blocked, entered, release) = Reply::body(UPDATED).blocked();

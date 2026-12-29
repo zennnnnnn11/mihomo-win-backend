@@ -17,6 +17,7 @@ use mihomo_backend::{
 fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
     let f = ui.fields;
     let (title, first, second, save) = match kind {
+        Form::Mrs => ("MRS 规则集", &f.mrs, None, "更新 MRS"),
         Form::Listener => ("混合端口与绕过列表", &f.port, Some(&f.bypass), "应用端口"),
         Form::Mtu => ("MTU  ·  留空使用自动值", &f.mtu, None, "应用 MTU"),
         Form::Dns => (
@@ -34,23 +35,26 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
             input.child(e.clone())
         }
     };
+    let inline = kind == Form::Mrs;
     let mut group = column()
-        .px(px(23.))
-        .py(px(18.))
-        .gap(px(10.))
-        .child(label(title))
+        .when_else(
+            inline,
+            |el| el.gap(px(6.)),
+            |el| el.px(px(23.)).py(px(18.)).gap(px(10.)).child(label(title)),
+        )
         .child(
             row()
                 .gap(px(8.))
-                .child(
-                    entry(first)
-                        .w(px(if kind == Form::Listener { 83. } else { 144. }))
-                        .flex_none(),
-                )
+                .child(entry(first).when_else(inline, gpui::Styled::flex_1, |el| {
+                    el.w(px(if kind == Form::Listener { 83. } else { 144. }))
+                        .flex_none()
+                }))
                 .when_some(second, |el, e| el.child(entry(e).flex_1()))
                 .child(ActionButton::Secondary.render(ui, save, Action::Save(kind))),
         );
-    if let Err(msg) = f.validate(kind, ui.cx) {
+    if (!inline || !first.read(ui.cx).text().is_empty())
+        && let Err(msg) = f.validate(kind, ui.cx)
+    {
         group = group.child(div().text_color(rgb(RED)).text_size(px(12.)).child(msg));
     }
     if kind == Form::Listener {
@@ -236,26 +240,26 @@ fn update(s: &Snapshot) -> String {
             received_bytes,
             total_bytes,
         } => {
-            return format!(
+            format!(
                 "下载中  ·  {}%",
                 u128::from(received_bytes) * 100 / u128::from(total_bytes.get())
-            );
+            )
         }
-        UpdateStage::Verifying => "正在验证",
-        UpdateStage::Staged => "已准备",
-        UpdateStage::Installing => "正在安装",
-        UpdateStage::Restarting => "正在重启",
-        UpdateStage::RollingBack => "正在回滚",
-        UpdateStage::Failed { .. } => "更新失败",
-        UpdateStage::Complete => "更新完成",
+        UpdateStage::Verifying => "正在验证".into(),
+        UpdateStage::Staged => "已准备".into(),
+        UpdateStage::Installing => "正在安装".into(),
+        UpdateStage::Restarting => "正在重启".into(),
+        UpdateStage::RollingBack => "正在回滚".into(),
+        UpdateStage::Failed { .. } => "更新失败".into(),
+        UpdateStage::Complete => "更新完成".into(),
     };
-    let name = match p.asset {
+    let name = match &p.asset {
         Asset::Core => "内核",
         Asset::GeoIp => "GeoIP",
         Asset::GeoSite => "GeoSite",
         Asset::CountryMmdb => "Country",
         Asset::AsnMmdb => "ASN",
-        Asset::Mrs { .. } => "MRS",
+        Asset::Mrs { key } => return format!("MRS  ·  {stage}  ·  {}", key.as_ref()),
     };
     format!("{name}  ·  {stage}")
 }
@@ -296,7 +300,8 @@ fn core(ui: &Ui<'_, '_>) -> Div {
                     ]
                     .map(|(title, a)| ActionButton::Secondary.render(ui, title, a)),
                 ),
-            ),
+            )
+            .child(form(ui, Form::Mrs)),
     ])
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {

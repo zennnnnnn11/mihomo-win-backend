@@ -13,9 +13,9 @@ use mihomo_backend::{
 };
 use std::sync::Arc;
 
-struct Preview(Snapshot);
+pub(super) struct Preview(Snapshot);
 impl Preview {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut s = Snapshot::empty(State::Running);
         s.settings.runtime.tun.stack = TunStack::System;
         s.settings.runtime.tun.auto_route = true;
@@ -86,6 +86,24 @@ impl Service for Preview {
     fn execute(&mut self, c: Command) -> impl Future<Output = Outcome> {
         std::future::ready(self.apply(c))
     }
+    fn progress(&mut self) -> impl Future<Output = super::worker::Progress> {
+        if let Some(update) = &mut self.0.update {
+            update.stage = match update.stage {
+                UpdateStage::Downloading {
+                    received_bytes,
+                    total_bytes,
+                } if received_bytes < total_bytes.get() => UpdateStage::Downloading {
+                    received_bytes: (received_bytes + 25).min(total_bytes.get()),
+                    total_bytes,
+                },
+                UpdateStage::Downloading { .. } => UpdateStage::Verifying,
+                UpdateStage::Verifying => UpdateStage::Installing,
+                UpdateStage::Installing => UpdateStage::Complete,
+                stage => stage,
+            };
+        }
+        std::future::ready(Ok(self.0.update.clone()))
+    }
     async fn changed(&mut self) {
         std::future::pending::<()>().await;
     }
@@ -115,12 +133,8 @@ impl Preview {
     fn apply(&mut self, c: Command) -> Outcome {
         let s = &mut self.0;
         match c {
-            Command::SetRuleDisabled(change) => {
-                let rule = Arc::make_mut(&mut s.rules)
-                    .iter_mut()
-                    .find(|r| r.index == change.index)
-                    .ok_or("规则已变化，请刷新")?;
-                rule.disabled = change.disabled;
+            Command::SetRulesDisabled { source, changes } => {
+                s.rules = super::revised_rules(&s.rules, &source, &changes)?;
             }
             Command::Nodes(op) => return Arc::make_mut(&mut s.nodes).preview(op),
             Command::Profile(op) => return super::fixtures::apply(s, *op),
@@ -154,7 +168,10 @@ impl Preview {
             Command::TriggerUpdate(asset) => {
                 s.update = Some(UpdateProgress {
                     asset,
-                    stage: UpdateStage::Complete,
+                    stage: UpdateStage::Downloading {
+                        received_bytes: 0,
+                        total_bytes: std::num::NonZeroU64::new(100).ok_or("预览大小无效")?,
+                    },
                 });
             }
             Command::SetSystemProxy(true)

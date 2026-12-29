@@ -242,6 +242,12 @@ impl Desktop {
                 }
                 self.snapshot = Some((**snapshot).clone());
             }
+            Event::Progress(progress) => {
+                if let Some(snapshot) = self.snapshot.as_mut() {
+                    snapshot.update.clone_from(progress);
+                    snapshot.update_known = true;
+                }
+            }
             Event::Initial(prefs) => self.resume.appearance.set(*prefs),
             Event::Done(_) => self.resume.busy.set(false),
             _ => {}

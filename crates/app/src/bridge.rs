@@ -7,6 +7,8 @@ mod live;
 mod preview;
 pub(crate) mod samples;
 mod telemetry;
+mod worker;
+use worker::{Service, serve};
 
 use crate::Options;
 use mihomo_backend::controller::{ConnectionId, Rule, RuleChange};
@@ -198,7 +200,11 @@ impl Edit {
 pub(crate) enum Command {
     LoadRules,
     RefreshRules,
-    SetRuleDisabled(RuleChange),
+    SetRulesDisabled {
+        source: Arc<Vec<Rule>>,
+        changes: Vec<RuleChange>,
+    },
+    RefreshDue,
     CloseConnection(ConnectionId),
     CloseAllConnections,
     Nodes(catalog::Probe),
@@ -233,12 +239,15 @@ pub(crate) fn bypass(value: &str) -> Result<String, &'static str> {
 type Outcome = Result<&'static str, &'static str>;
 pub(crate) enum Event {
     Initial(Appearance),
+    Progress(Option<UpdateProgress>),
     Snapshot(Box<Snapshot>),
     Done(Outcome),
     Saved(Outcome),
     Warning(&'static str),
 }
 struct Session {
+    inspect: watch::Receiver<bool>,
+    shutdown: tokio::sync::oneshot::Receiver<()>,
     events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedReceiver<Option<Command>>,
     running: watch::Sender<bool>,
@@ -260,53 +269,33 @@ impl Session {
         self.send(Event::Snapshot(Box::new(s)));
     }
 }
-trait Service {
-    fn execute(&mut self, command: Command) -> impl Future<Output = Outcome>;
-    fn snapshot(&mut self) -> impl Future<Output = Snapshot>;
-    async fn changed(&mut self);
-}
-async fn serve(service: &mut impl Service, session: &mut Session) {
-    session.publish(service.snapshot().await);
-    loop {
-        tokio::select! {
-            command = session.requests.recv() => {
-                let Some(Some(command)) = command else { break };
-                if matches!(command, Command::Observe) {
-                    session.publish(service.snapshot().await);
-                    continue;
-                }
-                if matches!(command, Command::StopCore | Command::RestartCore) {
-                    session.running(false);
-                    tokio::task::yield_now().await;
-                }
-                let save = matches!(command, Command::Save(_));
-                let closed = match &command {
-                    Command::CloseConnection(id) => Some(Some(*id)),
-                    Command::CloseAllConnections => Some(None),
-                    _ => None,
-                };
-                let automatic = matches!(command, Command::LoadRules);
-                let result = service.execute(command).await;
-                if result.is_ok() && let Some(id) = closed {
-                    session.samples.send_modify(|data| data.closed(id));
-                }
-                // Navigation reads must not acknowledge an unrelated pending action.
-                if automatic {
-                    session.publish(service.snapshot().await);
-                    if let Err(error) = result {
-                        session.send(Event::Warning(error));
-                    }
-                    continue;
-                }
-                if save {
-                    session.send(Event::Saved(result));
-                } else {
-                    session.publish(service.snapshot().await);
-                    session.send(Event::Done(result));
-                }
-            }
-            () = service.changed() => session.publish(service.snapshot().await),
+pub(super) fn revised_rules(
+    current: &Arc<Vec<Rule>>,
+    source: &Arc<Vec<Rule>>,
+    changes: &[RuleChange],
+) -> Result<Arc<Vec<Rule>>, &'static str> {
+    // An automatic reload may have replaced the catalogue while this write
+    // waited in the queue. An index alone does not identify the same policy.
+    if !Arc::ptr_eq(current, source) || changes.is_empty() {
+        return Err("规则已变化，请刷新");
+    }
+    let mut edits: std::collections::HashMap<_, _> = changes
+        .iter()
+        .map(|change| (change.index, change.disabled))
+        .collect();
+    if edits.len() != changes.len() {
+        return Err("规则编号重复");
+    }
+    let mut revised = current.as_ref().clone();
+    for rule in &mut revised {
+        if let Some(disabled) = edits.remove(&rule.index) {
+            rule.disabled = disabled;
         }
+    }
+    if edits.is_empty() {
+        Ok(Arc::new(revised))
+    } else {
+        Err("规则已变化，请刷新")
     }
 }
 
@@ -314,10 +303,16 @@ async fn serve(service: &mut impl Service, session: &mut Session) {
 pub(crate) struct Client {
     requests: mpsc::UnboundedSender<Option<Command>>,
     scope: watch::Sender<TelemetryScope>,
+    inspect: watch::Sender<bool>,
     samples: watch::Sender<Metrics>,
 }
 impl Client {
+    pub(crate) fn inspect_updates(&self, visible: bool) {
+        self.inspect
+            .send_if_modified(|v| std::mem::replace(v, visible) != visible);
+    }
     pub(crate) fn suspend(&self) {
+        self.inspect_updates(false);
         self.scope(TelemetryScope::default());
     }
     #[cfg(test)]
@@ -348,6 +343,7 @@ pub(crate) struct Connection {
 pub(crate) struct BackendBridge {
     client: Client,
     runtime: Runtime,
+    stop: tokio::sync::oneshot::Sender<()>,
     worker: JoinHandle<mihomo_backend::Result<()>>,
 }
 impl BackendBridge {
@@ -362,7 +358,11 @@ impl BackendBridge {
         let (scope, visible) = watch::channel(TelemetryScope::default());
         let (running, active) = watch::channel(false);
         let (samples, metrics) = watch::channel(Metrics::default());
+        let (observe, inspect) = watch::channel(false);
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
         let mut session = Session {
+            inspect,
+            shutdown,
             events: tx,
             requests: rx,
             running,
@@ -384,6 +384,7 @@ impl BackendBridge {
         });
         let client = Client {
             requests,
+            inspect: observe,
             scope,
             samples,
         };
@@ -392,6 +393,7 @@ impl BackendBridge {
                 client: client.clone(),
                 runtime,
                 worker,
+                stop,
             },
             Connection {
                 recovery: Some(recovery),
@@ -404,6 +406,7 @@ impl BackendBridge {
     // The stop marker follows accepted writes even if GPUI retains its client.
     pub(crate) fn shutdown(self) -> mihomo_backend::Result<()> {
         let _ = self.client.requests.send(None);
+        let _ = self.stop.send(());
         self.runtime.block_on(self.worker)?
     }
 }

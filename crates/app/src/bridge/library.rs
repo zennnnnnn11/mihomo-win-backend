@@ -41,11 +41,34 @@ fn read_local(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 impl Catalog {
-    pub(super) fn project(&self, b: &Backend, s: &mut Snapshot) {
+    pub(super) fn record_batch(
+        &mut self,
+        entries: &[mihomo_backend::SubscriptionRefreshOutcome],
+    ) -> (bool, bool) {
+        let mut reload = false;
+        let mut failed = false;
+        for entry in entries {
+            if entry.error.is_some() {
+                failed = true;
+                self.errors.insert(entry.config.clone());
+            } else {
+                self.errors.remove(&entry.config);
+                reload |= entry.reloaded;
+            }
+        }
+        (reload, failed)
+    }
+    pub(super) fn project(&mut self, b: &Backend, s: &mut Snapshot) {
         s.nodes = self.nodes.clone();
+        let subscriptions = b.list_subscriptions();
+        if let Ok(entries) = &subscriptions {
+            self.schedule
+                .plan(entries.iter().filter_map(|s| s.next_update_unix_ms));
+        } else {
+            self.schedule.unavailable();
+        }
         let Ok(list) = b.list_profiles() else { return };
-        let mut subscriptions: HashMap<_, _> = b
-            .list_subscriptions()
+        let mut subscriptions: HashMap<_, _> = subscriptions
             .unwrap_or_default()
             .into_iter()
             .map(|v| (v.config.clone(), v))
@@ -123,7 +146,7 @@ impl Catalog {
         Ok("线路已更新")
     }
 
-    fn import_local(&self, b: &Backend, path: &Path) -> Outcome {
+    fn import_local(&mut self, b: &Backend, path: &Path) -> Outcome {
         let bytes = read_local(path)?;
         let display = path
             .file_stem()
@@ -203,12 +226,8 @@ impl Catalog {
                     .refresh_all_subscriptions()
                     .await
                     .map_err(|e| message(&e))?;
-                self.errors = results
-                    .into_iter()
-                    .filter(|v| v.error.is_some())
-                    .map(|v| v.config)
-                    .collect();
-                if !self.errors.is_empty() {
+                self.errors.clear();
+                if self.record_batch(&results).1 {
                     return Err("部分订阅未完成刷新，请查看标记的配置");
                 }
             }

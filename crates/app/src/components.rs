@@ -124,11 +124,25 @@ impl GlassCard {
 pub(crate) struct CatalogHeader;
 impl CatalogHeader {
     pub(crate) fn render(ui: &Ui<'_, '_>, page: Page, description: &'static str) -> Div {
+        Self::with_actions(ui, page, description, div())
+    }
+
+    pub(crate) fn with_actions(
+        ui: &Ui<'_, '_>,
+        page: Page,
+        description: &'static str,
+        actions: Div,
+    ) -> Div {
         column()
             .flex_none()
             .gap(ui.fit(6., 4.))
             .mb(ui.fit(21., 12.))
-            .child(display(page.title(), if ui.short { 29. } else { 35. }))
+            .child(
+                row()
+                    .justify_between()
+                    .child(display(page.title(), if ui.short { 29. } else { 35. }))
+                    .child(actions),
+            )
             .child(
                 div()
                     .text_color(rgb(GRAPHITE))

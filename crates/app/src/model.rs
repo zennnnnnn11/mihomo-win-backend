@@ -125,6 +125,7 @@ impl Group {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Form {
+    Mrs,
     Listener,
     Dns,
     Mtu,

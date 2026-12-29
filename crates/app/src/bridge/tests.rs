@@ -1,3 +1,4 @@
+mod automation;
 mod monitor;
 
 use super::*;

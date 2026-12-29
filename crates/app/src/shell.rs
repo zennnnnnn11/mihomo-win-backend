@@ -89,6 +89,8 @@ impl Meridian {
         view
     }
     fn scope(&self, window: &Window) {
+        self.client
+            .inspect_updates(window.is_visible() && self.model.page == Page::Preferences);
         self.client.scope(TelemetryScope {
             stream: self.model.desk.monitor.stream(self.model.page),
             paused: self.model.page == Page::Activity && self.model.desk.monitor.paused(),
@@ -132,6 +134,10 @@ impl Meridian {
                         cx,
                     );
                 }
+            }
+            Event::Progress(progress) => {
+                self.model.snapshot.update = progress;
+                self.model.snapshot.update_known = true;
             }
             Event::Done(result) => {
                 let action = self.model.pending.take();

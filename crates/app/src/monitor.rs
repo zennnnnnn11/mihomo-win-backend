@@ -5,13 +5,14 @@ use crate::{
 };
 use mihomo_backend::{
     config::LogLevel,
-    controller::{Connection, ConnectionId, LogSeverity, Rule},
+    controller::{Connection, ConnectionId, LogSeverity, Rule, RuleChange},
 };
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     RefreshRules,
+    Filtered { disabled: bool },
     Rule { index: u32, disabled: bool },
     Pause,
     Close(ConnectionId),
@@ -44,6 +45,7 @@ pub(crate) struct Monitor {
     pub(crate) log_query: String,
     pub(crate) rules: Vec<usize>,
     pub(crate) disabled: usize,
+    pub(crate) matched_disabled: usize,
     pub(crate) connections: Vec<usize>,
     pub(crate) logs: Vec<usize>,
     pub(crate) transition: Option<u32>,
@@ -107,6 +109,7 @@ impl Monitor {
         let query = self.query.trim().to_lowercase();
         self.rules.clear();
         self.disabled = 0;
+        self.matched_disabled = 0;
         for (position, rule) in rules.iter().enumerate() {
             self.disabled += usize::from(rule.disabled);
             if matches!(
@@ -121,9 +124,34 @@ impl Monitor {
                 || contains(&rule.target, &query)
                 || format!("#{:04}", rule.index).contains(&query)
             {
+                self.matched_disabled += usize::from(rule.disabled);
                 self.rules.push(position);
             }
         }
+    }
+    pub(crate) fn rule_command(
+        &self,
+        source: &Arc<Vec<Rule>>,
+        control: Control,
+    ) -> Option<crate::bridge::Command> {
+        let changes: Vec<_> = match control {
+            Control::Filtered { disabled } => self
+                .rules
+                .iter()
+                .filter_map(|&position| source.get(position))
+                .filter(|rule| rule.disabled != disabled)
+                .map(|rule| RuleChange {
+                    index: rule.index,
+                    disabled,
+                })
+                .collect(),
+            Control::Rule { index, disabled } => vec![RuleChange { index, disabled }],
+            _ => return None,
+        };
+        (!changes.is_empty()).then(|| crate::bridge::Command::SetRulesDisabled {
+            source: source.clone(),
+            changes,
+        })
     }
     pub(crate) fn filter_connections(&mut self, data: &Metrics) {
         self.connections.clear();

@@ -83,6 +83,18 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Fails on duplicate startup or a Windows registration failure.
     pub fn start_monitor(&mut self) -> Result<()> {
+        self.start_native_monitor(true)
+    }
+
+    /// Run the Windows watchdog and session recovery while the caller owns
+    /// subscription deadlines and serializes refreshes with its other writes.
+    /// # Errors
+    /// Fails on duplicate startup or a Windows registration failure.
+    pub fn start_monitor_with_external_schedule(&mut self) -> Result<()> {
+        self.start_native_monitor(false)
+    }
+
+    fn start_native_monitor(&mut self, schedule_subscriptions: bool) -> Result<()> {
         if self.monitor.is_some() {
             return Err(Error::Busy);
         }
@@ -90,7 +102,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         let cancel = self.cancel.subscribe();
         let (guard, events) = SessionMonitor::start(self.session_end_handler())?;
         self.registration = Some(guard);
-        self.spawn_monitor(Source::Windows(events), cancel);
+        self.spawn_monitor(Source::Windows(events), cancel, schedule_subscriptions);
         Ok(())
     }
 
@@ -118,14 +130,31 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Fails if a watchdog is already running.
     pub fn start_monitor_with(&mut self, events: mpsc::Receiver<Event>) -> Result<()> {
+        self.start_injected_monitor(events, true)
+    }
+
+    pub(crate) fn start_injected_monitor(
+        &mut self,
+        events: mpsc::Receiver<Event>,
+        schedule_subscriptions: bool,
+    ) -> Result<()> {
         if self.monitor.is_some() {
             return Err(Error::Busy);
         }
-        self.spawn_monitor(Source::Injected(events), self.cancel.subscribe());
+        self.spawn_monitor(
+            Source::Injected(events),
+            self.cancel.subscribe(),
+            schedule_subscriptions,
+        );
         Ok(())
     }
 
-    fn spawn_monitor(&mut self, source: Source, mut cancel: watch::Receiver<()>) {
+    fn spawn_monitor(
+        &mut self,
+        source: Source,
+        mut cancel: watch::Receiver<()>,
+        schedule_subscriptions: bool,
+    ) {
         self.state.send_replace(State::Connecting);
         let watch = Watchdog {
             data: self.data.clone(),
@@ -136,12 +165,13 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             lost: self.rpc.lost.subscribe(),
             refresh: self.refresh.clone(),
         };
-        let subscriptions = self.session().monitored();
+        let subscriptions = schedule_subscriptions.then(|| self.session().monitored());
         self.monitor = Some(tokio::spawn(async move {
             // A stalled panel must not delay watchdog recovery. Dropping the
             // set also aborts its worker if Backend is dropped mid-refresh.
             let mut workers = JoinSet::new();
-            workers.spawn(async move {
+            if let Some(subscriptions) = subscriptions {
+                workers.spawn(async move {
                 loop {
                     if let Ok(outcomes) = subscriptions.refresh_due().await {
                         for item in outcomes {
@@ -154,12 +184,13 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
                     }
                     time::sleep(Duration::from_secs(60)).await;
                 }
-            });
+                });
+            }
             let result = tokio::select! {
                 biased;
                 _ = cancel.changed() => Ok(()),
                 result = watch.run() => result,
-                worker = workers.join_next() => match worker {
+                worker = workers.join_next(), if !workers.is_empty() => match worker {
                     Some(Err(error)) => Err(error.into()),
                     _ => Err(Error::Disconnected),
                 },

@@ -366,3 +366,15 @@ Patching a separate scrim rectangle over only the top-left sidebar leaves the to
 ### G-030 — Replacing GPUI's discrete scroll listener for smooth gliding
 
 In GPUI 0.3.0 `Div::paint`, `paint_mouse_listeners` (which registers user `.on_scroll(...)`) runs before `paint_scroll_listener`, and bubble-phase listeners execute in reverse order. When `Overflow::Scroll` is set on a tracked container or `uniform_list`, GPUI's built-in scroll handler mutates `scroll_offset` discretely before custom `on_scroll` listeners run. Combining `.track_scroll(...)` with `.overflow_hidden()` still binds `scroll_offset`, computes `max_offset`, clips via `overflow_mask`, and translates children, while turning GPUI's built-in wheel mutator into a no-op so one unified easing controller can smoothly glide discrete `ScrollDelta::Lines` notches, pass precise `ScrollDelta::Pixels` and reduced-motion input through immediately, and stop scheduling frames at zero idle CPU once settled.
+
+### G-031 — A single owner for automatic subscription refresh
+
+`Backend::start_monitor()` already checks subscriptions on startup and after each 60-second sleep. Adding a second timer races the GUI queue and leaves an idle wake even with no subscriptions. Meridian uses `start_monitor_with_external_schedule()` to keep the native watchdog and session recovery while owning the subscription clock. The watchdog retains its independent service health checks. Trust `next_update_unix_ms` for provider intervals and the backend floor. Failed downloads keep their previous success time, so an overdue timestamp can otherwise cause an immediate retry loop. Back off the attempted deadlines and honor earlier wakes for newly due sources. A partial failure can coincide with a successful active reload. Check each outcome's `reloaded` flag and retain failure markers for unrelated subscriptions.
+
+### G-032 — Asset progress has its own visibility and completion rules
+
+GPUI Windows reports minimization and restoration through a deferred visibility callback on `WM_SIZE`. A window can also remain visible without keyboard focus. Gate asset reads on the visible Preferences page and explicitly clear the gate when the last window closes. Updates may restart the core, so the telemetry requirement for a running core would lose progress. Only arm the next read for a nonterminal job. Suppress unchanged progress events and keep automatic replies separate from `Done`, which releases the pending UI command. The MRS key identifies an authorized catalog entry. A valid local key can still be absent from service policy.
+
+### G-033 — Filtered row positions expire on catalog replacement
+
+A virtualized Rules row uses a position in a cached filter. Its controller index comes from the source rule. Build a single patch from the full filtered set at click time and keep the source `Arc` with the request. If a scheduled subscription reload replaces the catalog before the write runs, reject the stale request even when every numeric index still exists. Publish a changed table only after backend success so the filtered rows, counts and switches advance together.

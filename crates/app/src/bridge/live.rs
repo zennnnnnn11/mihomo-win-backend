@@ -153,18 +153,27 @@ impl Live<'_> {
         );
         Ok("规则已刷新")
     }
-    async fn set_rule(&mut self, change: mihomo_backend::controller::RuleChange) -> Outcome {
-        self.backend
-            .set_rules_disabled(vec![change])
+    async fn refresh_due(&mut self) -> Outcome {
+        let started = super::worker::unix_ms();
+        let entries = self
+            .backend
+            .refresh_due_subscriptions()
             .await
-            .map_err(|error| message(&error))?;
-        if let Some(rule) = Arc::make_mut(&mut self.rules)
-            .iter_mut()
-            .find(|rule| rule.index == change.index)
-        {
-            rule.disabled = change.disabled;
+            .map_err(|_| {
+                self.catalog.schedule.retry(started);
+                "暂时无法读取订阅计划"
+            })?;
+        let (reload, failed) = self.catalog.record_batch(&entries);
+        if failed {
+            self.catalog.schedule.retry(started);
         }
-        Ok("规则已更新")
+        if reload {
+            self.refresh_catalog().await;
+        }
+        if failed {
+            return Err("部分订阅未能自动更新，请查看配置订阅");
+        }
+        Ok("订阅已自动更新")
     }
     async fn disconnect(&self, id: Option<mihomo_backend::controller::ConnectionId>) -> Outcome {
         match id {
@@ -174,11 +183,27 @@ impl Live<'_> {
         .map(|()| "已断开连接")
         .map_err(|error| message(&error))
     }
+    async fn set_rules(
+        &mut self,
+        source: &Arc<Vec<mihomo_backend::controller::Rule>>,
+        changes: Vec<mihomo_backend::controller::RuleChange>,
+    ) -> Outcome {
+        let revised = super::revised_rules(&self.rules, source, &changes)?;
+        self.backend
+            .set_rules_disabled(changes)
+            .await
+            .map_err(|error| message(&error))?;
+        self.rules = revised;
+        Ok("规则已更新")
+    }
     async fn perform(&mut self, c: Command) -> Outcome {
         let b = self.backend;
         match c {
             Command::LoadRules | Command::RefreshRules => return self.load_rules().await,
-            Command::SetRuleDisabled(change) => return self.set_rule(change).await,
+            Command::RefreshDue => return self.refresh_due().await,
+            Command::SetRulesDisabled { source, changes } => {
+                return self.set_rules(&source, changes).await;
+            }
             Command::CloseConnection(id) => return self.disconnect(Some(id)).await,
             Command::CloseAllConnections => return self.disconnect(None).await,
             Command::Nodes(op) => return self.catalog.probe(b, op).await,
@@ -260,12 +285,10 @@ impl Live<'_> {
             }
             Command::FlushDnsCache => b.flush_dns_cache().await.map_err(|e| message(&e))?,
             Command::FlushFakeipCache => b.flush_fakeip_cache().await.map_err(|e| message(&e))?,
-            Command::RefreshUpdateStatus => {
-                b.update_status().await.map_err(|e| message(&e))?;
-            }
+            Command::RefreshUpdateStatus => return self.progress().await.map(|_| "进度已刷新"),
             Command::TriggerUpdate(asset) => {
                 b.trigger_update(asset).await.map_err(|e| message(&e))?;
-                return Ok("已提交更新，请刷新查看进度");
+                return Ok("已提交更新");
             }
             Command::Save(p) => return save(p, &self.dir),
         }
@@ -292,6 +315,12 @@ impl Service for Live<'_> {
             self.refresh_catalog().await;
         }
         result
+    }
+    fn next_due(&self) -> Option<u64> {
+        self.catalog.schedule.next
+    }
+    async fn progress(&mut self) -> super::worker::Progress {
+        self.backend.update_status().await.map_err(|e| message(&e))
     }
     async fn changed(&mut self) {
         if self.states.changed().await.is_err() {
@@ -338,7 +367,7 @@ async fn open(o: &Options) -> mihomo_backend::Result<(Backend, PathBuf)> {
     let config = config(o)?;
     let dir = config.data_dir.clone();
     let mut b = Backend::open(config).await?;
-    b.start_monitor()?;
+    b.start_monitor_with_external_schedule()?;
     Ok((b, dir))
 }
 pub(super) async fn run(

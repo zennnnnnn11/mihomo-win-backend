@@ -8,6 +8,7 @@ use gpui::{App, AppContext, Context, Entity, Window};
 use mihomo_backend::Settings;
 
 pub(crate) struct Fields {
+    pub(crate) mrs: Entity<TextField>,
     pub(crate) rules: Entity<TextField>,
     pub(crate) connections: Entity<TextField>,
     pub(crate) logs: Entity<TextField>,
@@ -87,6 +88,7 @@ impl Fields {
             yaml,
             filter,
             url,
+            mrs: field("MRS 规则集 · 输入目录 Key"),
             display: field("显示名称"),
             slug: field("配置标识 · 留空自动生成"),
             interval: field("分钟 · 留空跟随提供商"),
@@ -149,6 +151,7 @@ impl Fields {
     pub(crate) fn validate(&self, form: Form, cx: &App) -> Result<Command, &'static str> {
         let text = |e: &Entity<TextField>| e.read(cx).text();
         Ok(Command::Update(match form {
+            Form::Mrs => return mrs_command(text(&self.mrs)),
             Form::Listener => Edit::Listener(
                 text(&self.port)
                     .trim()
@@ -181,5 +184,38 @@ impl Fields {
                     .map_err(|_| "请用逗号分隔有效的备用 DNS 地址")?,
             ),
         }))
+    }
+}
+fn mrs_command(value: &str) -> Result<Command, &'static str> {
+    let key = value
+        .parse()
+        .map_err(|_| "Key 仅限 1–64 位英文字母、数字、下划线或短横线")?;
+    Ok(Command::TriggerUpdate(mihomo_backend::update::Asset::Mrs {
+        key,
+    }))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mihomo_backend::update::Asset;
+
+    #[test]
+    fn mrs_is_a_catalog_key_not_a_filename() {
+        for invalid in [
+            "",
+            " rules",
+            "规则",
+            "a/b",
+            "file.mrs",
+            "../",
+            &"x".repeat(65),
+        ] {
+            assert!(mrs_command(invalid).is_err());
+        }
+        for valid in ["a", "geo_CN-4", &"k".repeat(64)] {
+            assert!(
+                matches!(mrs_command(valid), Ok(Command::TriggerUpdate(Asset::Mrs {key})) if key.as_ref() == valid)
+            );
+        }
     }
 }

@@ -111,6 +111,7 @@ async fn review(
                 })?;
                 capture(handle, name, cx)?;
             }
+            review_assets(handle, cx)?;
             handle.update(cx, |view, w, cx| {
                 view.scroll
                     .preferences
@@ -136,6 +137,55 @@ async fn review(
     }
     Ok(())
 }
+fn review_assets(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::model::Form;
+    use mihomo_backend::update::{UpdateProgress, UpdateStage};
+
+    handle.update(cx, |view, w, cx| {
+        view.fields
+            .mrs
+            .update(cx, |field, cx| field.reset("rules/example.mrs".into(), cx));
+        view.activate(Action::Save(Form::Mrs), w, cx);
+        assert!(view.model.pending.is_none());
+        assert!(view.model.notice.is_some());
+        view.model.notice = None;
+        view.scroll.preferences.handle().scroll_to_bottom();
+        cx.notify();
+    })?;
+    capture(handle, "MrsInvalid", cx)?;
+    handle.update(cx, |view, _, cx| {
+        view.fields
+            .mrs
+            .update(cx, |field, cx| field.reset("geosite-cn".into(), cx));
+        if let Ok(crate::bridge::Command::TriggerUpdate(asset)) =
+            view.fields.validate(Form::Mrs, cx)
+            && let Some(total_bytes) = std::num::NonZeroU64::new(100)
+        {
+            view.model.snapshot.update = Some(UpdateProgress {
+                asset,
+                stage: UpdateStage::Downloading {
+                    received_bytes: 50,
+                    total_bytes,
+                },
+            });
+        }
+        assert!(view.model.snapshot.update.is_some());
+        view.scroll.preferences.handle().scroll_to_bottom();
+        cx.notify();
+    })?;
+    capture(handle, "MrsProgress", cx)?;
+    handle.update(cx, |view, _, cx| {
+        view.model.snapshot.update = None;
+        view.fields
+            .mrs
+            .update(cx, |field, cx| field.reset(String::new(), cx));
+    })?;
+    Ok(())
+}
+
 fn review_wheel(
     handle: WindowHandle<Meridian>,
     page: Page,

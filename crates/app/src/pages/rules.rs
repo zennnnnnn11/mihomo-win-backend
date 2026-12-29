@@ -122,10 +122,37 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let model = ui.model;
     let monitor = &model.desk.monitor;
-    let page = column().child(CatalogHeader::render(
+    let mut actions = row().gap(px(4.));
+    if model.snapshot.state == State::Running {
+        for (title, disabled, count) in [
+            ("全部启用", false, monitor.matched_disabled),
+            (
+                "全部禁用",
+                true,
+                monitor.rules.len() - monitor.matched_disabled,
+            ),
+        ] {
+            let enabled = count > 0 && model.pending.is_none();
+            let button = ActionButton::Ghost
+                .render(
+                    &Ui {
+                        inert: ui.inert || !enabled,
+                        ..*ui
+                    },
+                    title,
+                    Action::Monitor(Control::Filtered { disabled }),
+                )
+                .min_w(px(76.))
+                .px(px(10.))
+                .when(!enabled, |el| el.opacity(0.35));
+            actions = actions.child(button);
+        }
+    }
+    let page = column().child(CatalogHeader::with_actions(
         ui,
         Page::Rules,
-        "按匹配顺序查看流量去向，随时启用或停用单条规则。",
+        "按顺序匹配流量，批量操作仅对当前筛选结果生效。",
+        actions,
     ));
     if model.snapshot.state != State::Running {
         return page.child(super::stopped(ui));
