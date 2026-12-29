@@ -8,6 +8,9 @@ use gpui::{App, AppContext, Context, Entity, Window};
 use mihomo_backend::Settings;
 
 pub(crate) struct Fields {
+    pub(crate) rules: Entity<TextField>,
+    pub(crate) connections: Entity<TextField>,
+    pub(crate) logs: Entity<TextField>,
     pub(crate) filter: Entity<TextField>,
     pub(crate) yaml: Entity<TextField>,
     pub(crate) url: Entity<TextField>,
@@ -23,6 +26,39 @@ pub(crate) struct Fields {
 }
 impl Fields {
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Meridian>) -> Self {
+        let rules = cx.new(|cx| TextField::new("搜索规则、策略或序号", w, cx));
+        let connections = cx.new(|cx| TextField::new("搜索主机、进程或线路", w, cx));
+        let logs = cx.new(|cx| TextField::new("搜索日志", w, cx));
+        cx.observe(&rules, |view, entity, cx| {
+            let text = entity.read(cx).text();
+            let monitor = &mut view.model.desk.monitor;
+            if monitor.query != text {
+                text.clone_into(&mut monitor.query);
+                monitor.filter_rules(&view.model.snapshot.rules);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&connections, |view, entity, cx| {
+            let text = entity.read(cx).text();
+            let monitor = &mut view.model.desk.monitor;
+            if monitor.connection_query != text {
+                text.clone_into(&mut monitor.connection_query);
+                monitor.filter_connections(&view.model.metrics);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&logs, |view, entity, cx| {
+            let text = entity.read(cx).text();
+            let monitor = &mut view.model.desk.monitor;
+            if monitor.log_query != text {
+                text.clone_into(&mut monitor.log_query);
+                monitor.filter_logs(&view.model.metrics);
+                cx.notify();
+            }
+        })
+        .detach();
         let yaml = cx.new(|cx| TextField::yaml(w, cx));
         let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
         cx.observe(&filter, |view, e, cx| {
@@ -45,6 +81,9 @@ impl Fields {
             e
         };
         Self {
+            rules,
+            connections,
+            logs,
             yaml,
             filter,
             url,

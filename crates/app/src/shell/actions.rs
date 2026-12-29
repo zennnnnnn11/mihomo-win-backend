@@ -311,3 +311,49 @@ impl Meridian {
         }
     }
 }
+impl Meridian {
+    pub(super) fn monitor(
+        &mut self,
+        control: crate::monitor::Control,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::monitor::Control;
+        let desk = &mut self.model.desk;
+        let command = match control {
+            Control::Pause => {
+                let paused = &mut desk.monitor.paused[desk.monitor.tab as usize];
+                *paused = !*paused;
+                desk.confirm = Confirm::None;
+                self.scope(window);
+                return;
+            }
+            Control::Clear => {
+                self.client.clear_logs();
+                return;
+            }
+            Control::AskClose => {
+                desk.confirm = Confirm::CloseAll;
+                return;
+            }
+            Control::Cancel => {
+                desk.confirm = Confirm::None;
+                return;
+            }
+            _ if self.model.pending.is_some() => return,
+            Control::CloseAll => {
+                if desk.confirm != Confirm::CloseAll {
+                    return;
+                }
+                desk.confirm = Confirm::None;
+                Command::CloseAllConnections
+            }
+            Control::Close(id) => Command::CloseConnection(id),
+            Control::Rule { index, disabled } => {
+                Command::SetRuleDisabled(mihomo_backend::controller::RuleChange { index, disabled })
+            }
+            Control::RefreshRules => Command::RefreshRules,
+        };
+        self.dispatch(Action::Monitor(control), command, cx);
+    }
+}

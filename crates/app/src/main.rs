@@ -8,6 +8,7 @@ mod fields;
 mod grain;
 mod icons;
 mod model;
+mod monitor;
 mod motion;
 mod pages;
 mod shell;

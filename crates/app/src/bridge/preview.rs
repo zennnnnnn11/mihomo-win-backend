@@ -29,6 +29,7 @@ impl Preview {
             total: 200_000_000_000,
             expire: 0,
         });
+        s.rules = Arc::new(super::samples::rules());
         super::fixtures::seed(&mut s);
         s.startup = Some(AutostartStatus {
             run_entry_matches: false,
@@ -114,6 +115,13 @@ impl Preview {
     fn apply(&mut self, c: Command) -> Outcome {
         let s = &mut self.0;
         match c {
+            Command::SetRuleDisabled(change) => {
+                let rule = Arc::make_mut(&mut s.rules)
+                    .iter_mut()
+                    .find(|r| r.index == change.index)
+                    .ok_or("规则已变化，请刷新")?;
+                rule.disabled = change.disabled;
+            }
             Command::Nodes(op) => return Arc::make_mut(&mut s.nodes).preview(op),
             Command::Profile(op) => return super::fixtures::apply(s, *op),
             Command::StartCore => s.state = State::Running,

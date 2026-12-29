@@ -70,6 +70,7 @@ struct Live<'a> {
     dir: PathBuf,
     states: watch::Receiver<BackendState>,
     apps: Option<Arc<Vec<Uwp>>>,
+    rules: Arc<Vec<mihomo_backend::controller::Rule>>,
     catalog: super::catalog::Catalog,
 }
 impl Live<'_> {
@@ -94,7 +95,7 @@ impl Live<'_> {
         ));
         Ok(())
     }
-    async fn edit(&self, patch: Edit) -> Outcome {
+    async fn edit(&mut self, patch: Edit) -> Outcome {
         let b = self.backend;
         let before = b.settings().map_err(|e| message(&e))?;
         let after = b
@@ -107,6 +108,7 @@ impl Live<'_> {
             b.reload_active()
                 .await
                 .map_err(|_| "设置已保存，重载未完成，请检查配置后重试")?;
+            self.refresh_catalog().await;
         } else if before.system_proxy_bypass != after.system_proxy_bypass
             && b.system_proxy_status()
                 .is_ok_and(|s| s.ownership == ProxyOwnership::Owned)
@@ -129,9 +131,56 @@ impl Live<'_> {
         b.start_profile(&p.config).await.map_err(|e| message(&e))?;
         Ok(())
     }
+    async fn refresh_catalog(&mut self) {
+        if self
+            .catalog
+            .probe(self.backend, super::catalog::Probe::Load)
+            .await
+            .is_err()
+        {
+            self.catalog.nodes = Arc::default();
+        }
+        if self.load_rules().await.is_err() {
+            self.rules = Arc::default();
+        }
+    }
+    async fn load_rules(&mut self) -> Outcome {
+        self.rules = Arc::new(
+            self.backend
+                .rules()
+                .await
+                .map_err(|error| message(&error))?,
+        );
+        Ok("规则已刷新")
+    }
+    async fn set_rule(&mut self, change: mihomo_backend::controller::RuleChange) -> Outcome {
+        self.backend
+            .set_rules_disabled(vec![change])
+            .await
+            .map_err(|error| message(&error))?;
+        if let Some(rule) = Arc::make_mut(&mut self.rules)
+            .iter_mut()
+            .find(|rule| rule.index == change.index)
+        {
+            rule.disabled = change.disabled;
+        }
+        Ok("规则已更新")
+    }
+    async fn disconnect(&self, id: Option<mihomo_backend::controller::ConnectionId>) -> Outcome {
+        match id {
+            Some(id) => self.backend.close_connection(id).await,
+            None => self.backend.close_all_connections().await,
+        }
+        .map(|()| "已断开连接")
+        .map_err(|error| message(&error))
+    }
     async fn perform(&mut self, c: Command) -> Outcome {
         let b = self.backend;
         match c {
+            Command::LoadRules | Command::RefreshRules => return self.load_rules().await,
+            Command::SetRuleDisabled(change) => return self.set_rule(change).await,
+            Command::CloseConnection(id) => return self.disconnect(Some(id)).await,
+            Command::CloseAllConnections => return self.disconnect(None).await,
             Command::Nodes(op) => return self.catalog.probe(b, op).await,
             Command::Profile(op) => return self.catalog.profile(b, *op).await,
             Command::Observe | Command::Refresh => {
@@ -226,20 +275,21 @@ impl Live<'_> {
 impl Service for Live<'_> {
     async fn execute(&mut self, c: Command) -> Outcome {
         use super::catalog::ProfileOp;
-        let reload = matches!(
-            &c,
-            Command::StartCore | Command::RestartCore | Command::ReloadCore | Command::Update(_)
-        ) || matches!(&c,Command::Profile(op) if matches!(**op,ProfileOp::Activate(_)|ProfileOp::Override(_)|ProfileOp::Refresh(_)|ProfileOp::RefreshAll));
+        let reload = match &c {
+            Command::StartCore | Command::RestartCore | Command::ReloadCore => true,
+            Command::Profile(operation) => match operation.as_ref() {
+                ProfileOp::Refresh(name) => self
+                    .backend
+                    .settings()
+                    .is_ok_and(|settings| settings.active_profile.as_ref() == Some(name)),
+                ProfileOp::Activate(_) | ProfileOp::Override(_) | ProfileOp::RefreshAll => true,
+                _ => false,
+            },
+            _ => false,
+        };
         let result = self.perform(c).await;
-        if reload
-            && self.status().await == State::Running
-            && self
-                .catalog
-                .probe(self.backend, super::catalog::Probe::Load)
-                .await
-                .is_err()
-        {
-            self.catalog.nodes = Arc::default();
+        if reload && self.status().await == State::Running {
+            self.refresh_catalog().await;
         }
         result
     }
@@ -256,7 +306,9 @@ impl Service for Live<'_> {
         }
         if s.state != State::Running {
             self.catalog.nodes = Arc::default();
+            self.rules = Arc::default();
         }
+        s.rules = self.rules.clone();
         self.catalog.project(b, &mut s);
         s.startup = b.autostart_status().ok();
         s.proxy = b.system_proxy_status().ok();
@@ -310,6 +362,7 @@ pub(super) async fn run(
                     dir,
                     states: b.backend_state(),
                     apps: None,
+                    rules: Arc::default(),
                     catalog: super::catalog::Catalog::default(),
                 };
                 tokio::select! {

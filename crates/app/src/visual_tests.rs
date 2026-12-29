@@ -71,12 +71,14 @@ async fn review(
             assert!(view.model.outgoing.is_none());
         })?;
         handle.update(cx, |view, _, _| {
-            view.model.notice = None;
-            if page == Page::Overview {
-                view.model.metrics = crate::bridge::Metrics::preview();
-            }
+            seed(view, page);
         })?;
         capture(handle, &format!("{page:?}"), cx)?;
+        match page {
+            Page::Activity => review_activity(handle, cx)?,
+            Page::Rules => review_rules(handle, cx)?,
+            _ => {}
+        }
         if page == Page::Profiles {
             handle.update(cx, |view, w, cx| {
                 view.activate(Action::Desk(Task::Import), w, cx);
@@ -132,6 +134,64 @@ async fn review(
             })?;
         }
     }
+    Ok(())
+}
+fn seed(view: &mut Meridian, page: Page) {
+    view.model.notice = None;
+    if page == Page::Activity {
+        view.model.samples(crate::bridge::Metrics::fixture(
+            crate::bridge::Stream::Connections,
+        ));
+        assert_eq!(view.model.desk.monitor.connections.len(), 12);
+    }
+    if page == Page::Rules {
+        assert_eq!(view.model.desk.monitor.rules.len(), 48);
+    }
+    if page == Page::Overview {
+        view.model.metrics = crate::bridge::Metrics::preview();
+    }
+}
+fn review_rules(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    handle.update(cx, |view, window, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::Rules, 2)), window, cx);
+        assert_eq!(view.model.desk.monitor.rules.len(), 6);
+    })?;
+    capture(handle, "RulesDisabled", cx)?;
+    handle.update(cx, |view, window, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::Rules, 0)), window, cx);
+    })?;
+    Ok(())
+}
+fn review_activity(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::bridge::{Metrics, Stream};
+    use crate::monitor::Control;
+    handle.update(cx, |view, window, cx| {
+        view.activate(Action::Monitor(Control::Pause), window, cx);
+        assert!(view.model.desk.monitor.paused());
+        view.activate(Action::Monitor(Control::AskClose), window, cx);
+    })?;
+    capture(handle, "CloseConfirm", cx)?;
+    handle.update(cx, |view, window, cx| {
+        view.activate(Action::Monitor(Control::Cancel), window, cx);
+        view.activate(Action::Monitor(Control::Pause), window, cx);
+        assert!(!view.model.desk.monitor.paused());
+        view.activate(Action::Desk(Task::Strip(Strip::Activity, 1)), window, cx);
+        view.activate(Action::Desk(Task::Strip(Strip::Level, 3)), window, cx);
+        view.model.samples(Metrics::fixture(Stream::Logs(
+            mihomo_backend::config::LogLevel::Debug,
+        )));
+        assert_eq!(view.model.desk.monitor.logs.len(), 24);
+    })?;
+    capture(handle, "Logs", cx)?;
+    handle.update(cx, |view, window, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::Activity, 0)), window, cx);
+    })?;
     Ok(())
 }
 fn search_input(

@@ -1,3 +1,4 @@
+use crate::monitor::{LEVELS, Monitor, RuleStatus, Tab};
 use crate::{
     bridge::catalog::Nodes,
     model::{AppModel, Key, index},
@@ -8,6 +9,9 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Strip {
+    Rules,
+    Activity,
+    Level,
     Sort,
     Tab,
     Strategy,
@@ -15,6 +19,9 @@ pub(crate) enum Strip {
 impl Strip {
     pub(crate) fn options(self) -> (&'static [&'static str], f32) {
         match self {
+            Self::Rules => (&["全部", "已启用", "已禁用"], 60.),
+            Self::Activity => (&["实时连接", "内核日志"], 93.),
+            Self::Level => (&["信息", "警告", "错误", "调试"], 46.),
             Self::Sort => (&["默认", "延迟"], 46.),
             Self::Tab => (&["配置文件", "全局覆写"], 92.),
             Self::Strategy => (&["Auto", "Direct", "Local", "System"], 68.),
@@ -59,9 +66,11 @@ pub(crate) enum Confirm {
     None,
     Delete(ConfigName),
     ClearYaml,
+    CloseAll,
 }
 #[derive(Default)]
 pub(crate) struct Desk {
+    pub(crate) monitor: Monitor,
     pub(crate) group: usize,
     pub(crate) sort: Sort,
     pub(crate) order: Arc<Vec<usize>>,
@@ -77,6 +86,12 @@ pub(crate) struct Desk {
 impl Desk {
     pub(crate) fn selected(&self, s: Strip) -> usize {
         match s {
+            Strip::Rules => self.monitor.status as usize,
+            Strip::Activity => self.monitor.tab as usize,
+            Strip::Level => LEVELS
+                .iter()
+                .position(|level| *level == self.monitor.level)
+                .unwrap_or_default(),
             Strip::Tab => self.tab,
             Strip::Sort => usize::from(self.sort == Sort::Latency),
             Strip::Strategy => self.strategy,
@@ -93,6 +108,24 @@ impl AppModel {
     pub(crate) fn strip(&mut self, s: Strip, i: usize) {
         let old = self.desk.selected(s);
         match s {
+            Strip::Rules => {
+                self.desk.monitor.status = match i {
+                    1 => RuleStatus::Enabled,
+                    2 => RuleStatus::Disabled,
+                    _ => RuleStatus::All,
+                };
+                self.desk.monitor.filter_rules(&self.snapshot.rules);
+            }
+            Strip::Activity => {
+                self.desk.confirm = Confirm::None;
+                self.desk.monitor.tab = if i == 1 { Tab::Logs } else { Tab::Connections };
+            }
+            Strip::Level => {
+                if let Some(level) = LEVELS.get(i) {
+                    self.desk.monitor.level = *level;
+                }
+                self.desk.monitor.filter_logs(&self.metrics);
+            }
             Strip::Tab => {
                 self.desk.tab = i;
                 self.desk.confirm = Confirm::None;

@@ -79,6 +79,10 @@ impl Track {
         self.start = Some(now);
     }
 
+    pub(crate) fn at_rest_off(&self) -> bool {
+        self.start.is_none() && self.goal.abs() <= f32::EPSILON
+    }
+
     pub(crate) fn read(&mut self, frame: &mut Frame) -> f32 {
         if let Some(start) = self.start {
             if frame.reduced || frame.now.saturating_duration_since(start) >= self.pace.duration() {

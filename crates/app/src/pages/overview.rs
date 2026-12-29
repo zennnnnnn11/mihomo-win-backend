@@ -129,7 +129,7 @@ fn spark(data: &Metrics) -> impl IntoElement {
     .w_full()
     .h(px(41.))
 }
-fn bytes(v: u64) -> String {
+pub(super) fn bytes(v: u64) -> String {
     let (scale, unit) = match v {
         1_000_000_000..=u64::MAX => (1_000_000_000, "GB"),
         1_000_000..=999_999_999 => (1_000_000, "MB"),

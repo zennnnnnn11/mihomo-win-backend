@@ -5,9 +5,11 @@ mod fixtures;
 mod library;
 mod live;
 mod preview;
+pub(crate) mod samples;
 mod telemetry;
 
 use crate::Options;
+use mihomo_backend::controller::{ConnectionId, Rule, RuleChange};
 use mihomo_backend::{
     AppContainerId, RuntimeSettings, Settings, SubscriptionUsage,
     config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
@@ -16,7 +18,7 @@ use mihomo_backend::{
 };
 use serde::{Deserialize, Serialize};
 use std::{io, net::IpAddr, num::NonZeroU16, path::Path, sync::Arc};
-pub(crate) use telemetry::{Metrics, TelemetryScope};
+pub(crate) use telemetry::{Metrics, Stream, TelemetryScope};
 use tokio::{
     runtime::{Builder, Runtime},
     sync::{mpsc, watch},
@@ -95,6 +97,7 @@ impl State {
 }
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub(crate) rules: Arc<Vec<Rule>>,
     pub(crate) nodes: Arc<catalog::Nodes>,
     pub(crate) library: Vec<catalog::Profile>,
     pub(crate) state: State,
@@ -116,6 +119,7 @@ impl Snapshot {
         Self {
             state,
             nodes: Arc::default(),
+            rules: Arc::default(),
             library: Vec::new(),
             port: None,
             version: None,
@@ -192,6 +196,11 @@ impl Edit {
 }
 
 pub(crate) enum Command {
+    LoadRules,
+    RefreshRules,
+    SetRuleDisabled(RuleChange),
+    CloseConnection(ConnectionId),
+    CloseAllConnections,
     Nodes(catalog::Probe),
     Profile(Box<catalog::ProfileOp>),
     Observe,
@@ -233,6 +242,7 @@ struct Session {
     events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedReceiver<Option<Command>>,
     running: watch::Sender<bool>,
+    samples: watch::Sender<Metrics>,
 }
 impl Session {
     fn send(&self, event: Event) {
@@ -265,12 +275,29 @@ async fn serve(service: &mut impl Service, session: &mut Session) {
                     session.publish(service.snapshot().await);
                     continue;
                 }
-                if matches!(command,Command::StopCore | Command::RestartCore) {
+                if matches!(command, Command::StopCore | Command::RestartCore) {
                     session.running(false);
                     tokio::task::yield_now().await;
                 }
                 let save = matches!(command, Command::Save(_));
+                let closed = match &command {
+                    Command::CloseConnection(id) => Some(Some(*id)),
+                    Command::CloseAllConnections => Some(None),
+                    _ => None,
+                };
+                let automatic = matches!(command, Command::LoadRules);
                 let result = service.execute(command).await;
+                if result.is_ok() && let Some(id) = closed {
+                    session.samples.send_modify(|data| data.closed(id));
+                }
+                // Navigation reads must not acknowledge an unrelated pending action.
+                if automatic {
+                    session.publish(service.snapshot().await);
+                    if let Err(error) = result {
+                        session.send(Event::Warning(error));
+                    }
+                    continue;
+                }
                 if save {
                     session.send(Event::Saved(result));
                 } else {
@@ -287,8 +314,12 @@ async fn serve(service: &mut impl Service, session: &mut Session) {
 pub(crate) struct Client {
     requests: mpsc::UnboundedSender<Option<Command>>,
     scope: watch::Sender<TelemetryScope>,
+    samples: watch::Sender<Metrics>,
 }
 impl Client {
+    pub(crate) fn clear_logs(&self) {
+        self.samples.send_modify(|data| data.logs = Arc::default());
+    }
     pub(crate) fn send(&self, command: Command) -> bool {
         self.requests.send(Some(command)).is_ok()
     }
@@ -326,11 +357,12 @@ impl BackendBridge {
             events: tx,
             requests: rx,
             running,
+            samples: samples.clone(),
         };
         let feed = telemetry::Feed {
             visible,
             active,
-            samples,
+            samples: samples.clone(),
         };
         let worker = runtime.spawn(async move {
             if options.preview {
@@ -340,7 +372,11 @@ impl BackendBridge {
                 live::run(&mut session, feed, options).await
             }
         });
-        let client = Client { requests, scope };
+        let client = Client {
+            requests,
+            scope,
+            samples,
+        };
         Ok((
             Self {
                 client: client.clone(),

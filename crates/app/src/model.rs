@@ -131,6 +131,7 @@ pub(crate) enum Form {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
+    Monitor(crate::monitor::Control),
     Desk(crate::workspace::Task),
     Navigate(Page),
     Toggle(Setting),
@@ -157,6 +158,7 @@ pub(crate) enum Action {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
+    Rule,
     Strip(crate::workspace::Strip),
     Delay,
     Auto,
@@ -284,6 +286,7 @@ impl AppModel {
                 .position(|g| g.name == *name)
                 .unwrap_or_default();
         }
+        self.rules_changed(&snapshot.rules);
         self.snapshot = snapshot;
         if changed {
             self.reorder();
@@ -312,9 +315,10 @@ impl AppModel {
 
     pub(crate) fn advance(&mut self, frame: &mut Frame) {
         self.values.clear();
-        for (&key, track) in &mut self.tracks {
+        self.tracks.retain(|&key, track| {
             self.values.insert(key, track.read(frame));
-        }
+            !matches!(key, Key::Hover(..) | Key::Press(..)) || !track.at_rest_off()
+        });
         if self.value(Key::Page) >= 1. {
             self.outgoing = None;
         }
@@ -337,6 +341,15 @@ impl AppModel {
         })
     }
 
+    pub(crate) fn rule_transition(&mut self, disabled: bool) {
+        self.tracks.remove(&Key::Rule);
+        self.glide(
+            Key::Rule,
+            Pace::Control,
+            f32::from(disabled),
+            f32::from(!disabled),
+        );
+    }
     pub(crate) fn refreshed(&mut self) {
         self.tracks.remove(&Key::Delay);
         self.glide(Key::Delay, Pace::Control, 0., 1.);

@@ -1,8 +1,10 @@
+mod activity;
 mod import;
 mod overview;
 mod preferences;
 mod profiles;
 mod proxies;
+mod rules;
 mod uwp;
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     if ui.model.overlay == crate::model::Overlay::Profile {
@@ -14,12 +16,9 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
 
 use crate::{
     bridge::Snapshot,
-    components::{
-        ActionButton, CatalogHeader, GlassCard, ToggleSwitch, Ui, column, field, row, section,
-    },
-    icons,
+    components::{ActionButton, GlassCard, ToggleSwitch, Ui, column, field, row},
     model::{Action, Page, Setting},
-    theme::{COBALT, MUTED},
+    theme::MUTED,
 };
 use gpui::{Div, Stateful, div, prelude::*, px, rgb};
 use mihomo_backend::windows::ProxyOwnership;
@@ -76,9 +75,13 @@ pub(crate) fn sheet(
         Page::Profiles => profiles::render(ui),
         Page::Overview => overview::render(ui, small),
         Page::Preferences => preferences::render(ui),
-        _ => placeholder(ui, page),
+        Page::Activity => activity::render(ui),
+        Page::Rules => rules::render(ui),
     };
-    let fixed = matches!(page, Page::Proxies | Page::Profiles);
+    let fixed = matches!(
+        page,
+        Page::Proxies | Page::Profiles | Page::Rules | Page::Activity
+    );
     column()
         .id(page.title())
         .absolute()
@@ -106,37 +109,67 @@ pub(crate) fn sheet(
         ))
 }
 
-fn placeholder(ui: &Ui<'_, '_>, page: Page) -> Div {
-    let (subtitle, label, caption) = match page {
-        Page::Rules => (
-            "按匹配顺序查看网络请求的去向。",
-            "ROUTING TABLE",
-            "规则列表与匹配详情将在后续版本开放。",
-        ),
-        Page::Activity => (
-            "查看活跃连接与内核日志。",
-            "CONNECTIONS  /  LOGS",
-            "实时连接与日志视图将在后续版本开放。",
-        ),
-        Page::Proxies | Page::Profiles | Page::Overview | Page::Preferences => return column(),
-    };
-    column()
-        .child(CatalogHeader::render(ui, page, subtitle))
-        .child(
-            GlassCard::panel()
-                .p(px(28.))
-                .gap(px(15.))
-                .child(
-                    row()
-                        .gap(px(12.))
-                        .child(icons::nav(page, rgb(COBALT)))
-                        .child(section(label)),
-                )
-                .child(div().text_color(rgb(MUTED)).child(caption))
-                .child(row().child(ActionButton::Secondary.render(
-                    ui,
-                    "返回概览",
-                    Action::Navigate(Page::Overview),
-                ))),
-        )
+fn stopped(ui: &Ui<'_, '_>) -> Div {
+    let state = ui.model.snapshot.state;
+    let start = matches!(
+        state,
+        crate::bridge::State::Stopped | crate::bridge::State::Failed
+    );
+    GlassCard::panel()
+        .p(px(26.))
+        .gap(px(14.))
+        .child(crate::typography::display(state.title(), 23.))
+        .child(div().text_color(rgb(MUTED)).child("内核运行后可查看此页。"))
+        .child(row().child(if start {
+            ActionButton::Primary.render(ui, "启动内核", Action::Start)
+        } else {
+            ActionButton::Secondary.render(ui, "刷新", Action::Refresh)
+        }))
+}
+
+fn table(
+    ui: &Ui<'_, '_>,
+    id: String,
+    count: usize,
+    height: f32,
+    empty: &'static str,
+    render: fn(&Ui<'_, '_>, usize) -> Div,
+) -> Div {
+    if count == 0 {
+        return column()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(MUTED))
+            .child(empty);
+    }
+    let (wide, short, inert) = (ui.wide, ui.short, ui.inert);
+    let rows = ui
+        .cx
+        .processor(move |view, range: std::ops::Range<usize>, _, cx| {
+            let ui = Ui {
+                wide,
+                short,
+                inert,
+                fields: &view.fields,
+                scroll: &view.scroll,
+                model: &view.model,
+                cx,
+            };
+            range
+                .map(|i| render(&ui, i).w_full().h(px(height)))
+                .collect()
+        });
+    div()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .child(gpui::uniform_list(gpui::SharedString::from(id), count, rows).size_full())
+}
+fn search(ui: &Ui<'_, '_>, field: &gpui::Entity<crate::text_field::TextField>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(35.))
+        .when(!ui.inert, |el| el.child(field.clone()))
 }

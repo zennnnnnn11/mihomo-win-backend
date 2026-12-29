@@ -314,3 +314,15 @@ A watch sender overwrites intermediate commands. Use a FIFO for edits and comple
 ### G-018 — Multiline GPUI editors and Windows file pickers
 
 Extending `TextField` to multiline monospace YAML editing preserves GPUI 0.3.0's UTF-16 `EntityInputHandler` contract while adding a binary-searched line-start table, viewport-culled `ShapedLine` rendering (only visible rows plus right-aligned line numbers are shaped per paint), a bounded undo/redo ring capped by both count and `MAX_CONFIG_BYTES`, and a `Visibility::Secret` mode for subscription URLs that masks display with `•` and blocks Ctrl+C/Ctrl+X extraction. In `gpui_platform_windows`, `App::prompt_for_paths` returns a oneshot channel resolving to `Result<Option<Vec<PathBuf>>>`; never invoke it in `--preview` or host tests (per W-005), and validate file extension plus bounded `Read::take(MAX_CONFIG_BYTES + 1)` before handing bytes to `Backend::import_profile`.
+
+### G-019 — Give virtual rows the full viewport width
+
+In the first D3D11 readback the totals and close buttons moved horizontally with the length of the connection hostname. A fixed row height alone leaves the measured content width free to vary. Set `w_full()` on the root returned to `uniform_list`, keep the action and number columns at their intrinsic widths, and give the payload `flex_1().min_w_0().truncate()`. Use the same column widths for the rule header and rows. A filtered row number is only a position in the projection. Resolve it to the original controller rule index or connection UUID before binding an action.
+
+### G-020 — Cancel even a silent activity subscription
+
+Checking visibility inside a receive loop leaves a quiet pipe open until the next message. Keep the receivers inside a future raced against scope, confirmed core state and the backend watchdog. Prioritize those changes in `tokio::select!` and drop the losing future before subscribing again. The backend observes `tx.closed()` and cancels the transport. Include the log level in scope identity and keep the pause flags separate for each tab. A failed read waits for a scope change such as pause and resume. Avoid a retry loop on a rejected subscription.
+
+### G-021 — Bound the history before notifying GPUI
+
+A latest-value watch channel can coalesce many log updates into one notification. Append each received entry to a 500-entry deque on the worker, evicting the oldest first, and publish shared snapshots. Apply the selected severity threshold to retained history as well as to new subscriptions. Clearing logs and removing confirmed closed connections update that same snapshot even while paused. Hidden visual-test windows have no active subscriptions, so seed the readback directly from the deterministic preview fixtures.

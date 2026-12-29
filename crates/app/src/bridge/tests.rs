@@ -1,3 +1,5 @@
+mod monitor;
+
 use super::*;
 use clap::Parser;
 use std::time::Duration;
@@ -82,13 +84,14 @@ fn scope_tracks_page_visibility_and_confirmed_lifecycle() {
             assert!(matches!(first, Some(Event::Snapshot(_))));
             let tx = c.client.clone();
             let visible = TelemetryScope {
-                overview: true,
+                stream: Stream::Overview,
+                paused: false,
                 visible: true,
                 animate: false,
             };
             for off in [
                 TelemetryScope {
-                    overview: false,
+                    stream: Stream::Idle,
                     ..visible
                 },
                 TelemetryScope {
@@ -246,4 +249,106 @@ fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
         assert!(res.is_ok() && s.settings.override_yaml.is_none());
     });
     bridge.shutdown().unwrap();
+}
+
+// Replace just the receiver bodies. The same biased select used in production
+// must drop each quiet future before it can open a different subscription.
+#[tokio::test]
+async fn subscriptions_drop_before_switch_pause_hide_stop_or_disconnect() {
+    use mihomo_backend::lifecycle::BackendState;
+    struct Lease(Stream, mpsc::UnboundedSender<(Stream, bool)>);
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            let _ = self.1.send((self.0, false));
+        }
+    }
+    let (scope, visible) = watch::channel(TelemetryScope::default());
+    let (running, active) = watch::channel(true);
+    let (state, watchdog) = watch::channel(BackendState::Ready);
+    let (samples, mut readings) = watch::channel(Metrics::default());
+    let (lifecycle, mut events) = mpsc::unbounded_channel();
+    let feed = telemetry::Feed {
+        visible,
+        active,
+        samples,
+    };
+    let task = tokio::spawn(feed.drive(Some(watchdog), move |stream, _| {
+        let sender = lifecycle.clone();
+        async move {
+            let _ = sender.send((stream, true));
+            let _lease = Lease(stream, sender);
+            std::future::pending::<()>().await;
+        }
+    }));
+    let connections = Stream::Connections;
+    let info = Stream::Logs(LogLevel::Info);
+    let debug = Stream::Logs(LogLevel::Debug);
+    let view = TelemetryScope {
+        stream: connections,
+        visible: true,
+        ..Default::default()
+    };
+    timeout(Duration::from_secs(5), async {
+        readings.changed().await.unwrap();
+        assert!(events.try_recv().is_err());
+        for (stream, visible, paused, expected) in [
+            (connections, true, false, vec![(connections, true)]),
+            (info, true, false, vec![(connections, false), (info, true)]),
+            (
+                connections,
+                true,
+                false,
+                vec![(info, false), (connections, true)],
+            ),
+            (connections, true, true, vec![(connections, false)]),
+            (info, true, false, vec![(info, true)]),
+            (debug, true, false, vec![(info, false), (debug, true)]),
+            (debug, true, true, vec![(debug, false)]),
+            (info, true, false, vec![(info, true)]),
+            (info, false, false, vec![(info, false)]),
+            (connections, true, false, vec![(connections, true)]),
+            (connections, false, false, vec![(connections, false)]),
+            (
+                Stream::Overview,
+                true,
+                false,
+                vec![(Stream::Overview, true)],
+            ),
+            (Stream::Idle, true, false, vec![(Stream::Overview, false)]),
+            (connections, true, false, vec![(connections, true)]),
+        ] {
+            scope.send_replace(TelemetryScope {
+                stream,
+                visible,
+                paused,
+                animate: false,
+            });
+            for event in expected {
+                assert_eq!(events.recv().await, Some(event));
+            }
+        }
+        running.send_replace(false);
+        assert_eq!(events.recv().await, Some((connections, false)));
+        scope.send_replace(TelemetryScope {
+            stream: debug,
+            ..view
+        });
+        readings
+            .wait_for(|v| v.stream == Stream::Idle)
+            .await
+            .unwrap();
+        running.send_replace(true);
+        assert_eq!(events.recv().await, Some((debug, true)));
+        state.send_replace(BackendState::Offline);
+        assert_eq!(events.recv().await, Some((debug, false)));
+        state.send_replace(BackendState::Ready);
+        assert_eq!(events.recv().await, Some((debug, true)));
+        drop(state);
+        task.await.unwrap();
+        assert_eq!(readings.borrow().stream, Stream::Idle);
+        assert_eq!(events.recv().await, Some((debug, false)));
+        assert_eq!(events.recv().await, None);
+    })
+    .await
+    .unwrap();
 }

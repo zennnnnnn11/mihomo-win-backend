@@ -46,7 +46,7 @@ fn badge(ui: &Ui<'_, '_>, page: Page) -> Option<Div> {
         Page::Proxies if !ui.model.snapshot.nodes.entries.is_empty() => {
             ui.model.snapshot.nodes.entries.len()
         }
-        Page::Rules if ui.model.preview => 48,
+        Page::Rules if !ui.model.snapshot.rules.is_empty() => ui.model.snapshot.rules.len(),
         Page::Profiles => ui.model.snapshot.profiles?,
         _ => return None,
     };

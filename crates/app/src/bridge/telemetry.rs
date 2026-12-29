@@ -1,13 +1,38 @@
-use mihomo_backend::{Backend, lifecycle::BackendState};
-use std::{collections::VecDeque, time::Duration};
+use super::samples;
+use mihomo_backend::{
+    Backend,
+    config::LogLevel,
+    controller::{ConnectionId, ConnectionIntervalMs, Connections, LogEntry},
+    lifecycle::BackendState,
+};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Stream {
+    #[default]
+    Idle,
+    Overview,
+    Connections,
+    Logs(LogLevel),
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TelemetryScope {
-    pub(crate) overview: bool,
+    pub(crate) stream: Stream,
     pub(crate) visible: bool,
+    pub(crate) paused: bool,
     pub(crate) animate: bool,
 }
+impl TelemetryScope {
+    fn enabled(self, running: bool) -> Stream {
+        if !running || !self.visible || self.paused {
+            Stream::Idle
+        } else {
+            self.stream
+        }
+    }
+}
+pub(crate) type Logs = VecDeque<Arc<LogEntry>>;
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Rate {
     pub(crate) down: u64,
@@ -15,10 +40,64 @@ pub(crate) struct Rate {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Metrics {
+    pub(crate) stream: Stream,
+    pub(crate) flows: Option<Arc<Connections>>,
+    pub(crate) logs: Arc<Logs>,
+    pub(crate) failed: bool,
+    preview_log: u64,
     pub(crate) rates: VecDeque<Rate>,
     pub(crate) memory: Option<u64>,
 }
 impl Metrics {
+    pub(crate) fn push_log(&mut self, entry: LogEntry) {
+        let logs = Arc::make_mut(&mut self.logs);
+        if logs.len() == 500 {
+            logs.pop_front();
+        }
+        logs.push_back(Arc::new(entry));
+    }
+    pub(super) fn closed(&mut self, id: Option<ConnectionId>) {
+        if let Some(flows) = self.flows.as_mut() {
+            Arc::make_mut(flows)
+                .connections
+                .retain(|flow| id.is_some_and(|id| id != flow.id));
+        }
+    }
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) fn fixture(stream: Stream) -> Self {
+        let mut data = Self::default();
+        data.enter(stream, true, true);
+        data
+    }
+    fn enter(&mut self, stream: Stream, running: bool, preview: bool) {
+        if !running {
+            *self = Self::default();
+            return;
+        }
+        self.stream = stream;
+        self.failed = false;
+        self.memory = None;
+        self.rates.clear();
+        if preview {
+            match stream {
+                Stream::Overview => {
+                    let data = Self::preview();
+                    self.rates = data.rates;
+                    self.memory = data.memory;
+                }
+                Stream::Connections if self.flows.is_none() => {
+                    self.flows = Some(Arc::new(samples::connections()));
+                }
+                Stream::Logs(_) if self.preview_log == 0 => {
+                    for i in 0..24 {
+                        self.push_log(samples::log(i));
+                    }
+                    self.preview_log = 24;
+                }
+                _ => {}
+            }
+        }
+    }
     fn push(&mut self, rate: Rate) {
         if self.rates.len() == 48 {
             self.rates.pop_front();
@@ -51,57 +130,109 @@ pub(super) struct Feed {
     pub(crate) samples: watch::Sender<Metrics>,
 }
 impl Feed {
-    pub(super) async fn run(mut self, backend: Option<&Backend>) {
+    pub(super) async fn run(self, backend: Option<&Backend>) {
+        let sender = self.samples.clone();
+        self.drive(backend.map(Backend::backend_state), |stream, animate| {
+            Self::stream(backend, &sender, stream, animate)
+        })
+        .await;
+    }
+    pub(super) async fn drive<F: Future<Output = ()>>(
+        mut self,
+        mut monitor: Option<watch::Receiver<BackendState>>,
+        subscribe: impl Fn(Stream, bool) -> F,
+    ) {
         // Observe the watchdog separately from snapshot generation. A lost
         // service must cancel reads even during a slow command or status RPC.
-        let mut monitor = backend.map(Backend::backend_state);
         loop {
             let scope = *self.visible.borrow_and_update();
             let running = *self.active.borrow_and_update();
             let ready = monitor
                 .as_mut()
                 .is_none_or(|states| *states.borrow_and_update() == BackendState::Ready);
-            let enabled = ready && running && scope.overview && scope.visible;
-            if !enabled {
-                self.samples.send_replace(Metrics::default());
-            }
+            let stream = scope.enabled(ready && running);
+            self.samples
+                .send_modify(|data| data.enter(stream, ready && running, monitor.is_none()));
             tokio::select! {
                 biased;
                 changed = self.active.changed() => if changed.is_err() { break; },
                 changed = self.visible.changed() => if changed.is_err() { break; },
-                () = Self::lifecycle(&mut monitor) => {},
-                () = Self::stream(backend, &self.samples, scope.animate), if enabled => break,
+                connected = Self::lifecycle(&mut monitor) => if !connected {
+                    self.samples.send_replace(Metrics::default());
+                    break;
+                },
+                () = subscribe(stream, scope.animate), if stream != Stream::Idle => break,
             }
         }
     }
-    async fn lifecycle(monitor: &mut Option<watch::Receiver<BackendState>>) {
-        if let Some(states) = monitor
-            && states.changed().await.is_ok()
-        {
-            return;
+    async fn lifecycle(monitor: &mut Option<watch::Receiver<BackendState>>) -> bool {
+        match monitor {
+            Some(states) => states.changed().await.is_ok(),
+            None => std::future::pending().await,
         }
-        std::future::pending::<()>().await;
-    }
-    // Cancelling this future drops both authenticated receivers, even mid-read.
-    async fn stream(backend: Option<&Backend>, samples: &watch::Sender<Metrics>, animate: bool) {
-        let Some(backend) = backend else {
-            samples.send_replace(Metrics::preview());
-            if !animate {
-                std::future::pending::<()>().await;
-            }
-            let mut i = 48_u64;
-            loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                samples.send_modify(|data| data.sample(i));
-                i = i.wrapping_add(1);
-            }
-        };
-        Self::receive(backend, samples).await;
-        samples.send_replace(Metrics::default());
-        std::future::pending::<()>().await;
     }
 
-    async fn receive(backend: &Backend, samples: &watch::Sender<Metrics>) {
+    // The selected future owns every receiver. Losing the outer select drops
+    // even a quiet read, without waiting for another sample.
+    async fn stream(
+        backend: Option<&Backend>,
+        samples: &watch::Sender<Metrics>,
+        stream: Stream,
+        animate: bool,
+    ) {
+        if let Some(backend) = backend {
+            Self::receive(backend, samples, stream).await;
+            samples.send_modify(|data| {
+                data.failed = true;
+                data.stream = Stream::Idle;
+            });
+        } else if animate {
+            let mut tick = 0_u64;
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                samples.send_modify(|data| match stream {
+                    Stream::Overview => data.sample(48 + tick),
+                    Stream::Connections => {
+                        if let Some(flows) = data.flows.as_mut() {
+                            samples::tick(Arc::make_mut(flows));
+                        }
+                    }
+                    Stream::Logs(level) => {
+                        let entry = samples::log(data.preview_log);
+                        data.preview_log += 1;
+                        if crate::monitor::includes(level, entry.severity) {
+                            data.push_log(entry);
+                        }
+                    }
+                    Stream::Idle => {}
+                });
+                tick += 1;
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+    async fn receive(backend: &Backend, samples: &watch::Sender<Metrics>, stream: Stream) {
+        match stream {
+            Stream::Idle => {}
+            Stream::Overview => Self::overview(backend, samples).await,
+            Stream::Connections => {
+                let Ok(interval) = ConnectionIntervalMs::try_from(1000) else {
+                    return;
+                };
+                let mut connections = backend.subscribe_connections(interval);
+                while let Ok(snapshot) = connections.recv().await {
+                    samples.send_modify(|data| data.flows = Some(Arc::new(snapshot)));
+                }
+            }
+            Stream::Logs(level) => {
+                let mut logs = backend.subscribe_logs(level);
+                while let Ok(entry) = logs.recv().await {
+                    samples.send_modify(|data| data.push_log(entry));
+                }
+            }
+        }
+    }
+    async fn overview(backend: &Backend, samples: &watch::Sender<Metrics>) {
         let mut traffic = backend.subscribe_traffic();
         let mut memory = backend.subscribe_memory();
         loop {

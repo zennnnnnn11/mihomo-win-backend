@@ -59,7 +59,7 @@ impl Meridian {
                 let data = metrics.borrow_and_update().clone();
                 if this
                     .update(cx, |view, cx| {
-                        view.model.metrics = data;
+                        view.model.samples(data);
                         cx.notify();
                     })
                     .is_err()
@@ -102,7 +102,8 @@ impl Meridian {
     }
     fn scope(&self, window: &Window) {
         self.client.scope(TelemetryScope {
-            overview: self.model.page == Page::Overview,
+            stream: self.model.desk.monitor.stream(self.model.page),
+            paused: self.model.page == Page::Activity && self.model.desk.monitor.paused(),
             visible: window.is_visible() && window.is_window_active(),
             animate: self.model.preview && !self.model.reduced(),
         });
@@ -128,6 +129,13 @@ impl Meridian {
                     && self.model.snapshot.state != State::Running
                     && s.state == State::Running
                     && s.nodes.groups.is_empty();
+                if self.model.page == Page::Rules
+                    && self.model.snapshot.state != State::Running
+                    && s.state == State::Running
+                    && s.rules.is_empty()
+                {
+                    self.client.send(Command::LoadRules);
+                }
                 self.model.receive(*s);
                 if load && self.model.pending.is_none() {
                     self.dispatch(
@@ -171,6 +179,7 @@ impl Meridian {
             self.model.notice = Some(match action {
                 Action::Desk(Desk::Test | Desk::Single(_)) => "正在测速…",
                 Action::Desk(Desk::Load) => "正在读取线路…",
+                Action::Monitor(crate::monitor::Control::RefreshRules) => "正在读取规则…",
                 Action::Start => "正在启动内核…",
                 Action::Reload => "正在重载…",
                 Action::Stop => "正在停止内核…",
@@ -199,6 +208,9 @@ impl Meridian {
                 window.blur(cx);
                 self.model.navigate(page);
                 self.model.desk.confirm = crate::workspace::Confirm::None;
+                if page == Page::Rules && self.model.snapshot.state == State::Running {
+                    self.client.send(Command::LoadRules);
+                }
                 if !self.model.preview {
                     if page == Page::Proxies && self.model.pending.is_none() {
                         self.dispatch(
@@ -239,6 +251,17 @@ impl Meridian {
                         self.report("外观未能保存", cx);
                     }
                 }
+            }
+            Action::Monitor(control) => self.monitor(control, window, cx),
+            Action::Desk(Desk::Strip(
+                strip @ (crate::workspace::Strip::Activity
+                | crate::workspace::Strip::Level
+                | crate::workspace::Strip::Rules),
+                index,
+            )) => {
+                self.model.strip(strip, index);
+                window.blur(cx);
+                self.scope(window);
             }
             _ if self.model.pending.is_some() => {
                 self.model.notice = Some("请稍候，上一项操作仍在进行");
