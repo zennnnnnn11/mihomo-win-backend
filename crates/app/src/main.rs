@@ -4,6 +4,7 @@
 
 mod bridge;
 mod components;
+mod fields;
 mod grain;
 mod icons;
 mod model;
@@ -11,19 +12,38 @@ mod motion;
 mod pages;
 mod shell;
 mod squircle;
+mod text_field;
 mod theme;
 mod typography;
 #[cfg(all(test, feature = "visual-tests"))]
 mod visual_tests;
 
-use bridge::{BackendBridge, Client};
+use bridge::{BackendBridge, Connection};
+use clap::Parser;
 use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, px, size,
 };
+use std::path::PathBuf;
 use std::{cell::Cell, process::ExitCode, rc::Rc};
 
-fn launch(cx: &mut App, client: Client, preview: bool, failed: Rc<Cell<bool>>) {
+#[derive(Parser, Default)]
+struct Options {
+    #[arg(long)]
+    preview: bool,
+    #[arg(long)]
+    silent: bool,
+    #[arg(long)]
+    service_name: Option<String>,
+    #[arg(long)]
+    pipe_name: Option<String>,
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    #[arg(long)]
+    inbox_dir: Option<PathBuf>,
+}
+
+fn launch(cx: &mut App, client: Connection, preview: bool, silent: bool, failed: Rc<Cell<bool>>) {
     cx.on_window_closed(|cx, _| cx.quit()).detach();
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke;
@@ -46,6 +66,9 @@ fn launch(cx: &mut App, client: Client, preview: bool, failed: Rc<Cell<bool>>) {
         cx.new(|cx| shell::Meridian::new(client, preview, window, cx))
     });
     cx.spawn(async move |cx| match opening.await {
+        Ok(handle) if silent => {
+            let _ = handle.update(cx, |_, window, _| window.minimize_window());
+        }
         Ok(_) => cx.update(|cx| cx.activate(true)),
         Err(error) => {
             failed.set(true);
@@ -80,16 +103,13 @@ fn window_options(cx: &App, preview: bool) -> WindowOptions {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let preview = match args.next() {
-        None => false,
-        Some(arg) if arg == "--preview" && args.next().is_none() => true,
-        _ => return Err("usage: mihomo-app [--preview]".into()),
-    };
+    let options = Options::try_parse().unwrap_or_else(|error| error.exit());
+    let preview = options.preview;
+    let silent = options.silent;
     let failed = Rc::new(Cell::new(false));
     let signal = failed.clone();
-    let (bridge, client) = BackendBridge::start(preview)?;
-    gpui_platform::application().run(move |cx| launch(cx, client, preview, signal));
+    let (bridge, client) = BackendBridge::start(options)?;
+    gpui_platform::application().run(move |cx| launch(cx, client, preview, silent, signal));
     bridge.shutdown()?;
     Ok(if failed.get() {
         ExitCode::FAILURE

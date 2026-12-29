@@ -2,7 +2,7 @@
 //! Set `MERIDIAN_FRAME_DIR` to an existing directory to retain PNGs for review.
 use crate::{
     BackendBridge,
-    model::{Action, Page, Route, Setting},
+    model::{Action, Page, Setting},
     shell::Meridian,
     window_options,
 };
@@ -69,56 +69,101 @@ async fn review(
             assert_eq!(view.model.page, page);
             assert!(view.model.outgoing.is_none());
         })?;
-        if page == Page::Overview {
-            raw.update(cx, |_, window, cx| {
-                click(
-                    window,
-                    cx,
-                    if compact { 690. } else { 995. },
-                    if compact { 407. } else { 525. },
-                );
-            })?;
-            handle.update(cx, |view, _, _| {
-                assert_eq!(view.model.enabled(Setting::Proxy), compact);
-            })?;
-        }
+        handle.update(cx, |view, _, _| {
+            view.model.notice = None;
+            if page == Page::Overview {
+                view.model.metrics = crate::bridge::Metrics::preview();
+            }
+        })?;
+        capture(handle, &format!("{page:?}"), cx)?;
         if page == Page::Preferences {
-            raw.update(cx, |_, window, cx| {
-                let x = if compact { 690. } else { 995. };
-                click(window, cx, x, if compact { 181. } else { 231. });
-                click(window, cx, x, if compact { 246. } else { 310. });
+            raw.update(cx, |_, w, cx| {
                 click(
-                    window,
+                    w,
                     cx,
-                    if compact { 622. } else { 927. },
-                    if compact { 414. } else { 514. },
+                    if compact { 688. } else { 972. },
+                    if compact { 338. } else { 420. },
                 );
             })?;
-            handle.update(cx, |view, _, _| {
-                assert_eq!(view.model.enabled(Setting::Mica), compact);
-                assert_eq!(view.model.enabled(Setting::Grain), compact);
-                assert_eq!(view.model.route, Route::Global);
+            handle.update(cx, |view, _, _| assert!(view.model.advanced))?;
+            capture(handle, "Advanced", cx)?;
+            for (name, y) in [
+                ("Listener", 450.),
+                ("Windows", 885.),
+                ("Appearance", 1400.),
+                ("Core", 2200.),
+            ] {
+                handle.update(cx, |view, _, cx| {
+                    assert!(view.scroll.max_offset().y > px(800.));
+                    view.scroll.set_offset(point(px(0.), px(-y)));
+                    cx.notify();
+                })?;
+                capture(handle, name, cx)?;
+            }
+            handle.update(cx, |view, w, cx| {
+                view.scroll.set_offset(point(px(0.), px(-850.)));
+                view.activate(Action::Drawer(true), w, cx);
+                view.model.notice = None;
+                assert!(view.model.drawer());
+            })?;
+            capture(handle, "Loopback", cx)?;
+            search_input(handle, cx)?;
+            handle.update(cx, |view, w, cx| {
+                view.activate(Action::Drawer(false), w, cx);
+                view.activate(Action::Advanced, w, cx);
+                view.scroll.set_offset(point(px(0.), px(0.)));
             })?;
         }
-        let image = raw.update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            window.render_to_image()
-        })??;
-        assert!(
-            image
-                .pixels()
-                .any(|p| p[0] > 160 && p[1] < 100 && p[2] < 100)
-        );
-        assert!(image.pixels().any(|p| p[0] < 80 && p[2] > 130));
-        // A blank patch above the sidebar mark samples only the root, sidebar
-        // wash and optional grain. DWM has not yet composited the wallpaper.
-        let sample = image.get_pixel(8, 8);
-        let mica = handle.update(cx, |view, _, _| view.model.enabled(Setting::Mica))?;
-        assert_eq!(sample[3] < 255, mica, "{page:?} RGBA {sample:?}");
-        if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
-            let width = image.width();
-            image.save(PathBuf::from(dir).join(format!("{page:?}-{width}.png")))?;
+    }
+    Ok(())
+}
+fn search_input(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = AnyWindowHandle::from(handle);
+    for (keys, expected) in [
+        (&["x", "b", "o", "x"][..], "xbox"),
+        (&["shift-left", "backspace"][..], "xbo"),
+        (&["ctrl-a", "backspace"][..], ""),
+    ] {
+        for key in keys {
+            let key = gpui::Keystroke::parse(key)?;
+            raw.update(cx, |_, w, cx| {
+                assert!(w.dispatch_keystroke(key, cx));
+                w.draw(cx).clear(cx);
+            })?;
         }
+        handle.update(cx, |view, _, cx| {
+            assert_eq!(view.fields.search.read(cx).text(), expected);
+        })?;
+    }
+    Ok(())
+}
+fn capture(
+    handle: WindowHandle<Meridian>,
+    page: &str,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = AnyWindowHandle::from(handle);
+    let image = raw.update(cx, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        window.render_to_image()
+    })??;
+    assert!(
+        image
+            .pixels()
+            .any(|p| p[0] > 160 && p[1] < 100 && p[2] < 100)
+    );
+    assert!(image.pixels().any(|p| p[0] < 80 && p[2] > 130));
+    // A blank patch above the sidebar mark samples only the root, sidebar
+    // wash and optional grain. DWM has not yet composited the wallpaper.
+    let sample = image.get_pixel(8, 8);
+    let mica = handle.update(cx, |view, _, _| view.model.enabled(Setting::Mica))?;
+    assert_eq!(sample[3] < 255, mica, "{page} RGBA {sample:?}");
+    if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
+        let width = image.width();
+        image.save(PathBuf::from(dir).join(format!("{page}-{width}.png")))?;
     }
     Ok(())
 }
@@ -127,10 +172,13 @@ async fn review(
 fn preview_frames() {
     let complete = Rc::new(Cell::new(false));
     let finished = complete.clone();
-    let (bridge, mut client) = BackendBridge::start(true).unwrap();
+    let (bridge, client) = BackendBridge::start(crate::Options {
+        preview: true,
+        ..Default::default()
+    })
+    .unwrap();
     gpui_platform::application().run(move |cx| {
         cx.spawn(async move |cx| {
-            client.events.changed().await.unwrap();
             let mut options = cx.update(|cx| window_options(cx, true));
             options.show = false;
             options.focus = false;
@@ -139,7 +187,7 @@ fn preview_frames() {
                     cx.open_window(options, move |window, cx| {
                         cx.new(|cx| {
                             let mut view = Meridian::new(client, true, window, cx);
-                            view.activate(Action::Toggle(Setting::Motion), window, cx);
+                            view.model.appearance.motion = false;
                             view
                         })
                     })
@@ -158,7 +206,7 @@ fn preview_frames() {
             handle
                 .update(cx, |view, window, cx| {
                     view.model.system_motion = true;
-                    view.activate(Action::Toggle(Setting::Motion), window, cx);
+                    view.model.appearance.motion = true;
                     view.activate(Action::Navigate(Page::Overview), window, cx);
                 })
                 .unwrap();
@@ -168,8 +216,9 @@ fn preview_frames() {
             })
             .unwrap();
             handle
-                .update(cx, |view, window, cx| {
-                    view.activate(Action::Toggle(Setting::Motion), window, cx);
+                .update(cx, |view, _, cx| {
+                    view.model.appearance.motion = false;
+                    cx.notify();
                 })
                 .unwrap();
             raw.update(cx, |_, window, cx| {

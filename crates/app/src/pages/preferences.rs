@@ -1,0 +1,330 @@
+use crate::{
+    bridge::Snapshot,
+    components::{
+        ActionButton, CatalogHeader, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field,
+        row, section,
+    },
+    model::{Action, Form, Group, Page, Setting},
+    theme::{COBALT, MUTED, RED},
+    typography::{label, number},
+};
+use gpui::{Div, div, prelude::*, px, rgb};
+use mihomo_backend::{
+    update::{Asset, UpdateStage},
+    windows::{FirewallRuleState, StartupApproval},
+};
+
+fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
+    let f = ui.fields;
+    let (title, first, second, save) = match kind {
+        Form::Listener => ("混合端口与绕过列表", &f.port, Some(&f.bypass), "应用端口"),
+        Form::Mtu => ("MTU  ·  留空使用自动值", &f.mtu, None, "应用 MTU"),
+        Form::Dns => (
+            "首选 DNS 与备用地址",
+            &f.primary,
+            Some(&f.additional),
+            "应用 DNS",
+        ),
+    };
+    let entry = |e: &gpui::Entity<crate::text_field::TextField>| {
+        let input = div().min_w_0().overflow_hidden().h(px(35.));
+        if ui.inert {
+            input.child(number(e.read(ui.cx).text().to_owned(), 13.).truncate())
+        } else {
+            input.child(e.clone())
+        }
+    };
+    let mut group = column()
+        .px(px(23.))
+        .py(px(18.))
+        .gap(px(10.))
+        .child(label(title))
+        .child(
+            row()
+                .gap(px(8.))
+                .child(
+                    entry(first)
+                        .w(px(if kind == Form::Listener { 83. } else { 144. }))
+                        .flex_none(),
+                )
+                .when_some(second, |el, e| el.child(entry(e).flex_1()))
+                .child(ActionButton::Secondary.render(ui, save, Action::Save(kind))),
+        );
+    if let Err(msg) = f.validate(kind, ui.cx) {
+        group = group.child(div().text_color(rgb(RED)).text_size(px(12.)).child(msg));
+    }
+    if kind == Form::Listener {
+        let current = ui
+            .model
+            .snapshot
+            .proxy
+            .as_ref()
+            .and_then(|s| s.current.bypass.as_deref())
+            .unwrap_or("—");
+        group = group.child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(format!("当前绕过  ·  {current}")),
+        );
+    }
+    group
+}
+fn network(ui: &Ui<'_, '_>) -> Div {
+    let advanced = ui.model.advanced;
+    let mut rows = vec![
+        super::proxy(ui),
+        ToggleSwitch::render(
+            ui,
+            Setting::Tun,
+            "TUN 虚拟网卡模式",
+            "接管终端、桌面应用与 UDP 流量",
+        ),
+        field(
+            ui,
+            "高级 TUN 设置",
+            format!("{}  ·  路由与 MTU", Group::Stack.label(&ui.model.snapshot)),
+            ActionButton::Ghost.render(
+                ui,
+                if advanced { "收起" } else { "展开" },
+                Action::Advanced,
+            ),
+        ),
+    ];
+    if advanced {
+        rows.extend([
+            field(
+                ui,
+                "协议栈",
+                "TUN Stack",
+                SegmentedControl::render(ui, Group::Stack),
+            ),
+            ToggleSwitch::render(ui, Setting::AutoRoute, "自动路由", "自动为虚拟网卡配置路由"),
+            ToggleSwitch::render(
+                ui,
+                Setting::StrictRoute,
+                "严格路由",
+                "限制绕过虚拟网卡的连接",
+            ),
+            form(ui, Form::Mtu),
+        ]);
+    }
+    rows.extend([
+        ToggleSwitch::render(ui, Setting::Lan, "局域网共享", "允许同一网络下的设备接入"),
+        ToggleSwitch::render(ui, Setting::Ipv6, "IPv6 支持", "允许使用 IPv6 地址连接"),
+        form(ui, Form::Listener),
+    ]);
+    GlassCard::group(rows)
+}
+fn firewall(ui: &Ui<'_, '_>) -> Div {
+    let status = ui.model.snapshot.firewall;
+    let rule = |state| match state {
+        Some(FirewallRuleState::Enabled) => "放行",
+        Some(FirewallRuleState::Missing) => "未配置",
+        Some(FirewallRuleState::Disabled) => "已禁用",
+        Some(FirewallRuleState::Conflicting) => "冲突",
+        None => "未知",
+    };
+    let info = format!(
+        "TCP {}  ·  UDP {}",
+        rule(status.map(|v| v.inbound_tcp)),
+        rule(status.map(|v| v.inbound_udp))
+    );
+    row()
+        .justify_between()
+        .px(px(23.))
+        .py(px(15.))
+        .child(
+            column()
+                .gap(px(6.))
+                .child(label("Windows 防火墙放行"))
+                .child(
+                    row().child(
+                        div()
+                            .px(px(9.))
+                            .rounded_full()
+                            .text_size(px(12.))
+                            .text_color(rgb(COBALT))
+                            .bg(rgb(COBALT).alpha(0.06))
+                            .child(info),
+                    ),
+                ),
+        )
+        .child(
+            row()
+                .gap(px(6.))
+                .child(ActionButton::Secondary.render(ui, "配置放行", Action::Firewall(true)))
+                .child(ActionButton::Destructive.render(ui, "移除规则", Action::Firewall(false))),
+        )
+}
+fn windows(ui: &Ui<'_, '_>) -> Div {
+    let s = &ui.model.snapshot;
+    let startup = match s.startup.map(|v| v.approval) {
+        Some(StartupApproval::Disabled) => "Windows 已禁用此启动项，请在任务管理器中启用",
+        None => "无法读取 Windows 启动项",
+        _ => "登录 Windows 后最小化启动 Meridian",
+    };
+    let count = s.apps.as_ref().map_or_else(
+        || "打开列表以查看豁免状态".into(),
+        |apps| format!("已豁免 {} 个应用", apps.iter().filter(|v| v.exempt).count()),
+    );
+    GlassCard::group([
+        ToggleSwitch::render(ui, Setting::Autostart, "开机静默启动", startup),
+        firewall(ui),
+        field(
+            ui,
+            "UWP 应用回环豁免",
+            count,
+            ActionButton::Secondary.render(ui, "管理应用", Action::Drawer(true)),
+        ),
+        form(ui, Form::Dns),
+        field(
+            ui,
+            "进程匹配",
+            "Find Process Mode",
+            SegmentedControl::render(ui, Group::Process),
+        ),
+        field(
+            ui,
+            "日志级别",
+            "Log Level",
+            SegmentedControl::render(ui, Group::Log),
+        ),
+        field(
+            ui,
+            "解析缓存",
+            "清除内核中的缓存记录",
+            row()
+                .child(ActionButton::Ghost.render(ui, "清空 DNS", Action::FlushDns))
+                .child(ActionButton::Ghost.render(ui, "清空 FakeIP", Action::FlushFakeip)),
+        ),
+    ])
+}
+fn appearance(ui: &Ui<'_, '_>) -> Div {
+    GlassCard::group([
+        ToggleSwitch::render(
+            ui,
+            Setting::Mica,
+            "Mica 半透明窗口",
+            "让桌面壁纸的色调融入窗口背景",
+        ),
+        ToggleSwitch::render(ui, Setting::Grain, "细微颗粒", "为瓷白表面添加一层细腻纹理"),
+        ToggleSwitch::render(
+            ui,
+            Setting::Motion,
+            "界面动画",
+            if ui.model.system_motion {
+                "平滑切换页面、选项与进度条"
+            } else {
+                "Windows 已关闭动画，所有更改将立即显示"
+            },
+        ),
+    ])
+}
+fn update(s: &Snapshot) -> String {
+    let Some(p) = &s.update else {
+        return if s.update_known {
+            "暂无更新任务"
+        } else {
+            "更新状态不可用"
+        }
+        .into();
+    };
+    let stage = match p.stage {
+        UpdateStage::Downloading {
+            received_bytes,
+            total_bytes,
+        } => {
+            return format!(
+                "下载中  ·  {}%",
+                u128::from(received_bytes) * 100 / u128::from(total_bytes.get())
+            );
+        }
+        UpdateStage::Verifying => "正在验证",
+        UpdateStage::Staged => "已准备",
+        UpdateStage::Installing => "正在安装",
+        UpdateStage::Restarting => "正在重启",
+        UpdateStage::RollingBack => "正在回滚",
+        UpdateStage::Failed { .. } => "更新失败",
+        UpdateStage::Complete => "更新完成",
+    };
+    let name = match p.asset {
+        Asset::Core => "内核",
+        Asset::GeoIp => "GeoIP",
+        Asset::GeoSite => "GeoSite",
+        Asset::CountryMmdb => "Country",
+        Asset::AsnMmdb => "ASN",
+        Asset::Mrs { .. } => "MRS",
+    };
+    format!("{name}  ·  {stage}")
+}
+fn core(ui: &Ui<'_, '_>) -> Div {
+    let s = &ui.model.snapshot;
+    let detail = format!(
+        "{}  ·  CORE {}",
+        s.state.title(),
+        s.version.as_deref().unwrap_or("—")
+    );
+    GlassCard::group([
+        field(
+            ui,
+            "服务与内核",
+            detail,
+            row()
+                .child(ActionButton::Ghost.render(ui, "刷新状态", Action::Refresh))
+                .child(ActionButton::Secondary.render(ui, "重启内核", Action::Restart)),
+        ),
+        field(
+            ui,
+            "更新状态",
+            update(s),
+            ActionButton::Secondary.render(ui, "刷新进度", Action::UpdateStatus),
+        ),
+        column()
+            .p(px(22.))
+            .gap(px(12.))
+            .child(label("选择要更新的资产"))
+            .child(
+                row().flex_wrap().gap(px(6.)).children(
+                    [
+                        ("更新内核", Action::UpdateCore),
+                        ("GeoIP", Action::UpdateGeoIp),
+                        ("GeoSite", Action::UpdateGeoSite),
+                        ("Country", Action::UpdateCountry),
+                        ("ASN", Action::UpdateAsn),
+                    ]
+                    .map(|(title, a)| ActionButton::Secondary.render(ui, title, a)),
+                ),
+            ),
+    ])
+}
+pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
+    column()
+        .child(CatalogHeader::render(
+            ui,
+            Page::Preferences,
+            if ui.model.preview {
+                "预览模式使用示例数据，不会写入系统设置。"
+            } else {
+                "调整网络接管、Windows 集成与窗口外观。"
+            },
+        ))
+        .children(
+            [
+                ("NETWORK  ·  网络接管", network(ui)),
+                ("WINDOWS  ·  系统集成", windows(ui)),
+                ("APPEARANCE  ·  外观与体验", appearance(ui)),
+                ("CORE  ·  内核与资产", core(ui)),
+            ]
+            .into_iter()
+            .map(|(name, card)| {
+                column()
+                    .flex_none()
+                    .mb(px(26.))
+                    .gap(px(11.))
+                    .child(section(name))
+                    .child(card)
+            }),
+        )
+}

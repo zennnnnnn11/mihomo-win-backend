@@ -1,0 +1,115 @@
+use crate::{
+    bridge::{Command, Edit, bypass},
+    model::Form,
+    shell::Meridian,
+    text_field::TextField,
+};
+use gpui::{App, AppContext, Context, Entity, Window};
+use mihomo_backend::Settings;
+
+pub(crate) struct Fields {
+    pub(crate) port: Entity<TextField>,
+    pub(crate) bypass: Entity<TextField>,
+    pub(crate) mtu: Entity<TextField>,
+    pub(crate) primary: Entity<TextField>,
+    pub(crate) additional: Entity<TextField>,
+    pub(crate) search: Entity<TextField>,
+}
+impl Fields {
+    pub(crate) fn new(w: &mut Window, cx: &mut Context<Meridian>) -> Self {
+        let mut field = |hint| {
+            let e = cx.new(|cx| TextField::new(hint, w, cx));
+            cx.observe(&e, |_, _, cx| cx.notify()).detach();
+            e
+        };
+        Self {
+            port: field("混合端口"),
+            bypass: field("绕过列表"),
+            mtu: field("自动"),
+            primary: field("首选 DNS"),
+            additional: field("备用 DNS，以逗号分隔"),
+            search: field("搜索应用"),
+        }
+    }
+    pub(crate) fn sync(&self, s: &Settings, cx: &mut App) {
+        let r = &s.runtime;
+        for (e, value) in [
+            (&self.port, r.mixed_port.to_string()),
+            (&self.bypass, s.system_proxy_bypass.clone()),
+            (
+                &self.mtu,
+                r.tun.mtu.map_or_else(String::new, |v| v.to_string()),
+            ),
+            (&self.primary, r.primary_dns.to_string()),
+            (
+                &self.additional,
+                r.additional_dns
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+        ] {
+            e.update(cx, |f, cx| f.sync(value, cx));
+        }
+    }
+    // Only accept normalized values if the draft still describes the
+    // acknowledged edit. Keystrokes made during a slow reload must survive.
+    pub(crate) fn accept(&self, form: Form, s: &Settings, cx: &mut App) {
+        let r = &s.runtime;
+        let fields: &[_] = match self.validate(form, cx) {
+            Ok(Command::Update(Edit::Listener(port, list)))
+                if r.mixed_port == port && s.system_proxy_bypass == list =>
+            {
+                &[&self.port, &self.bypass]
+            }
+            Ok(Command::Update(Edit::Dns(ip, others)))
+                if r.primary_dns == ip && r.additional_dns == others =>
+            {
+                &[&self.primary, &self.additional]
+            }
+            Ok(Command::Update(Edit::Mtu(mtu))) if r.tun.mtu == mtu => &[&self.mtu],
+            _ => return,
+        };
+        for field in fields {
+            field.update(cx, |f, _| f.accept());
+        }
+        self.sync(s, cx);
+    }
+    pub(crate) fn validate(&self, form: Form, cx: &App) -> Result<Command, &'static str> {
+        let text = |e: &Entity<TextField>| e.read(cx).text();
+        Ok(Command::Update(match form {
+            Form::Listener => Edit::Listener(
+                text(&self.port)
+                    .trim()
+                    .parse()
+                    .map_err(|_| "端口应为 1 至 65535 之间的整数")?,
+                bypass(text(&self.bypass))?,
+            ),
+            Form::Mtu => {
+                let value = text(&self.mtu).trim();
+                Edit::Mtu(if value.is_empty() {
+                    None
+                } else {
+                    Some(
+                        value
+                            .parse()
+                            .map_err(|_| "请输入 1 至 65535 的整数，或留空使用自动值")?,
+                    )
+                })
+            }
+            Form::Dns => Edit::Dns(
+                text(&self.primary)
+                    .trim()
+                    .parse()
+                    .map_err(|_| "请输入有效的 IPv4 或 IPv6 地址")?,
+                text(&self.additional)
+                    .split([',', '，', ';', ' '])
+                    .filter(|v| !v.is_empty())
+                    .map(str::parse)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "请用逗号分隔有效的备用 DNS 地址")?,
+            ),
+        }))
+    }
+}

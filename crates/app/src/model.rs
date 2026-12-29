@@ -1,8 +1,12 @@
 use crate::{
-    bridge::Snapshot,
+    bridge::{AppId, Appearance, Command, Edit, Metrics, Snapshot, State},
     motion::{Frame, Pace, Track},
 };
-use mihomo_backend::lifecycle::BackendState;
+use mihomo_backend::{
+    config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
+    update::Asset,
+    windows::ProxyOwnership,
+};
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -54,114 +58,215 @@ pub(crate) enum Setting {
     Grain,
     Motion,
     Proxy,
+    Tun,
+    Lan,
+    Ipv6,
+    AutoRoute,
+    StrictRoute,
+    Autostart,
+    Uwp(AppId),
 }
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum Route {
-    Rule,
-    Global,
-    Direct,
+pub(crate) enum Group {
+    Route,
+    Stack,
+    Process,
+    Log,
 }
-
-impl Route {
-    pub(crate) const ALL: [Self; 3] = [Self::Rule, Self::Global, Self::Direct];
-
-    pub(crate) fn title(self) -> &'static str {
+const ROUTES: [RoutingMode; 3] = [RoutingMode::Rule, RoutingMode::Global, RoutingMode::Direct];
+const STACKS: [TunStack; 4] = [
+    TunStack::Mips,
+    TunStack::System,
+    TunStack::Gvisor,
+    TunStack::Mixed,
+];
+const PROCESSES: [FindProcessMode; 3] = [
+    FindProcessMode::Strict,
+    FindProcessMode::Always,
+    FindProcessMode::Off,
+];
+const LEVELS: [LogLevel; 5] = [
+    LogLevel::Silent,
+    LogLevel::Error,
+    LogLevel::Warning,
+    LogLevel::Info,
+    LogLevel::Debug,
+];
+impl Group {
+    pub(crate) fn labels(self) -> &'static [&'static str] {
         match self {
-            Self::Rule => "规则",
-            Self::Global => "全局",
-            Self::Direct => "直连",
+            Self::Route => &["规则", "全局", "直连"],
+            Self::Stack => &["MIPS", "System", "gVisor", "Mixed"],
+            Self::Process => &["Strict", "Always", "Off"],
+            Self::Log => &["静默", "错误", "警告", "信息", "调试"],
         }
     }
-
-    pub(crate) fn catalog(self) -> &'static str {
+    pub(crate) fn index(self, s: &Snapshot) -> usize {
+        let r = &s.settings.runtime;
         match self {
-            Self::Rule => "RULE ROUTING",
-            Self::Global => "GLOBAL",
-            Self::Direct => "DIRECT",
+            Self::Route => ROUTES.iter().position(|v| *v == r.mode),
+            Self::Stack => STACKS.iter().position(|v| *v == r.tun.stack),
+            Self::Process => PROCESSES.iter().position(|v| *v == r.find_process_mode),
+            Self::Log => LEVELS.iter().position(|v| *v == r.log_level),
         }
+        .unwrap_or_default()
+    }
+    pub(crate) fn label(self, s: &Snapshot) -> &'static str {
+        self.labels()[self.index(s)]
+    }
+    fn select(self, i: usize) -> Option<Command> {
+        Some(match self {
+            Self::Route => Command::SetRoutingMode(*ROUTES.get(i)?),
+            Self::Stack => Command::Update(Edit::Stack(*STACKS.get(i)?)),
+            Self::Process => Command::Update(Edit::Process(*PROCESSES.get(i)?)),
+            Self::Log => Command::Update(Edit::Log(*LEVELS.get(i)?)),
+        })
     }
 }
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Form {
+    Listener,
+    Dns,
+    Mtu,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
     Navigate(Page),
     Toggle(Setting),
-    Select(Route),
+    Select(Group, usize),
     Endpoint,
     Refresh,
-    Reset,
+    Start,
+    Stop,
+    Reload,
+    Restart,
+    Recover,
+    Firewall(bool),
+    Drawer(bool),
+    Advanced,
+    Save(Form),
+    FlushDns,
+    FlushFakeip,
+    UpdateStatus,
+    UpdateCore,
+    UpdateGeoIp,
+    UpdateGeoSite,
+    UpdateCountry,
+    UpdateAsn,
 }
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
     Navigation,
     Page,
-    Segment,
+    Segment(Group),
     Quota,
     Switch(Setting),
     Hover(&'static str),
     Press(&'static str),
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Notice {
-    Copied,
-    Refreshing,
-    Refreshed,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overlay {
+    Closed,
+    Loopback,
 }
-
 pub(crate) struct AppModel {
     pub(crate) preview: bool,
     pub(crate) snapshot: Snapshot,
     pub(crate) page: Page,
     pub(crate) outgoing: Option<Page>,
-    pub(crate) route: Route,
     pub(crate) system_motion: bool,
-    pub(crate) notice: Option<Notice>,
-    switches: [bool; 4],
+    pub(crate) appearance: Appearance,
+    pub(crate) metrics: Metrics,
+    pub(crate) notice: Option<&'static str>,
+    pub(crate) pending: Option<Action>,
+    pub(crate) advanced: bool,
+    pub(crate) overlay: Overlay,
     tracks: HashMap<Key, Track>,
     values: HashMap<Key, f32>,
 }
-
 impl AppModel {
     pub(crate) fn new(preview: bool, system_motion: bool) -> Self {
         Self {
             preview,
             system_motion,
             notice: None,
-            snapshot: Snapshot::empty(BackendState::Connecting),
+            pending: None,
+            appearance: Appearance::default(),
+            snapshot: Snapshot::empty(State::Connecting),
             page: Page::Overview,
             outgoing: None,
-            route: Route::Rule,
-            switches: [true, true, true, true],
+            metrics: Metrics::default(),
+            advanced: false,
+            overlay: Overlay::Closed,
             tracks: HashMap::new(),
             values: HashMap::new(),
         }
     }
-
-    pub(crate) fn enabled(&self, setting: Setting) -> bool {
-        self.switches[setting as usize]
+    pub(crate) fn enabled(&self, s: Setting) -> bool {
+        let snap = &self.snapshot;
+        let r = &snap.settings.runtime;
+        match s {
+            Setting::Mica => self.appearance.mica,
+            Setting::Motion => self.appearance.motion,
+            Setting::Grain => self.appearance.grain,
+            Setting::Proxy => snap.ownership() == Some(ProxyOwnership::Owned),
+            Setting::Tun => r.tun.enable,
+            Setting::AutoRoute => r.tun.auto_route,
+            Setting::StrictRoute => r.tun.strict_route,
+            Setting::Lan => r.allow_lan,
+            Setting::Ipv6 => r.ipv6,
+            Setting::Autostart => snap.startup.is_some_and(|v| v.run_entry_matches),
+            Setting::Uwp(id) => snap
+                .apps
+                .as_ref()
+                .is_some_and(|v| v.iter().any(|app| app.id == id && app.exempt)),
+        }
     }
-
+    pub(crate) fn drawer(&self) -> bool {
+        self.overlay == Overlay::Loopback
+    }
     pub(crate) fn reduced(&self) -> bool {
-        !self.system_motion || !self.enabled(Setting::Motion)
+        !self.system_motion || !self.appearance.motion
     }
-
     pub(crate) fn receive(&mut self, snapshot: Snapshot) {
-        self.notice = if self.notice == Some(Notice::Refreshing)
-            && snapshot.state != BackendState::Connecting
-        {
-            Some(Notice::Refreshed)
-        } else if self.notice == Some(Notice::Copied) && self.snapshot.port != snapshot.port {
-            None
-        } else {
-            self.notice
-        };
+        if self.snapshot.port != snapshot.port && self.notice == Some("已复制") {
+            self.notice = None;
+        }
         self.glide(Key::Quota, Pace::Ambient, 0., snapshot.fraction());
+        for g in [Group::Route, Group::Stack, Group::Process, Group::Log] {
+            let from = g.index(&self.snapshot);
+            let to = g.index(&snapshot);
+            if from != to {
+                self.glide(Key::Segment(g), Pace::Control, index(from), index(to));
+            }
+        }
+        let mut settings = vec![
+            Setting::Proxy,
+            Setting::Tun,
+            Setting::AutoRoute,
+            Setting::StrictRoute,
+            Setting::Ipv6,
+            Setting::Lan,
+            Setting::Autostart,
+        ];
+        if let Some(Action::Toggle(s @ Setting::Uwp(_))) = self.pending {
+            settings.push(s);
+        }
+        let before = settings
+            .iter()
+            .map(|s| self.enabled(*s))
+            .collect::<Vec<_>>();
+        if matches!(self.pending, Some(Action::Drawer(true))) {
+            self.tracks
+                .retain(|k, _| !matches!(k, Key::Switch(Setting::Uwp(_))));
+        }
         self.snapshot = snapshot;
+        for (s, on) in settings.into_iter().zip(before) {
+            if on != self.enabled(s) {
+                self.glide(Key::Switch(s), Pace::Control, f32::from(on), f32::from(!on));
+            }
+        }
     }
-
     fn glide(&mut self, key: Key, pace: Pace, initial: f32, target: f32) {
         self.tracks
             .entry(key)
@@ -176,7 +281,6 @@ impl AppModel {
     pub(crate) fn clear_feedback(&mut self) {
         self.tracks
             .retain(|k, _| !matches!(k, Key::Hover(_) | Key::Press(_)));
-        self.notice = None;
     }
 
     pub(crate) fn advance(&mut self, frame: &mut Frame) {
@@ -189,103 +293,109 @@ impl AppModel {
         }
     }
 
+    pub(crate) fn switch_value(&self, setting: Setting, on: bool) -> f32 {
+        self.values
+            .get(&Key::Switch(setting))
+            .copied()
+            .unwrap_or_else(|| f32::from(on))
+    }
     pub(crate) fn value(&self, key: Key) -> f32 {
         self.values.get(&key).copied().unwrap_or_else(|| match key {
-            Key::Switch(s) => f32::from(self.enabled(s)),
+            Key::Segment(g) => index(g.index(&self.snapshot)),
             Key::Page => 1.,
             _ => 0.,
         })
     }
 
-    pub(crate) fn apply(&mut self, action: Action) {
-        self.notice = None;
-        match action {
-            Action::Navigate(page) if self.page != page => {
-                self.clear_feedback();
-                self.outgoing = Some(self.page);
-                self.page = page;
-                self.tracks.remove(&Key::Page);
-                self.glide(Key::Page, Pace::Page, 0., 1.);
-                self.glide(Key::Navigation, Pace::Control, 0., f32::from(page as u8));
-            }
-            Action::Select(route) => {
-                self.route = route;
-                self.glide(Key::Segment, Pace::Control, 0., f32::from(route as u8));
-            }
-            Action::Toggle(setting) => {
-                let before = self.enabled(setting);
-                self.switches[setting as usize] = !before;
-                self.glide(
-                    Key::Switch(setting),
-                    Pace::Control,
-                    f32::from(before),
-                    f32::from(!before),
-                );
-            }
-            Action::Reset => {
-                for setting in [
-                    Setting::Mica,
-                    Setting::Grain,
-                    Setting::Motion,
-                    Setting::Proxy,
-                ] {
-                    if !self.enabled(setting) {
-                        self.apply(Action::Toggle(setting));
-                    }
-                }
-                self.apply(Action::Select(Route::Rule));
-            }
-            Action::Endpoint if self.snapshot.port.is_some() => self.notice = Some(Notice::Copied),
-            Action::Endpoint | Action::Refresh => self.notice = Some(Notice::Refreshing),
-            Action::Navigate(_) => {}
+    pub(crate) fn navigate(&mut self, page: Page) {
+        if self.page != page {
+            self.clear_feedback();
+            self.outgoing = Some(self.page);
+            self.page = page;
+            self.tracks.remove(&Key::Page);
+            self.glide(Key::Page, Pace::Page, 0., 1.);
+            self.glide(Key::Navigation, Pace::Control, 0., f32::from(page as u8));
         }
     }
+    pub(crate) fn command(&mut self, a: Action) -> Option<Command> {
+        Some(match a {
+            Action::Toggle(s) => {
+                let on = !self.enabled(s);
+                match s {
+                    Setting::Mica | Setting::Grain | Setting::Motion => {
+                        match s {
+                            Setting::Mica => self.appearance.mica = on,
+                            Setting::Grain => self.appearance.grain = on,
+                            _ => self.appearance.motion = on,
+                        }
+                        self.glide(Key::Switch(s), Pace::Control, f32::from(!on), f32::from(on));
+                        Command::Save(self.appearance)
+                    }
+                    Setting::Tun => Command::Update(Edit::Tun(on)),
+                    Setting::AutoRoute => Command::Update(Edit::AutoRoute(on)),
+                    Setting::StrictRoute => Command::Update(Edit::StrictRoute(on)),
+                    Setting::Lan => Command::Update(Edit::Lan(on)),
+                    Setting::Ipv6 => Command::Update(Edit::Ipv6(on)),
+                    Setting::Proxy => Command::SetSystemProxy(on),
+                    Setting::Autostart => Command::SetAutostart(on),
+                    Setting::Uwp(id) => Command::SetUwpLoopback(id, on),
+                }
+            }
+            Action::Select(g, i) => g.select(i)?,
+            Action::Start => Command::StartCore,
+            Action::Stop => Command::StopCore,
+            Action::Restart => Command::RestartCore,
+            Action::Reload => Command::ReloadCore,
+            Action::Refresh | Action::Endpoint => Command::Refresh,
+            Action::Recover => Command::RecoverSystemProxy,
+            Action::Firewall(true) => Command::ApplyFirewall,
+            Action::Firewall(false) => Command::RemoveFirewall,
+            Action::Drawer(true) => Command::ListUwpLoopback,
+            Action::FlushDns => Command::FlushDnsCache,
+            Action::FlushFakeip => Command::FlushFakeipCache,
+            Action::UpdateStatus => Command::RefreshUpdateStatus,
+            Action::UpdateCore => Command::TriggerUpdate(Asset::Core),
+            Action::UpdateGeoIp => Command::TriggerUpdate(Asset::GeoIp),
+            Action::UpdateGeoSite => Command::TriggerUpdate(Asset::GeoSite),
+            Action::UpdateCountry => Command::TriggerUpdate(Asset::CountryMmdb),
+            Action::UpdateAsn => Command::TriggerUpdate(Asset::AsnMmdb),
+            _ => return None,
+        })
+    }
+}
+pub(crate) fn index(i: usize) -> f32 {
+    f32::from(u16::try_from(i).unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn every_page_settles_with_os_animation_disabled() {
         let mut model = AppModel::new(true, false);
         for page in Page::ALL {
-            model.apply(Action::Navigate(page));
+            model.navigate(page);
             model.advance(&mut Frame::new(model.reduced()));
             assert_eq!(model.page, page);
             assert!(model.outgoing.is_none());
             assert!((model.value(Key::Navigation) - f32::from(page as u8)).abs() < 1e-6);
         }
     }
-
     #[test]
-    fn disconnect_clears_the_last_address_and_copy_confirmation() {
-        let mut model = AppModel::new(false, true);
-        let mut online = Snapshot::empty(BackendState::Ready);
-        online.port = Some(7890);
-        model.receive(online);
-        model.apply(Action::Endpoint);
-        assert_eq!(model.notice, Some(Notice::Copied));
-        model.receive(Snapshot::empty(BackendState::Offline));
-        assert_eq!(model.notice, None);
-        assert!(model.snapshot.endpoint().is_none());
-        model.apply(Action::Endpoint);
-        assert_eq!(model.notice, Some(Notice::Refreshing));
-        model.receive(Snapshot::empty(BackendState::Offline));
-        assert_eq!(model.notice, Some(Notice::Refreshed));
-    }
-
-    #[test]
-    fn local_controls_never_edit_backend_and_reset_is_consistent() {
-        let mut model = AppModel::new(false, true);
-        let snapshot = model.snapshot.clone();
-        model.apply(Action::Toggle(Setting::Proxy));
-        model.apply(Action::Select(Route::Direct));
-        model.apply(Action::Toggle(Setting::Motion));
-        assert!(model.reduced());
-        assert_eq!(model.snapshot, snapshot);
-        model.apply(Action::Reset);
-        assert!(!model.reduced() && model.enabled(Setting::Proxy));
-        assert_eq!(model.route, Route::Rule);
+    fn commands_wait_for_confirmed_state() {
+        let mut m = AppModel::new(false, true);
+        assert!(matches!(
+            m.command(Action::Toggle(Setting::Tun)),
+            Some(Command::Update(Edit::Tun(true)))
+        ));
+        assert!(!m.enabled(Setting::Tun));
+        let mut s = Snapshot::empty(State::Running);
+        s.port = Some(7890);
+        s.settings.runtime.tun.enable = true;
+        m.receive(s);
+        assert!(m.enabled(Setting::Tun));
+        m.notice = Some("已复制");
+        m.receive(Snapshot::empty(State::Offline));
+        assert!(m.notice.is_none() && m.snapshot.endpoint().is_none());
     }
 }

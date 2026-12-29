@@ -237,7 +237,7 @@ Both direct GPUI dependencies disable defaults. `gpui_platform/Cargo.toml` selec
 
 `gpui_platform/src/gpui_platform.rs` constructs the Windows platform and supplies it to `Application::with_platform`. Use `gpui_platform::application()` for a desktop window. Await or detach the task returned by `App::open_window`. Dropping it early cancels creation. Handle failure and quit the loop so session cleanup runs.
 
-In gpui-kit 1.2.0, `gpui-base/src/input/base/state.rs` implements GPUI's UTF-16 and marked-text input contract for IME composition. `virtual_list.rs` handles variable extents, `scrollbar.rs` owns scrolling presentation, `motion.rs` and `reduce_motion.rs` manage transitions and platform preferences, and the focus modules cover group arrow keys and modal focus traps. Some helpers such as roving steps are crate-private. Its manifest also brings Ropey, LSP types, HTML parsing and Markdown into ordinary builds. `gpui-component` adds styled widgets, charts, themes and assets, with optional syntax integrations including tree-sitter. Neither kit is needed for F1. Reconsider the base input at the first editable field. No kit code was copied.
+In gpui-kit 1.2.0, `gpui-base/src/input/base/state.rs` implements GPUI's UTF-16 and marked-text input contract for IME composition. `virtual_list.rs` handles variable extents, `scrollbar.rs` owns scrolling presentation, `motion.rs` and `reduce_motion.rs` manage transitions and platform preferences, and the focus modules cover group arrow keys and modal focus traps. Some helpers such as roving steps are crate-private. Its manifest also brings Ropey, LSP types, HTML parsing and Markdown into ordinary builds. `gpui-component` adds styled widgets, charts, themes and assets, with optional syntax integrations including tree-sitter. F2 uses the native handler and unicode-segmentation for small single-line fields. Neither kit is linked. See G-012. No kit code was copied.
 
 ### G-003 — Client decorations alone leave the Windows title bar intact
 
@@ -284,3 +284,25 @@ The F1 clock has no repeating task. The visual test sees one next-frame callback
 ### G-011 — Test helpers and workspace lints
 
 The workspace permits unwraps in tests, but Clippy still checks ordinary helper functions in a separately feature-gated module. Propagate errors from the visual review helper. Use fixed array chunks for path segments and pixel checks. Exercise the optional feature separately with `cargo clippy -p mihomo-app --features visual-tests --all-targets -- -D warnings` because the standard workspace gate leaves it disabled.
+
+### G-012 — Windows composition ranges use two coordinate systems
+
+In `gpui/src/input.rs` the platform-facing `EntityInputHandler` uses UTF-16 units. Shaping, Rust strings and selection offsets inside Meridian use UTF-8 bytes. In `gpui_platform_windows/src/events.rs` the composition result uses `replace_text_in_range(None, ...)`. Preedit uses `replace_and_mark_text_in_range` with a caret relative to the replacement. Convert that caret inside the new text and then add the insertion offset. An omitted replacement range targets the previous mark before the selection. An empty preedit clears the mark. Return the actual adjusted UTF-16 range when a requested offset lands within a surrogate pair.
+
+The single-line editor keeps explicit anchor and head positions and uses graphemes for movement and deletion. Its shaped line and scrolled origin drive selection, caret, hit tests and IME bounds. Keep `handle_input` in paint and avoid notifying from the paint-time geometry update. The clipping mask must intersect the existing page mask. For a future multiline editor, revisit wrapping, undo transactions and line indexing before reusing this layout.
+
+### G-013 — Focus and input belong to one rendered editor
+
+Give each field a persistent entity and focus handle. Only the active surface mounts the input. Outgoing pages and the page behind the drawer paint inert text. Register printable text through the platform handler. A second insertion in a key-down listener would duplicate input. Keep editing shortcuts local, leave composition keys to the IME and preserve the shell's Tab traversal. The hidden Windows test uses GPUI simulated keystrokes for typing, selection and deletion. Native IME candidate placement and physical clipboard integration still need desktop checks.
+
+### G-014 — Scroll ownership and sheet contrast
+
+A shrinking flex child needs `min_h_0` for independent scrolling. Track Preferences with a persistent `ScrollHandle` and keep the sheet outside the page's scroll mask. Apply occlusion and remove underlying tab targets. GPUI glass blends the scene beneath it. In the compact D3D frame, ordinary card alpha allowed background text through the application list. The sheet uses a nearly opaque porcelain fill above a dimmed page.
+
+### G-015 — Commands and samples have different delivery requirements
+
+A watch sender overwrites intermediate commands. Use a FIFO for edits and completions, and watch channels for the latest scope and readings. The telemetry future owns both subscriptions. Dropping it cancels even a pending pipe read or reconnect delay in `backend/src/streams.rs`. Observe activation, visibility and the watchdog independently of command completion. Releasing subscriptions does not stop the backend's own lifecycle monitor. A hidden render target uses a seeded history because a real hidden window must have no telemetry timer.
+
+### G-016 — Persisted settings, ownership and live state can diverge
+
+`update_settings` persists preferences. It does not switch the live controller or reload the running profile. Keep the copyable endpoint tied to the confirmed active listener. Report reload failures after successful persistence separately. Use the platform's HM-5 bypass normalizer for inline validation and retain backend validation at commit. Preserve a changed external proxy until explicit takeover. Pending restores use the recovery action. A disabled Startup Approval entry can coexist with a matching Run entry. Only the latest UWP enumeration on its issuing pipe authorizes an edit. Keep IDs out of saved preferences, refresh expired lists and never replay a mutation automatically.

@@ -1,5 +1,5 @@
 use crate::{
-    model::{Action, AppModel, Key, Notice, Page, Route, Setting},
+    model::{Action, AppModel, Group, Key, Page, Setting},
     shell::Meridian,
     squircle::Surface,
     theme::{COBALT, GRAPHITE, INK, LINE, MUTED, RED, WHITE, mix},
@@ -21,6 +21,8 @@ pub(crate) fn divider() -> Div {
 }
 
 pub(crate) struct Ui<'a, 'b> {
+    pub(crate) fields: &'a crate::fields::Fields,
+    pub(crate) scroll: &'a gpui::ScrollHandle,
     pub(crate) model: &'a AppModel,
     pub(crate) cx: &'a Context<'b, Meridian>,
     pub(crate) inert: bool,
@@ -125,7 +127,7 @@ impl CatalogHeader {
 pub(crate) fn field(
     ui: &Ui<'_, '_>,
     title: &'static str,
-    detail: &'static str,
+    detail: impl Into<gpui::SharedString>,
     control: impl IntoElement,
 ) -> Div {
     row()
@@ -134,13 +136,19 @@ pub(crate) fn field(
         .px(px(GlassCard::ROW_INSET))
         .gap(px(12.))
         .child(
-            column().flex_1().gap(px(4.)).child(label(title)).child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(13.))
-                    .line_height(px(19.))
-                    .child(detail),
-            ),
+            column()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(label(title))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .truncate()
+                        .child(detail.into()),
+                ),
         )
         .child(control)
 }
@@ -151,19 +159,40 @@ impl ToggleSwitch {
         ui: &Ui<'_, '_>,
         setting: Setting,
         title: &'static str,
-        detail: &'static str,
+        detail: impl Into<gpui::SharedString>,
     ) -> Div {
+        let detail = detail.into();
         let action = Action::Toggle(setting);
         let enabled = ui.model.enabled(setting);
-        let t = ui.model.value(Key::Switch(setting));
+        let t = ui.model.switch_value(setting, enabled);
         let id = match setting {
             Setting::Mica => "mica",
             Setting::Motion => "motion",
             Setting::Grain => "grain",
-            Setting::Proxy => "proxy-demo",
+            Setting::Proxy => "proxy",
+            Setting::Tun => "tun",
+            Setting::Lan => "lan",
+            Setting::Ipv6 => "ipv6",
+            Setting::AutoRoute => "auto",
+            Setting::StrictRoute => "strict",
+            Setting::Autostart => "startup",
+            Setting::Uwp(_) => "app",
         };
         let hover = ui.highlight(id);
-        let track = canvas(
+        let track = Self::track(t, hover);
+        let switch = ui
+            .button(id, title, action)
+            .role(Role::Switch)
+            .aria_toggled(enabled.into())
+            .aria_description(detail.clone())
+            .w(px(51.))
+            .h(px(38.))
+            .flex_none()
+            .child(track);
+        field(ui, title, detail, switch)
+    }
+    pub(crate) fn track(t: f32, hover: f32) -> gpui::Canvas<()> {
+        canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let color = mix(0xde_dfe1, COBALT, t).blend(rgb(INK).alpha(hover * 0.13));
@@ -182,25 +211,14 @@ impl ToggleSwitch {
             },
         )
         .w(px(47.))
-        .h(px(28.));
-        let switch = ui
-            .button(id, title, action)
-            .role(Role::Switch)
-            .aria_toggled(enabled.into())
-            .aria_description(detail)
-            .w(px(51.))
-            .h(px(38.))
-            .flex_none()
-            .child(track);
-        field(ui, title, detail, switch)
+        .h(px(28.))
     }
 }
-
 pub(crate) struct SegmentedControl;
 impl SegmentedControl {
-    pub(crate) fn render(ui: &Ui<'_, '_>) -> Div {
-        const CELL: f32 = 58.;
-        let x = ui.model.value(Key::Segment) * CELL;
+    pub(crate) fn render(ui: &Ui<'_, '_>, g: Group) -> Div {
+        let cell = if g == Group::Log { 48. } else { 58. };
+        let x = ui.model.value(Key::Segment(g)) * cell;
         row()
             .relative()
             .flex_none()
@@ -219,24 +237,23 @@ impl SegmentedControl {
                     .top(px(3.))
                     .left(px(x + 3.))
                     .h(px(30.))
-                    .w(px(CELL))
+                    .w(px(cell))
                     .child(Surface::glass(0.85).layer(9.)),
             )
-            .children(Route::ALL.map(|route| {
-                let selected = route == ui.model.route;
-                let action = Action::Select(route);
-                ui.button(route.catalog(), route.title(), action)
+            .children(g.labels().iter().enumerate().map(|(i, &title)| {
+                let selected = i == g.index(&ui.model.snapshot);
+                ui.button(title, title, Action::Select(g, i))
                     .role(Role::RadioButton)
                     .aria_toggled(selected.into())
-                    .w(px(CELL))
+                    .w(px(cell))
                     .h(px(30.))
                     .text_size(px(13.))
                     .text_color(if selected {
                         rgb(COBALT)
                     } else {
-                        mix(GRAPHITE, COBALT, ui.highlight(route.catalog()))
+                        mix(GRAPHITE, COBALT, ui.highlight(title))
                     })
-                    .child(route.title())
+                    .child(title)
             }))
     }
 }
@@ -290,15 +307,7 @@ impl ActionButton {
             .child(surface.layer(10.))
             .text_size(px(13.))
             .text_color(rgb(color))
-            .child(if action == Action::Refresh {
-                match ui.model.notice {
-                    Some(Notice::Refreshed) => "已刷新",
-                    Some(Notice::Refreshing) => "刷新中",
-                    _ => title,
-                }
-            } else {
-                title
-            })
+            .child(title)
     }
 }
 
@@ -313,7 +322,7 @@ impl StatusPill {
             "刷新连接状态"
         };
         let hover = ui.highlight("endpoint");
-        let text = if ui.model.notice == Some(Notice::Copied) {
+        let text = if ui.model.notice == Some("已复制") {
             "已复制".to_owned()
         } else {
             endpoint.unwrap_or_else(|| "未连接".to_owned())

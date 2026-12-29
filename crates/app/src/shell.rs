@@ -1,9 +1,10 @@
 use crate::{
-    bridge::{Client, Snapshot},
+    bridge::{Client, Command, Connection, Event, State, TelemetryScope},
     components::{StatusPill, Ui, column, row, section},
+    fields::Fields,
     grain::Grain,
     icons,
-    model::{Action, AppModel, Key, Notice, Page, Setting},
+    model::{Action, AppModel, Key, Page, Setting},
     motion::{Frame, NOTICE_LIFETIME},
     pages,
     squircle::Surface,
@@ -14,11 +15,14 @@ use gpui::{
     AppContext, ClipboardItem, Context, Div, Entity, Render, StyleRefinement, Task, Window,
     WindowBackgroundAppearance, WindowControlArea, div, prelude::*, px, relative, rgb, rgba,
 };
-use mihomo_backend::lifecycle::BackendState;
+use mihomo_backend::config::RoutingMode;
 
 pub(crate) struct Meridian {
     pub(crate) model: AppModel,
     client: Client,
+    pub(crate) fields: Fields,
+    pub(crate) scroll: gpui::ScrollHandle,
+    _metrics: Task<()>,
     grain: Entity<Grain>,
     _subscription: Task<()>,
     notice_timer: Option<Task<()>>,
@@ -26,52 +30,135 @@ pub(crate) struct Meridian {
 
 impl Meridian {
     pub(crate) fn new(
-        client: Client,
+        connection: Connection,
         preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut model = AppModel::new(preview, mihomo_platform::client_animations_enabled());
+        let model = AppModel::new(preview, mihomo_platform::client_animations_enabled());
         cx.set_reduce_motion(model.reduced());
-        let mut events = client.events.clone();
-        model.receive(events.borrow_and_update().clone());
-        let subscription = cx.spawn(async move |this, cx| {
-            while events.changed().await.is_ok() {
-                let snapshot = events.borrow_and_update().clone();
+        let Connection {
+            client,
+            mut events,
+            mut metrics,
+        } = connection;
+        let subscription = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                if cx
+                    .update(|window, cx| this.update(cx, |view, cx| view.event(event, window, cx)))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let metric_task = cx.spawn(async move |this, cx| {
+            while metrics.changed().await.is_ok() {
+                let data = metrics.borrow_and_update().clone();
                 if this
-                    .update(cx, |this, cx| {
-                        this.model.receive(snapshot);
-                        if this.model.notice == Some(Notice::Refreshed) {
-                            this.dismiss_later(cx);
-                        }
+                    .update(cx, |view, cx| {
+                        view.model.metrics = data;
                         cx.notify();
                     })
                     .is_err()
                 {
-                    return;
+                    break;
                 }
             }
-            let _ = this.update(cx, |this, cx| {
-                this.model.receive(Snapshot::empty(BackendState::Failed));
-                cx.notify();
-            });
         });
+        cx.observe_window_visibility(window, |this, _, window, _| this.scope(window))
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.model.system_motion = mihomo_platform::client_animations_enabled();
+                if !this.model.preview
+                    && this.model.pending.is_none()
+                    && this.model.snapshot.state != State::Connecting
+                {
+                    this.client.send(Command::Observe);
+                }
                 cx.set_reduce_motion(this.model.reduced());
             } else {
                 this.model.clear_feedback();
             }
+            this.scope(window);
             cx.notify();
         })
         .detach();
-        Self {
+        let view = Self {
             model,
+            fields: Fields::new(window, cx),
+            scroll: gpui::ScrollHandle::new(),
+            _metrics: metric_task,
             client,
             grain: cx.new(|_| Grain::new()),
             _subscription: subscription,
             notice_timer: None,
+        };
+        view.scope(window);
+        view
+    }
+    fn scope(&self, window: &Window) {
+        self.client.scope(TelemetryScope {
+            overview: self.model.page == Page::Overview,
+            visible: window.is_visible() && window.is_window_active(),
+            animate: self.model.preview && !self.model.reduced(),
+        });
+    }
+    fn appearance(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.set_background_appearance(if self.model.appearance.mica {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        });
+        cx.set_reduce_motion(self.model.reduced());
+        self.scope(window);
+    }
+    fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Initial(p) => {
+                self.model.appearance = p;
+                self.appearance(window, cx);
+            }
+            Event::Snapshot(s) => {
+                self.fields.sync(&s.settings, cx);
+                self.model.receive(*s);
+            }
+            Event::Done(result) => {
+                let action = self.model.pending.take();
+                if result.is_ok()
+                    && let Some(Action::Save(form)) = action
+                {
+                    self.fields.accept(form, &self.model.snapshot.settings, cx);
+                }
+                if !matches!(action, Some(Action::Drawer(true))) || result.is_err() {
+                    self.report(result.unwrap_or_else(|m| m), cx);
+                } else {
+                    self.model.notice = None;
+                }
+            }
+            Event::Saved(Ok(_)) => {}
+            Event::Warning(msg) | Event::Saved(Err(msg)) => self.report(msg, cx),
+        }
+        cx.notify();
+    }
+    fn report(&mut self, msg: &'static str, cx: &Context<Self>) {
+        self.model.notice = Some(msg);
+        self.dismiss_later(cx);
+    }
+    fn dispatch(&mut self, action: Action, command: Command, cx: &Context<Self>) {
+        if self.client.send(command) {
+            self.notice_timer = None;
+            self.model.pending = Some(action);
+            self.model.notice = Some(match action {
+                Action::Start => "正在启动内核…",
+                Action::Reload => "正在重载…",
+                Action::Stop => "正在停止内核…",
+                Action::Drawer(true) => "正在读取应用列表…",
+                _ => "正在应用更改…",
+            });
+        } else {
+            self.report("后台连接已关闭", cx);
         }
     }
 
@@ -87,26 +174,56 @@ impl Meridian {
     }
 
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let mica = self.model.enabled(Setting::Mica);
-        self.notice_timer = None;
-        self.model.apply(action);
-        if mica != self.model.enabled(Setting::Mica) {
-            window.set_background_appearance(if mica {
-                WindowBackgroundAppearance::Opaque
-            } else {
-                WindowBackgroundAppearance::MicaBackdrop
-            });
-        }
-        if self.model.reduced() != cx.reduce_motion() {
-            cx.set_reduce_motion(self.model.reduced());
-        }
         match action {
+            Action::Navigate(page) => {
+                window.blur(cx);
+                self.model.navigate(page);
+                self.scope(window);
+                if page == Page::Preferences
+                    && !self.model.preview
+                    && self.model.pending.is_none()
+                    && self.model.snapshot.apps.is_none()
+                    && self.model.snapshot.state != State::Offline
+                {
+                    self.dispatch(Action::Drawer(true), Command::ListUwpLoopback, cx);
+                }
+            }
+            Action::Advanced => {
+                self.model.advanced = !self.model.advanced;
+                window.blur(cx);
+            }
+            Action::Drawer(false) => {
+                self.model.overlay = crate::model::Overlay::Closed;
+                window.blur(cx);
+            }
             Action::Endpoint if let Some(address) = self.model.snapshot.endpoint() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(address));
-                self.dismiss_later(cx);
+                self.report("已复制", cx);
             }
-            Action::Refresh | Action::Endpoint => self.client.refresh(),
-            _ => {}
+            Action::Toggle(Setting::Mica | Setting::Grain | Setting::Motion) => {
+                if let Some(command) = self.model.command(action) {
+                    self.appearance(window, cx);
+                    if !self.model.preview && !self.client.send(command) {
+                        self.report("外观未能保存", cx);
+                    }
+                }
+            }
+            _ if self.model.pending.is_some() => {
+                self.model.notice = Some("请稍候，上一项操作仍在进行");
+            }
+            Action::Save(form) => match self.fields.validate(form, cx) {
+                Ok(command) => self.dispatch(action, command, cx),
+                Err(msg) => self.report(msg, cx),
+            },
+            _ => {
+                if action == Action::Drawer(true) {
+                    self.model.overlay = crate::model::Overlay::Loopback;
+                    self.fields.search.read(cx).focus.clone().focus(window, cx);
+                }
+                if let Some(command) = self.model.command(action) {
+                    self.dispatch(action, command, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -121,10 +238,12 @@ impl Render for Meridian {
         let short = window.viewport_size().height < px(640.);
         let model = &self.model;
         let view = Ui {
+            fields: &self.fields,
+            scroll: &self.scroll,
             model,
             cx,
             short,
-            inert: false,
+            inert: model.drawer(),
         };
         let backdrop = if model.enabled(Setting::Mica) {
             rgb(PORCELAIN).alpha(0.90)
@@ -135,6 +254,8 @@ impl Render for Meridian {
         let mut body = div().relative().flex_1().w_full().overflow_hidden();
         if let Some(page) = model.outgoing {
             let old = Ui {
+                fields: &self.fields,
+                scroll: &self.scroll,
                 model,
                 cx,
                 short,
@@ -169,6 +290,32 @@ impl Render for Meridian {
                     .child(titlebar(&view, window.is_maximized(), small))
                     .child(body),
             )
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, w, cx| {
+                if this.model.drawer() && e.keystroke.key == "escape" {
+                    this.activate(Action::Drawer(false), w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(model.drawer(), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h(px(48.))
+                        .w(px(if small { 202. } else { 224. }))
+                        .bg(rgba(0x151c_352e)),
+                )
+            })
+            .when(model.drawer(), |root| {
+                root.child(pages::drawer(&Ui {
+                    inert: false,
+                    ..view
+                }))
+            })
+            .when_some(model.notice.filter(|v| *v != "已复制"), |root, msg| {
+                root.child(notice(msg))
+            })
             .when(model.enabled(Setting::Grain), |root| {
                 root.child(
                     self.grain.clone().cached(
@@ -183,6 +330,24 @@ impl Render for Meridian {
     }
 }
 
+fn notice(msg: &'static str) -> Div {
+    row()
+        .absolute()
+        .bottom(px(18.))
+        .right(px(25.))
+        .px(px(18.))
+        .h(px(39.))
+        .child(
+            Surface {
+                fill: rgb(0xfd_fdfd).into(),
+                ..Surface::glass(0.96)
+            }
+            .layer(12.),
+        )
+        .text_size(px(13.))
+        .text_color(rgb(COBALT))
+        .child(msg)
+}
 fn brand() -> Div {
     row()
         .gap(px(12.))
@@ -399,10 +564,10 @@ fn sidebar(ui: &Ui<'_, '_>, short: bool, small: bool) -> Div {
 fn titlebar(ui: &Ui<'_, '_>, maximized: bool, small: bool) -> Div {
     use WindowControlArea::{Close, Drag, Max, Min};
     let model = ui.model;
-    let context = if model.preview {
-        model.route.catalog()
-    } else {
-        "MERIDIAN"
+    let context = match model.snapshot.settings.runtime.mode {
+        RoutingMode::Rule => "RULE ROUTING",
+        RoutingMode::Global => "GLOBAL",
+        RoutingMode::Direct => "DIRECT",
     };
     row()
         .h(px(48.))

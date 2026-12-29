@@ -1,17 +1,60 @@
-//! F1 intentionally keeps all network editing controls local.
+mod overview;
+mod preferences;
+mod uwp;
+pub(crate) use uwp::drawer;
+
 use crate::{
+    bridge::Snapshot,
     components::{
-        ActionButton, CatalogHeader, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field,
-        row, section,
+        ActionButton, CatalogHeader, GlassCard, ToggleSwitch, Ui, column, field, row, section,
     },
     icons,
     model::{Action, Page, Setting},
-    theme::{COBALT, GRAPHITE, MUTED},
-    typography::{catalog, display},
+    theme::{COBALT, MUTED},
 };
 use gpui::{Div, Stateful, div, prelude::*, px, rgb};
-use mihomo_backend::lifecycle::BackendState;
+use mihomo_backend::windows::ProxyOwnership;
 
+fn proxy_label(s: &Snapshot) -> &'static str {
+    match s.ownership() {
+        Some(ProxyOwnership::Owned) => "已接管",
+        Some(ProxyOwnership::Unowned) => "未接管",
+        Some(ProxyOwnership::Pending | ProxyOwnership::RestorePending) => "待恢复",
+        Some(ProxyOwnership::ExternallyChanged) => "外部已更改",
+        None => "状态未知",
+    }
+}
+fn recovery(s: &Snapshot) -> Option<(&'static str, Action)> {
+    match s.ownership() {
+        Some(ProxyOwnership::Pending | ProxyOwnership::RestorePending) => {
+            Some(("恢复", Action::Recover))
+        }
+        Some(ProxyOwnership::ExternallyChanged) => {
+            Some(("重新接管", Action::Toggle(Setting::Proxy)))
+        }
+        _ => None,
+    }
+}
+fn proxy(ui: &Ui<'_, '_>) -> Div {
+    let s = &ui.model.snapshot;
+    let server = s
+        .proxy
+        .as_ref()
+        .and_then(|p| p.current.server.clone())
+        .or_else(|| s.endpoint())
+        .unwrap_or_else(|| format!("混合端口 {}", s.settings.runtime.mixed_port));
+    let detail = format!("{}  ·  {server}", proxy_label(s));
+    if let Some((label, a)) = recovery(s) {
+        field(
+            ui,
+            "系统代理",
+            detail,
+            ActionButton::Secondary.render(ui, label, a),
+        )
+    } else {
+        ToggleSwitch::render(ui, Setting::Proxy, "系统代理", detail)
+    }
+}
 pub(crate) fn sheet(
     ui: &Ui<'_, '_>,
     page: Page,
@@ -20,8 +63,8 @@ pub(crate) fn sheet(
     small: bool,
 ) -> Stateful<Div> {
     let content = match page {
-        Page::Overview => overview(ui),
-        Page::Preferences => preferences(ui),
+        Page::Overview => overview::render(ui, small),
+        Page::Preferences => preferences::render(ui),
         _ => placeholder(ui, page),
     };
     column()
@@ -31,125 +74,15 @@ pub(crate) fn sheet(
         .left_0()
         .size_full()
         .opacity(opacity)
-        .when(!ui.inert, |el| el.overflow_y_scroll().occlude())
+        .when(page == Page::Preferences, |el| el.track_scroll(ui.scroll))
+        .when(!ui.inert || ui.model.drawer(), |el| {
+            el.overflow_y_scroll().occlude()
+        })
         .items_center()
         .px(px(if small { 23. } else { 38. }))
         .pt(ui.fit(31., 16.))
         .pb(ui.fit(32., 15.))
         .child(content.w_full().max_w(px(990.)).flex_none())
-}
-
-fn overview(ui: &Ui<'_, '_>) -> Div {
-    let model = ui.model;
-    let (title, detail) = match model.snapshot.state {
-        BackendState::Ready if model.preview => ("已连接", "苏黎世  ·  Zürich  04"),
-        BackendState::Ready => ("已连接", "内核正在运行"),
-        BackendState::Connecting => ("正在连接", "正在检查本机服务"),
-        BackendState::Recovering => ("正在恢复", "等待网络恢复"),
-        BackendState::Suspended => ("已暂停", "系统唤醒后将恢复连接"),
-        BackendState::Failed => ("连接失败", "请检查服务或其他正在运行的会话"),
-        BackendState::Offline => ("未连接", "等待本机服务和内核就绪"),
-        BackendState::ShuttingDown => ("正在关闭", "正在结束会话"),
-    };
-    let description = if model.preview {
-        "预览模式使用示例数据，不会更改系统网络。"
-    } else {
-        "查看本机服务与代理端口的连接状态。"
-    };
-    let hero = GlassCard::panel().child(
-        row()
-            .justify_between()
-            .px(px(26.))
-            .py(ui.fit(15., 11.))
-            .child(
-                column()
-                    .gap(px(6.))
-                    .child(catalog("NETWORK  /  01").text_color(rgb(COBALT)))
-                    .child(display(title, 30.))
-                    .child(div().text_color(rgb(GRAPHITE)).child(detail)),
-            )
-            .child(icons::atlas().size(ui.fit(138., 102.))),
-    );
-    let controls = GlassCard::group([
-        field(
-            ui,
-            "路由模式",
-            "仅预览分流方式",
-            SegmentedControl::render(ui),
-        ),
-        ToggleSwitch::render(
-            ui,
-            Setting::Proxy,
-            "系统代理",
-            "仅预览开关，不会接管 Windows 流量",
-        ),
-    ]);
-    column()
-        .child(CatalogHeader::render(ui, Page::Overview, description))
-        .child(hero)
-        .child(
-            div()
-                .mt(ui.fit(23., 14.))
-                .mb(ui.fit(10., 8.))
-                .child(section("CONTROL PREVIEW")),
-        )
-        .child(controls)
-        .child(
-            row()
-                .justify_end()
-                .gap(px(10.))
-                .mt(ui.fit(20., 14.))
-                .child(ActionButton::Secondary.render(ui, "刷新状态", Action::Refresh))
-                .child(ActionButton::Primary.render(
-                    ui,
-                    "偏好设置",
-                    Action::Navigate(Page::Preferences),
-                )),
-        )
-}
-
-fn preferences(ui: &Ui<'_, '_>) -> Div {
-    let motion = if ui.model.system_motion {
-        "平滑切换页面、选项与进度条"
-    } else {
-        "Windows 已关闭动画，所有更改将立即显示"
-    };
-    let appearance = GlassCard::group([
-        ToggleSwitch::render(
-            ui,
-            Setting::Mica,
-            "Mica 半透明窗口",
-            "让桌面壁纸的色调融入窗口背景",
-        ),
-        ToggleSwitch::render(ui, Setting::Grain, "细微颗粒", "为瓷白表面添加一层细腻纹理"),
-        ToggleSwitch::render(ui, Setting::Motion, "界面动画", motion),
-    ]);
-    column()
-        .child(CatalogHeader::render(
-            ui,
-            Page::Preferences,
-            "调整窗口外观与动效，更改仅在本次会话中生效。",
-        ))
-        .child(appearance)
-        .child(
-            div()
-                .mt(ui.fit(23., 14.))
-                .mb(ui.fit(10., 8.))
-                .child(section("CONTROL PREVIEW")),
-        )
-        .child(GlassCard::group([field(
-            ui,
-            "路由模式",
-            "预览选择器，不会更改网络配置",
-            SegmentedControl::render(ui),
-        )]))
-        .child(
-            row()
-                .justify_between()
-                .mt(ui.fit(20., 14.))
-                .child(ActionButton::Ghost.render(ui, "返回概览", Action::Navigate(Page::Overview)))
-                .child(ActionButton::Destructive.render(ui, "恢复预览默认值", Action::Reset)),
-        )
 }
 
 fn placeholder(ui: &Ui<'_, '_>, page: Page) -> Div {

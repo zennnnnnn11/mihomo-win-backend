@@ -4,7 +4,7 @@ Milestones 1–6 implement the contract, Windows adapters, config compiler, cont
 
 ## Dependency graph
 
-Rows list direct runtime dependencies within the workspace without the `mihomo-` prefix. Meridian uses `backend` for all network and service operations. The only direct platform call in the GUI reads the Windows animation preference. IPC separates the user session from the `LocalSystem` service.
+Rows list direct runtime dependencies within the workspace without the `mihomo-` prefix. Meridian uses `backend` for all network and service operations. The GUI also uses the platform animation preference and pure bypass validator, and the config crate's atomic writer. IPC separates the user session from the `LocalSystem` service.
 
 | Crate | Depends on | Owns |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Rows list direct runtime dependencies within the workspace without the `mihomo-`
 | `service` | contract, platform, config, controller, updater | SCM executable, authorization, serialized supervision, privileged operations |
 | `backend` | contract, platform, config, subscription | User-session façade, RPC client, profiles, durable subscriptions, scheduled refresh and reload, proxy ownership, autostart |
 | `ctl` | backend | Headless CLI using the public façade, including subscription management and batch reports |
-| `app` | backend, platform | Meridian, the unprivileged GPUI desktop client and isolated preview |
+| `app` | backend, config, platform | Meridian, the unprivileged GPUI desktop client and isolated preview |
 
 Entry points inject opened transports and verified directories. Confine unsafe Rust to `platform`, with documented invariants, RAII owners and thread-affine COM and impersonation guards.
 
@@ -26,16 +26,18 @@ The [workspace Cargo configuration](../.cargo/config.toml) sets `-C target-featu
 
 The [release profile](../Cargo.toml) uses optimization level 3, thin LTO, one codegen unit and symbol stripping. It retains Rust's default panic unwinding so cleanup guards can run during unwinding.
 
-## Meridian desktop client (F1)
+## Meridian desktop client (F2)
 
-Use `cargo run -p mihomo-app -- --preview` or `target\release\mihomo-app.exe --preview` on the development host. The release executable uses the Windows GUI subsystem. Unrecognized arguments fail before backend initialization. Reserve **live mode** (no arguments) for a configured installation or the Windows VM under W-005. Opening a live backend can recover a proxy journal. Its monitor can apply existing preferences and refresh due subscriptions.
+Use `cargo run -p mihomo-app -- --preview` or `target\release\mihomo-app.exe --preview` on the development host. The release executable uses the Windows GUI subsystem. Unrecognized arguments fail before backend initialization. Reserve **live mode** (without `--preview`) for a configured installation or the Windows VM under W-005. Opening a live backend can recover a proxy journal. Its monitor can apply existing preferences and refresh due subscriptions.
 
 ### Ownership and data flow
 
-1. [main.rs](../crates/app/src/main.rs) owns the GPUI event loop and [BackendBridge](../crates/app/src/bridge.rs). The bridge owns a dedicated Tokio runtime with two worker threads. It runs a single service implementation chosen at launch. Preview emits fixed in-memory data and never discovers paths, opens a backend, registers a monitor or starts a core.
-2. Live mode discovers the installed configuration, acquires the shared `MihomoBackend` instance through `Backend::open`, calls `start_monitor` once and awaits `backend_state().changed()`. The monitor owns recovery and reconnect timing. A new state or shutdown can interrupt a pending version request. Opening failures leave the shell usable with a retry action. Normal close joins the worker after `Application::run` returns and awaits `shutdown(false)` to release session resources and restore owned proxy settings while leaving the core running.
-3. Two Tokio watch channels carry the latest request and snapshot. Refreshes coalesce. [Meridian](../crates/app/src/shell.rs) holds a foreground GPUI task that awaits changes, copies the DTO out of the watch guard, updates a weak entity and notifies the view. The UI never blocks on a pipe, reads backend files, polls for state or runs Tokio on the window thread. Only the confirmed active port of a ready backend appears as a copyable address. Missing quota and version data stay unknown. The live snapshot omits potentially large node and rule lists, credentials and provider URLs.
-4. [AppModel](../crates/app/src/model.rs) owns navigation, transient feedback, appearance choices and motion tracks. [Pages](../crates/app/src/pages.rs) provides overview and preferences plus editorial placeholders for proxies, profiles, rules and activity. Routing and proxy controls demonstrate local state only, including in live mode. The reset button restores this session's appearance and demo choices. The address pill copies a known endpoint or requests a refresh. Tab and Shift+Tab move focus. GPUI maps Enter and Space to focused controls.
+1. [main.rs](../crates/app/src/main.rs) parses `--preview`, `--service-name`, `--pipe-name`, `--data-dir` and `--inbox-dir` before starting GPUI. As in `mihomo-ctl`, live overrides apply after discovery and relative directories become absolute. The backend's Run entry passes only `--silent`, which opens a minimized window with installed defaults. CLI overrides belong to the current process.
+2. [BackendBridge](../crates/app/src/bridge.rs) owns a two-worker Tokio runtime. A FIFO carries typed commands and an ordered shutdown marker. The return queue carries appearance, confirmed snapshots, errors and completion feedback. [Meridian](../crates/app/src/shell.rs) consumes events in a GPUI window task and holds no backend handle. Separate appearance acknowledgements let local switches respond during network operations. Closing the app drains accepted writes and awaits `shutdown(false)`, restoring owned proxy settings and leaving the core running.
+3. The [live service](../crates/app/src/bridge/live.rs) opens the shared `MihomoBackend` instance, starts the existing watchdog and listens for state changes. Service status distinguishes a stopped core from an unreachable supervisor. Window activation, commands and explicit refresh also request fresh state. Opening errors leave a retry path. Only a confirmed running listener is copyable. Typed edits change the requested settings only. Live routing uses the controller before persistence. A changed runtime triggers a reload when running. A bypass-only change updates an owned proxy. Failed reloads leave saved settings and report the partial result. Update progress is refreshed on demand.
+4. [Telemetry](../crates/app/src/bridge/telemetry.rs) uses watch channels for visibility, running state and latest metrics. Only a visible, active Overview with a ready running core holds traffic and memory receivers. Leaving that scope drops both, clears stale readings and cancels the preview timer. The [preview service](../crates/app/src/bridge/preview.rs) uses in-memory data even when supplied live paths. Its deterministic 48-pair history advances once a second while in scope with motion enabled.
+5. [AppModel](../crates/app/src/model.rs) owns navigation, selection, notifications and motion tracks. [Overview](../crates/app/src/pages/overview.rs) and [Preferences](../crates/app/src/pages/preferences.rs) share confirmed settings. The four other routes remain placeholders. Mica, grain and motion are serialized separately to `data_dir/ui-prefs.json` with `mihomo_config::write_atomic` in live mode. An unreadable file leaves defaults and a warning.
+6. [Fields](../crates/app/src/fields.rs) owns persistent GPUI entities, separate from snapshots. [TextField](../crates/app/src/text_field.rs) implements `EntityInputHandler` with a single-line UTF-8 buffer, grapheme navigation, UTF-16 IME ranges, caret, selection, clipboard and horizontal clipping. Drafts stay local until explicit apply. UWP search filters locally. Tab and Shift+Tab move focus, Escape closes the sheet. See G-012 through G-016 for input, scrolling and service details.
 
 ### Rendering
 
@@ -46,9 +48,9 @@ Use `cargo run -p mihomo-app -- --preview` or `target\release\mihomo-app.exe --p
 
 ### Verification
 
-`cargo test --workspace` covers model, bridge, grain, motion and geometry without opening a desktop window. On an interactive Windows desktop, run `cargo test -p mihomo-app --features visual-tests preview_frames` for the optional [D3D11 test](../crates/app/src/visual_tests.rs). It dispatches GPUI events in a hidden preview window at 1080 × 710 and 760 × 550 logical pixels and checks scene readback and frame scheduling. Set `MERIDIAN_FRAME_DIR` to an existing scratch directory to keep the PNGs. The opt-in feature keeps GPUI test support out of ordinary builds.
+`cargo test --workspace` covers model, bridge, grain, motion and geometry without opening a desktop window. On an interactive Windows desktop, run `cargo test -p mihomo-app --features visual-tests preview_frames` for the optional [D3D11 test](../crates/app/src/visual_tests.rs). It dispatches GPUI events in a hidden preview window at 1080 × 710 and 760 × 550 logical pixels and checks scene readback, expanded and scrolled settings, UWP keyboard input and frame scheduling. Set `MERIDIAN_FRAME_DIR` to an existing scratch directory to keep the PNGs. The opt-in feature keeps GPUI test support out of ordinary builds.
 
-In the VM, use preview first. Check title dragging, resize borders, maximize hover, restore, minimize and close. Compare Mica with opaque on a colored desktop, toggle grain and motion, and check keyboard navigation. Then check live startup with the service absent and present, recovery, confirmed listener display and shutdown. D3D readback excludes desktop composition and native non-client behavior.
+In the VM, use preview first. Check title dragging, resize borders, maximize hover, restore, minimize and close. Compare Mica with opaque on a colored desktop, toggle grain and motion, and check keyboard navigation. Check Microsoft Pinyin composition, candidate position and commit in UWP search. Then check live startup with the service absent and present, recovery, confirmed listener display and shutdown. Reopen with the same data directory to verify saved appearance. D3D readback excludes desktop composition and native non-client behavior.
 
 ## Privilege boundary
 
