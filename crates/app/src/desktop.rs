@@ -132,7 +132,12 @@ impl Desktop {
                 .map_err(|e| e.to_string())?;
         }
         let preview = self.preview;
-        let mut options = cx.update(|cx| window_options(cx, preview));
+        let mut options = cx.update(|cx| {
+            // Defer loading private font faces until the first desktop surface
+            // opens so --silent tray residency keeps its minimal memory budget.
+            crate::fonts::register(cx);
+            window_options(cx, preview)
+        });
         options.show = !hidden;
         options.focus = !hidden;
         if !self.resume.appearance.get().mica {

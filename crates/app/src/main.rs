@@ -122,7 +122,6 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         app = app.with_windowing(gpui::WindowingRequest::Headless);
     }
     app.run(move |cx| {
-        fonts::register(cx);
         keyboard(cx);
         desktop::launch(cx, connection, updater, actions, silent, signal);
     });

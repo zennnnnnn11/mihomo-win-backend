@@ -24,6 +24,9 @@ fn files(roots: &[PathBuf]) -> Vec<Cow<'static, [u8]>> {
 }
 
 pub(crate) fn register(cx: &App) {
+    if INSTALLED.get().is_some() {
+        return;
+    }
     let mut roots = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()

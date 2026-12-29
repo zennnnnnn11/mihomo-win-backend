@@ -272,7 +272,7 @@ pub(crate) enum Command {
     Save(Appearance),
 }
 const RELEASED: &str = "已释放空闲内存";
-const DEBUG_REQUIRED: &str = "需将日志级别设为调试后可用";
+const DEBUG_REQUIRED: &str = "需将日志级别设为调试并重启内核后可用";
 pub(crate) const INVALID_BYPASS: &str = "请用分号分隔地址，检查路径、隐藏字符和列表长度。";
 pub(crate) fn bypass(value: &str) -> Result<String, &'static str> {
     mihomo_platform::proxy::normalize_bypass(value)

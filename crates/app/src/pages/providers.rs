@@ -89,12 +89,26 @@ fn title(name: &str) -> Div {
         .child(name.to_owned())
 }
 
+fn format_label(format: Option<&str>) -> String {
+    match format.map(str::trim).filter(|s| !s.is_empty()) {
+        None => "—".into(),
+        Some(raw) => {
+            let upper = raw.to_ascii_uppercase();
+            upper
+                .strip_suffix("RULE")
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&upper)
+                .to_owned()
+        }
+    }
+}
+
 fn rule(ui: &Ui<'_, '_>, i: usize) -> Div {
     let list = &ui.model.snapshot.providers.rules;
     let Some(item) = list.items().get(i) else {
         return div();
     };
-    let format = item.format.as_deref().unwrap_or("—").to_ascii_uppercase();
+    let format = format_label(item.format.as_deref());
     let info = format!(
         "{}   ·   {format}   ·   {}",
         item.vehicle_type,
@@ -282,4 +296,19 @@ pub(super) fn probe(ui: &Ui<'_, '_>) -> Div {
                         .when(disabled, |el| el.opacity(0.4)),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_label;
+
+    #[test]
+    fn normalizes_mihomo_rule_format_enum_names() {
+        assert_eq!(format_label(Some("YamlRule")), "YAML");
+        assert_eq!(format_label(Some("TextRule")), "TEXT");
+        assert_eq!(format_label(Some("MrsRule")), "MRS");
+        assert_eq!(format_label(Some("mrs")), "MRS");
+        assert_eq!(format_label(Some("Rule")), "RULE");
+        assert_eq!(format_label(None), "—");
+    }
 }
