@@ -191,7 +191,7 @@ fn raw_snapshot_protects_the_pre_write_check_and_restores_in_write_form() -> Res
 }
 
 #[test]
-fn equivalent_input_spellings_are_still_outside_edits_to_live_state() -> Result<()> {
+fn equivalent_or_unwritable_bypass_edits_still_end_ownership() -> Result<()> {
     for changed in [
         "::1;corp",
         "[::1];corp/",
@@ -200,6 +200,8 @@ fn equivalent_input_spellings_are_still_outside_edits_to_live_state() -> Result<
         "[::1],corp",
         "[::1]; corp;",
         "[::1];;corp",
+        "[::1];co\u{feff}rp",
+        "[::1];corp/path",
     ] {
         let (_temp, path, backend) = fixture();
         let mut manager = SystemProxyManager::new(backend.clone(), path.clone(), None)?;
@@ -323,7 +325,9 @@ fn unexpected_write_rewrites_undo_the_endpoint_without_claiming_ambiguous_fields
                     ..intended()
                 })?;
             }
-            let unexpected = with_bypass("future,syntax//");
+            // Even a value we would reject for a new write must survive a
+            // selective rollback byte-for-byte.
+            let unexpected = with_bypass("future,\u{200b}syntax/path");
             backend.0.borrow_mut().rewrite = Some(unexpected.clone());
             backend.0.borrow_mut().fail_after_set = notification_failure;
             let result = if replacement {
@@ -458,18 +462,36 @@ fn only_new_unverified_transactions_allow_a_selective_rollback() -> Result<()> {
 fn invalid_bypass_cannot_start_or_replace_a_transaction() -> Result<()> {
     let (_temp, path, backend) = fixture();
     let mut manager = SystemProxyManager::new(backend.clone(), path.clone(), None)?;
-    let too_long = with_bypass(&format!("{};::1", "x".repeat(32_763)));
-    assert!(manager.enable(too_long.clone()).is_err());
-    backend.0.borrow_mut().value = too_long;
-    assert!(manager.enable(intended()).is_err());
-    assert!(!path.exists());
-    assert_eq!(backend.0.borrow().writes, 0);
-    backend.0.borrow_mut().value = previous();
+    let invalid = [
+        with_bypass(&format!("{};::1", "x".repeat(32_763))),
+        with_bypass("bad\0"),
+        with_bypass("foo\u{feff}bar"),
+        with_bypass("10.0.0.0/8"),
+        with_bypass("http://"),
+    ];
+    for value in &invalid {
+        assert!(matches!(
+            manager.enable(value.clone()),
+            Err(Error::Invalid(_))
+        ));
+        // Do not take ownership if a subsequent restore would be unwritable.
+        backend.0.borrow_mut().value = value.clone();
+        assert!(matches!(manager.enable(intended()), Err(Error::Invalid(_))));
+        assert!(!path.exists());
+        assert_eq!(backend.0.borrow().writes, 0);
+        backend.0.borrow_mut().value = previous();
+    }
     manager.enable(intended())?;
     let saved = fs::read(&path)?;
-    assert!(manager.replace_owned(with_bypass("bad\0")).is_err());
-    assert_eq!(saved, fs::read(&path)?);
-    assert_eq!(backend.0.borrow().writes, 1);
+    for value in invalid {
+        assert!(matches!(
+            manager.replace_owned(value),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(saved, fs::read(&path)?);
+        assert_eq!(manager.status()?.ownership, ProxyOwnership::Owned);
+        assert_eq!(backend.0.borrow().writes, 1);
+    }
     Ok(())
 }
 

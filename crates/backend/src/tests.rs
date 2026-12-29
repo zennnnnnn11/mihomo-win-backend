@@ -372,6 +372,9 @@ async fn bypass_edits_and_legacy_preferences_match_the_verified_proxy() -> Resul
     for invalid in [
         "bad\0".to_owned(),
         "bad\u{85}".to_owned(),
+        "foo\u{200d}bar".to_owned(),
+        "2001:db8::/32".to_owned(),
+        "//example.test".to_owned(),
         format!("{};::1", "x".repeat(32_763)),
     ] {
         assert!(matches!(
@@ -391,15 +394,60 @@ async fn bypass_edits_and_legacy_preferences_match_the_verified_proxy() -> Resul
 async fn an_unwritable_legacy_bypass_can_still_be_corrected() -> Result<()> {
     let f = Fixture::new();
     let b = f.open().await;
-    let legacy = Settings {
-        system_proxy_bypass: format!("{};::1", "x".repeat(32_763)),
-        ..b.settings()?
-    };
     let path = f.config.data_dir.join("backend-state.json");
-    std::fs::write(path, serde_json::to_vec(&legacy)?)?;
-    assert!(matches!(b.settings(), Err(Error::InvalidBypass)));
-    b.update_settings(|_, bypass| *bypass = "::1".into())?;
-    assert_eq!(b.settings()?.system_proxy_bypass, "[::1]");
+    let mut legacy = b.settings()?;
+    for invalid in [
+        format!("{};::1", "x".repeat(32_763)),
+        "\u{feff}localhost".to_owned(),
+        "10.0.0.0/8".to_owned(),
+        "https://host/path".to_owned(),
+        "http://".to_owned(),
+    ] {
+        legacy.system_proxy_bypass = invalid;
+        let saved = serde_json::to_vec(&legacy)?;
+        std::fs::write(&path, &saved)?;
+        assert!(matches!(b.settings(), Err(Error::InvalidBypass)));
+        assert_eq!(std::fs::read(&path)?, saved);
+        b.update_settings(|_, bypass| *bypass = "::1/;http://例子.test/".into())?;
+        assert_eq!(b.settings()?.system_proxy_bypass, "[::1];http://例子.test");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unwritable_preference_cannot_block_opt_out_or_startup_after_an_outside_edit() -> Result<()>
+{
+    for outside_edit in [true, false] {
+        let f = Fixture::new();
+        let mut expected = f.inet.current();
+        let b = f.start().await;
+        let path = f.config.data_dir.join("backend-state.json");
+        let mut legacy = b.settings()?;
+        legacy.system_proxy_bypass = "10.0.0.0/8".into();
+        std::fs::write(&path, serde_json::to_vec(&legacy)?)?;
+        let b = if outside_edit {
+            drop(b);
+            expected = ProxySettings {
+                bypass: Some("outside".into()),
+                ..f.inet.current()
+            };
+            f.inet.clone().apply(None, &expected)?;
+            f.service.unavailable.store(true, SeqCst);
+            f.open().await
+        } else {
+            assert_eq!(b.disable_system_proxy()?, ProxyOwnership::Unowned);
+            b
+        };
+        assert_eq!(b.data.ownership()?, ProxyOwnership::Unowned);
+        assert!(matches!(b.settings(), Err(Error::InvalidBypass)));
+        let repaired = b.update_settings(|_, bypass| {
+            assert_eq!(*bypass, legacy.system_proxy_bypass);
+            *bypass = "corp".into();
+        })?;
+        assert!(!repaired.system_proxy_enabled);
+        b.data.apply(&name(), false)?;
+        assert_eq!(f.inet.current(), expected);
+    }
     Ok(())
 }
 

@@ -184,7 +184,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
 
     pub(crate) fn edit(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
         let _lock = self.lock()?;
-        // Allow edits to repair old lists that exceed the limit after expansion.
+        // Validate after the edit so users can replace an unwritable legacy list.
         let mut s = self.read_settings()?;
         f(&mut s)?;
         s.normalize_bypass()?;
@@ -258,14 +258,16 @@ impl<B: WinInetBackend + Clone> Data<B> {
 
     fn restore_locked(&self, forget: bool) -> Result<ProxyOwnership> {
         let mut manager = self.manager()?;
+        // Both branches only edit ownership flags. Preserve the raw preference
+        // so a legacy list cannot block startup recovery or an explicit opt-out.
         if !forget {
             return manager
-                .recover_with_external_change(|| self.record_override(&mut self.settings()?));
+                .recover_with_external_change(|| self.record_override(&mut self.read_settings()?));
         }
         let recovery = manager.recover();
         // Always attempt recovery even if the preferences file is unreadable.
         // Keep an explicit opt-out even if the OS needs a later restore retry.
-        let save = self.settings().and_then(|mut s| {
+        let save = self.read_settings().and_then(|mut s| {
             s.system_proxy_enabled = false;
             s.system_proxy_overridden = false;
             self.save(&s)

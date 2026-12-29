@@ -389,11 +389,47 @@ fn wininet_ipv6_and_trailing_slash_bypass_round_trip() -> Result<()> {
         WinInet.query(None)?,
         settings("localhost;[::1];[fe80::1];[fe80::1%1];<local>")
     );
-    manager.replace_owned(settings("localhost;example.test/;/;<local>"))?;
-    assert_eq!(
-        WinInet.query(None)?,
-        settings("localhost;example.test;<local>")
-    );
+    for (input, expected) in [
+        ("example.test/;/", "example.test"),
+        ("http://example.test/", "http://example.test"),
+        ("http://[::1]:80", "http://[::1]:80"),
+        ("ftp://example.test", "ftp://example.test"),
+        ("*://example.test", "*://example.test"),
+        ("*.例子.test", "*.例子.test"),
+    ] {
+        manager.replace_owned(settings(&format!("localhost;{input};<local>")))?;
+        assert_eq!(
+            WinInet.query(None)?,
+            settings(&format!("localhost;{expected};<local>"))
+        );
+    }
+    let owned = WinInet.query(None)?;
+    for invalid in [
+        "\u{feff}",
+        "foo\u{feff}bar",
+        "foo\u{ad}bar",
+        "foo\u{200b}bar",
+        "foo\u{200c}bar",
+        "foo\u{200d}bar",
+        "foo\u{2060}bar",
+        "foo\u{200e}bar",
+        "foo\u{202e}bar",
+        "10.0.0.0/8",
+        "2001:db8::/32",
+        "[2001:db8::]/32",
+        "https://host/path",
+        "http://",
+        "http:///example.test",
+        "//example.test",
+        "/example.test",
+        "foo/bar",
+    ] {
+        assert!(matches!(
+            manager.replace_owned(settings(&format!("localhost;{invalid};<local>"))),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(WinInet.query(None)?, owned);
+    }
     assert_eq!(manager.status()?.ownership, ProxyOwnership::Owned);
     assert_eq!(manager.disable()?, ProxyOwnership::Unowned);
     assert_eq!(WinInet.query(None)?, initial);
