@@ -348,7 +348,7 @@ secret: danger
     );
     assert_eq!(
         map["dns"],
-        json!({"enable":true, "enhanced-mode":"fake-ip", "nameserver":["1.1.1.1","2001:4860:4860::8888"]})
+        json!({"enable":true, "ipv6":false, "enhanced-mode":"fake-ip", "nameserver":["1.1.1.1","2001:4860:4860::8888"]})
     );
     assert_eq!(map["ntp"], json!({"enable":true,"write-to-system":false}));
     assert_eq!(map["geo-auto-update"], false);

@@ -124,7 +124,7 @@ fn apply_settings(root: &mut Mapping, settings: &RuntimeSettings) {
             "auto-route": settings.tun.auto_route,
             "strict-route": settings.tun.strict_route,
         },
-        "dns": {"enable": true},
+        "dns": {"enable": true, "ipv6": settings.ipv6},
     });
     if let Some(mtu) = settings.tun.mtu {
         layer["tun"]["mtu"] = json!(mtu);

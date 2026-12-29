@@ -1,5 +1,51 @@
 use super::*;
 
+fn assert_desktop_rules(root: &yaml::Mapping) {
+    let policy = root["dns"]["nameserver-policy"].as_object().unwrap();
+    let keys: Vec<_> = policy.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "+.msftncsi.com,+.msftconnecttest.com,time.windows.com,+.mp.microsoft.com",
+            "rule-set:microsoft@cn,win-update,steam@cn,apple@cn,apple-update,category-games@cn",
+            "rule-set:google,gfw,geolocation-!cn",
+            "rule-set:cn-domains",
+        ]
+    );
+    assert_eq!(
+        policy["rule-set:google,gfw,geolocation-!cn"],
+        root["dns"]["nameserver"]
+    );
+    assert_eq!(
+        policy["rule-set:cn-domains"],
+        root["dns"]["default-nameserver"]
+    );
+    for (key, behavior) in [
+        ("microsoft@cn", "domain"),
+        ("win-update", "domain"),
+        ("steam@cn", "domain"),
+        ("apple@cn", "domain"),
+        ("apple-update", "domain"),
+        ("category-games@cn", "domain"),
+        ("google", "domain"),
+        ("gfw", "domain"),
+        ("geolocation-!cn", "domain"),
+        ("cn-domains", "domain"),
+        ("cn-networks", "ipcidr"),
+    ] {
+        let provider = &root["rule-providers"][key];
+        assert_eq!(provider["format"], "mrs");
+        assert_eq!(provider["behavior"], behavior);
+        assert_eq!(provider["proxy"], "GLOBAL");
+    }
+    assert!(root["rule-providers"].get("category-ads-all").is_none());
+    let rules = root["rules"].as_array().unwrap();
+    let pos = |rule: &str| rules.iter().position(|r| r == rule).unwrap();
+    assert!(pos("RULE-SET,microsoft@cn,DIRECT") < pos("RULE-SET,google,GLOBAL"));
+    assert!(pos("RULE-SET,geolocation-!cn,GLOBAL") < pos("RULE-SET,cn-domains,DIRECT"));
+    assert_eq!(rules.last(), Some(&json!("MATCH,GLOBAL")));
+}
+
 #[test]
 fn extracted_desktop_uses_only_materialized_outbounds_and_survives_service_recheck() -> Result<()> {
     let raw = r"
@@ -44,26 +90,26 @@ dns: {nameserver: [system]}
             root["tun"]["route-exclude-address"],
             json!(["192.0.2.0/24"])
         );
+        assert_eq!(root["profile"]["store-selected"], true);
+        assert_eq!(root["profile"]["store-fake-ip"], true);
+        assert_eq!(root["dns"]["ipv6"], false);
         assert_eq!(
-            root["dns"]["nameserver"][0],
-            "https://1.1.1.1/dns-query#GLOBAL"
+            root["dns"]["default-nameserver"],
+            json!([
+                "https://223.5.5.5/dns-query",
+                "https://1.12.12.12/dns-query"
+            ])
         );
         assert_eq!(
-            root["dns"]["nameserver-policy"]["rule-set:cn-domains"],
-            root["dns"]["default-nameserver"]
+            root["dns"]["nameserver"],
+            json!([
+                "https://1.1.1.1/dns-query#GLOBAL",
+                "https://8.8.8.8/dns-query#GLOBAL"
+            ])
         );
         assert_eq!(root["sniffer"]["skip-domain"], json!(["+.example"]));
         assert_eq!(root["sniffer"]["override-destination"], false);
-        for (key, behavior) in [("cn-domains", "domain"), ("cn-networks", "ipcidr")] {
-            let provider = &root["rule-providers"][key];
-            assert_eq!(provider["format"], "mrs");
-            assert_eq!(provider["behavior"], behavior);
-            assert_eq!(provider["proxy"], "GLOBAL");
-        }
-        assert_eq!(
-            root["rules"].as_array().unwrap().last(),
-            Some(&json!("MATCH,GLOBAL"))
-        );
+        assert_desktop_rules(&root);
     }
     Ok(())
 }
@@ -123,9 +169,14 @@ rules: ['MATCH,DIRECT']
     assert_eq!(root["mode"], "rule");
     assert_eq!(root["allow-lan"], false);
     assert_eq!(root["ipv6"], false);
+    assert_eq!(root["dns"]["ipv6"], false);
     assert_eq!(root["log-level"], "info");
     assert_eq!(root["find-process-mode"], "strict");
     assert_eq!(root["dns"]["enable"], true);
+    runtime.ipv6 = true;
+    let v6 = yaml::parse(compile(raw, &runtime, Some(patch))?.as_bytes())?;
+    assert_eq!(v6["ipv6"], true);
+    assert_eq!(v6["dns"]["ipv6"], true);
     assert_eq!(
         root["dns"]["nameserver"],
         json!(["https://1.1.1.1/dns-query"])
