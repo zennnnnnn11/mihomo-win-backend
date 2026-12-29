@@ -36,6 +36,22 @@ fn only_fixed_actions_and_an_expected_console_sid_are_accepted() {
         parse(&["uninstall", ID, "--purge"]).unwrap().1,
         Action::Uninstall { purge: true }
     );
+    assert_eq!(
+        parse(&["prepare-stop", ID, "install", ""]).unwrap().1,
+        Action::Install("")
+    );
+    assert_eq!(
+        parse(&["prepare-stop", ID, "handoff"]).unwrap().1,
+        Action::Handoff
+    );
+    assert_eq!(
+        parse(&["rollback", ID, "handoff"]).unwrap().1,
+        Action::UndoHandoff
+    );
+    assert_eq!(
+        parse(&["commit", ID, "handoff"]).unwrap().1,
+        Action::FinishHandoff
+    );
     for args in [
         &[][..],
         &["commit"],
@@ -188,6 +204,7 @@ fn a_fresh_journal_cannot_authorize_uninstall_or_restart() -> Result<()> {
     assert!(decode(&journal).is_err());
     journal.running = false;
     for stage in [
+        Stage::Handoff,
         Stage::Uninstall { purge: true },
         Stage::Removing { purge: false },
         Stage::Cleaning,

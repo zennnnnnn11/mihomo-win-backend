@@ -4,7 +4,28 @@ use std::{
     io, thread,
     time::{Duration, Instant},
 };
-use windows_service::service::{Service, ServiceState};
+use windows_service::service::{
+    Service, ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    ServiceState,
+};
+
+/// Shared crash recovery schedule for the manual and MSI installation paths.
+#[must_use]
+pub fn recovery() -> ServiceFailureActions {
+    ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_hours(24)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(
+            [5, 15, 60]
+                .map(|s| ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(s),
+                })
+                .into(),
+        ),
+    }
+}
 
 const LIMIT: Duration = Duration::from_secs(120);
 

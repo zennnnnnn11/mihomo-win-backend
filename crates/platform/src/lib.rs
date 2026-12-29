@@ -9,6 +9,8 @@ pub mod firewall;
 pub mod job;
 pub mod loopback;
 pub mod monitor;
+#[cfg(feature = "msi")]
+mod msi;
 mod native;
 pub mod paths;
 pub mod pipe;

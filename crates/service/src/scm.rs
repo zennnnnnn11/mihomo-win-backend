@@ -18,10 +18,8 @@ use tokio::{
 use windows_service::{
     define_windows_service,
     service::{
-        PowerEventParam, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl,
-        ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceFailureActions,
-        ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
-        ServiceType,
+        PowerEventParam, ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
+        ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     },
     service_control_handler::{
         self, ServiceControlHandlerResult as ControlResult, ServiceStatusHandle,
@@ -212,19 +210,7 @@ fn install(name: &str, policy: &Path, start_type: ServiceStartType) -> Result<()
         },
         ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::DELETE,
     )?;
-    let result = service.update_failure_actions(ServiceFailureActions {
-        reset_period: ServiceFailureResetPeriod::After(Duration::from_hours(24)),
-        reboot_msg: None,
-        command: None,
-        actions: Some(
-            [5, 15, 60]
-                .map(|s| ServiceAction {
-                    action_type: ServiceActionType::Restart,
-                    delay: Duration::from_secs(s),
-                })
-                .into(),
-        ),
-    });
+    let result = service.update_failure_actions(mihomo_platform::scm::recovery());
     if let Err(e) = result {
         service.delete()?;
         return Err(e.into());

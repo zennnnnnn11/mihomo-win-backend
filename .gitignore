@@ -1,4 +1,6 @@
 /target
+/installer/**/bin/
+/installer/**/obj/
 /fonts/*.ttf
 /fonts/*.otf
 /test-assets/*.exe

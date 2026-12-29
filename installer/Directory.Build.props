@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <AcceptEula>wix7</AcceptEula>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InstallerPlatform>x64</InstallerPlatform>
+  </PropertyGroup>
+</Project>

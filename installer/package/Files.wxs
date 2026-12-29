@@ -1,0 +1,31 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <ComponentGroup Id="Payload">
+      <Component Directory="AppDir">
+        <RemoveFolder Id="RemoveLicenses" Directory="LicenseDir" On="uninstall" />
+        <File Source="$(Stage)\mihomo-ctl.exe" KeyPath="yes" />
+      </Component>
+      <Component Directory="CoreDir">
+        <File Source="$(Stage)\mihomo.exe" KeyPath="yes" />
+      </Component>
+      <Component Directory="AssetsDir">
+        <File Source="$(Stage)\Country.mmdb" KeyPath="yes" />
+      </Component>
+      <Component Directory="LicenseDir">
+        <File Source="..\licenses\THIRD-PARTY-NOTICES.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LicenseDir">
+        <File Source="..\licenses\mihomo-GPL-3.0.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LicenseDir">
+        <File Source="..\licenses\mihomo-SOURCE.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LicenseDir">
+        <File Source="..\licenses\wintun-LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="LicenseDir">
+        <File Source="..\licenses\country-ATTRIBUTION.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

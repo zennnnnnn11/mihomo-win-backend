@@ -1,0 +1,8 @@
+<Project Sdk="WixToolset.Sdk/7.0.1">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <OutputName>Meridian-$(MeridianVersion)-win-x64</OutputName>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\target\installer\release\</OutputPath>
+    <DefineConstants>Version=$(MeridianVersion);Stage=$(MSBuildThisFileDirectory)..\..\target\installer\stage</DefineConstants>
+  </PropertyGroup>
+</Project>

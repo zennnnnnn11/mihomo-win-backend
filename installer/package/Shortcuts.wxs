@@ -1,0 +1,27 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <Property Id="MERIDIAN_DESKTOP" Secure="yes" />
+    <Property Id="MERIDIAN_SAVED_DESKTOP">
+      <RegistrySearch Id="DesktopPreference" Root="HKLM" Key="Software\Meridian" Name="Desktop" Type="raw" Bitness="always64" />
+    </Property>
+    <StandardDirectory Id="DesktopFolder" />
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="DesktopApp" Directory="AppDir">
+        <File Id="DesktopApp" Source="$(Stage)\mihomo-app.exe" KeyPath="yes">
+          <Shortcut Id="MenuLink" Directory="ProgramMenuFolder" Name="Meridian" Advertise="yes" WorkingDirectory="AppDir" Icon="Meridian.ico" />
+        </File>
+      </Component>
+      <Component Id="DesktopChoice" Directory="AppDir" Guid="9B3DC961-D25A-40D3-9D94-71E7A4718319"
+                 Condition='MERIDIAN_DESKTOP = "1" OR (NOT MERIDIAN_DESKTOP AND MERIDIAN_SAVED_DESKTOP = "1")'>
+        <RegistryValue Root="HKLM" Key="Software\Meridian" Name="Desktop" Type="string" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Both advertised links must target the executable's key path. Add the
+         optional row to this session only, before MSI scripts shortcut work. -->
+    <CustomAction Id="DesktopLink" BinaryRef="Session" DllEntry="MeridianDesktop" Execute="immediate" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="DesktopLink" After="CostFinalize" Condition="$DesktopChoice = 3 OR ?DesktopChoice = 3" />
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

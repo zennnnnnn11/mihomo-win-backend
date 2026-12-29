@@ -18,6 +18,7 @@ use std::{
 use windows_service::service::{ServiceAccess, ServiceState};
 
 const LOCK: &str = include_str!("../../../installer/artifacts.lock.json");
+const HANDOFF: &str = "handoff-v1.json";
 const JOURNAL: &str = "provision-v1.json";
 const INSTALL: &str = "installation.json";
 const POLICY: &str = "policy.json";
@@ -147,6 +148,7 @@ impl Backup {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Stage {
+    Handoff,
     Prepared,
     Publishing,
     Published,
@@ -168,7 +170,13 @@ pub(super) struct Journal {
 
 impl Journal {
     fn save(&self, layout: &Layout) -> Result<()> {
-        write_atomic(&layout.data.join(JOURNAL), &serde_json::to_vec(self)?)?;
+        // RemoveExistingProducts has its own MSI session and rollback script.
+        let leaf = if self.stage == Stage::Handoff {
+            HANDOFF
+        } else {
+            JOURNAL
+        };
+        write_atomic(&layout.data.join(leaf), &serde_json::to_vec(self)?)?;
         Ok(())
     }
 
@@ -178,21 +186,25 @@ impl Journal {
             Action::Install(expected) => {
                 layout.require_fresh(service.is_some())?;
                 let owner = pipe::console_user_sid()?;
-                if owner != expected {
+                if !expected.is_empty() && owner != expected {
                     return Err("console user changed".into());
                 }
                 paths::create_managed(&layout.data, None)?;
                 (owner, None, Stage::Prepared)
             }
-            Action::Maintain | Action::Uninstall { .. } => {
+            Action::Handoff | Action::Maintain | Action::Uninstall { .. } => {
                 paths::verify_managed(&layout.data, None)?;
-                if present(&layout.data.join(JOURNAL))? {
+                if present(&layout.data.join(JOURNAL))?
+                    || (action != Action::Maintain && present(&layout.data.join(HANDOFF))?)
+                {
                     return Err("previous transaction requires recovery".into());
                 }
                 let old = Backup::capture(layout)?;
                 let installed = old.validate(layout)?;
                 layout.check(&installed.owner_sid)?;
-                let stage = if let Action::Uninstall { purge } = action {
+                let stage = if action == Action::Handoff {
+                    Stage::Handoff
+                } else if let Action::Uninstall { purge } = action {
                     if pipe::console_user_sid()? != installed.owner_sid {
                         return Err("uninstall requires the enrolled console user".into());
                     }
@@ -239,9 +251,10 @@ impl Journal {
 
     fn publish(&mut self, layout: &Layout) -> Result<()> {
         layout.check(&self.owner)?;
-        if let Some(service) = layout.service(ServiceAccess::empty())?
-            && service.query_status()?.current_state != ServiceState::Stopped
-        {
+        let service = layout
+            .service(ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)?
+            .ok_or("missing service")?;
+        if service.query_status()?.current_state != ServiceState::Stopped {
             return Err("service must be stopped before publication".into());
         }
         let install = Installation::bundled(self.owner.clone())?;
@@ -266,17 +279,29 @@ impl Journal {
             &dir.path().join(POLICY),
             &serde_json::to_vec(&install.policy(layout))?,
         )?;
+        // MSI's native failure actions table is unreliable (WIX1149).
+        service.update_failure_actions(scm::recovery())?;
+        let actual = service.get_failure_actions()?;
+        let expected = scm::recovery();
+        if actual.actions != expected.actions || actual.reset_period != expected.reset_period {
+            return Err("service recovery mismatch".into());
+        }
         self.stage = Stage::Published;
         self.save(layout)
     }
 
     pub(super) fn resume(layout: &Layout, id: &str, action: Action<'_>) -> Result<()> {
+        let (leaf, action) = match action {
+            Action::UndoHandoff => (HANDOFF, Action::Rollback),
+            Action::FinishHandoff => (HANDOFF, Action::Commit),
+            other => (JOURNAL, other),
+        };
         if action == Action::Rollback && !present(&layout.data)? {
             return Ok(());
         }
         paths::verify_managed(&layout.data, None)?;
         let root = ProtectedDirectory::pin(&layout.data)?;
-        let Some(text) = read(&root, JOURNAL, 128 * 1024)? else {
+        let Some(text) = read(&root, leaf, 128 * 1024)? else {
             return if action == Action::Rollback {
                 Ok(())
             } else {
@@ -284,6 +309,9 @@ impl Journal {
             };
         };
         let mut journal = Self::decode(&text, id, layout)?;
+        if (leaf == HANDOFF) != (journal.stage == Stage::Handoff) {
+            return Err("unexpected handoff state".into());
+        }
         match (&journal.stage, action) {
             (Stage::Prepared, Action::Provision) => return journal.publish(layout),
             (Stage::Published, Action::VerifyReady) => {
@@ -324,7 +352,7 @@ impl Journal {
                 journal.stage = Stage::Cleaning;
                 journal.save(layout)?;
             }
-            (Stage::Ready, Action::Commit) => return unlink(&root, JOURNAL),
+            (Stage::Ready | Stage::Handoff, Action::Commit) => return unlink(&root, leaf),
             (Stage::Removing { .. } | Stage::Cleaning, Action::Rollback) => {
                 return Err("cleanup already committed".into());
             }
@@ -345,7 +373,7 @@ impl Journal {
                             service.start::<&str>(&[])?;
                         }
                     }
-                    return unlink(&root, JOURNAL);
+                    return unlink(&root, leaf);
                 }
             }
             _ => return Err("unexpected provisioning sequence".into()),
@@ -356,7 +384,7 @@ impl Journal {
                 return Err("unexpected installation data retained".into());
             }
         }
-        unlink(&root, JOURNAL)?;
+        unlink(&root, leaf)?;
         drop(root);
         fs::remove_dir(&layout.data)?;
         Ok(())
@@ -372,7 +400,10 @@ impl Journal {
                     journal.running
                         || matches!(
                             journal.stage,
-                            Stage::Uninstall { .. } | Stage::Removing { .. } | Stage::Cleaning
+                            Stage::Handoff
+                                | Stage::Uninstall { .. }
+                                | Stage::Removing { .. }
+                                | Stage::Cleaning
                         )
                 }
             }

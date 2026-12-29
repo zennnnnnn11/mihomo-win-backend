@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+msi = ["windows/Win32_System_ApplicationInstallationAndServicing"]
+
 [dependencies]
 mihomo-contract.workspace = true
 windows-service.workspace = true

@@ -1,0 +1,12 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <Component Id="Service" Directory="AppDir">
+      <File Source="$(Stage)\mihomo-service.exe" KeyPath="yes" />
+      <ServiceInstall Id="InstallMeridian" Name="MihomoWinService" DisplayName="Meridian Service"
+                      Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
+                      Account="LocalSystem" Arguments='run-service --policy "[DataDir]private\policy.json"' />
+      <ServiceControl Id="ControlMeridian" Name="MihomoWinService" Start="install"
+                      Stop="both" Remove="uninstall" Wait="yes" />
+    </Component>
+  </Fragment>
+</Wix>

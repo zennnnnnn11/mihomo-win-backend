@@ -15,6 +15,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Action<'a> {
     Install(&'a str),
     Maintain,
+    Handoff,
+    UndoHandoff,
+    FinishHandoff,
     Provision,
     VerifyReady,
     Uninstall { purge: bool },
@@ -31,10 +34,17 @@ fn parse<'a>(args: &'a [&str]) -> Result<(&'a str, Action<'a>)> {
     }
     let action = match (*verb, rest) {
         ("prepare-stop", ["install", sid]) => {
-            pipe::validate_user_sid(sid)?;
+            // An empty quoted argument selects the physical console. A supplied
+            // SID is only an additional expectation, never an identity source.
+            if !sid.is_empty() {
+                pipe::validate_user_sid(sid)?;
+            }
             Action::Install(sid)
         }
         ("prepare-stop", ["maintain"]) => Action::Maintain,
+        ("prepare-stop", ["handoff"]) => Action::Handoff,
+        ("rollback", ["handoff"]) => Action::UndoHandoff,
+        ("commit", ["handoff"]) => Action::FinishHandoff,
         ("provision", []) => Action::Provision,
         ("verify-ready", []) => Action::VerifyReady,
         ("uninstall", []) => Action::Uninstall { purge: false },
@@ -58,7 +68,7 @@ fn run() -> Result<()> {
     }
     let layout = Layout::resolve()?;
     match action {
-        Action::Install(_) | Action::Maintain | Action::Uninstall { .. } => {
+        Action::Install(_) | Action::Handoff | Action::Maintain | Action::Uninstall { .. } => {
             Journal::prepare(&layout, id, action)
         }
         _ => Journal::resume(&layout, id, action),

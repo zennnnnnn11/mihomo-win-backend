@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_service::{
-    service::{Service, ServiceAccess, ServiceType},
+    service::{Service, ServiceAccess, ServiceStartType, ServiceType},
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
@@ -60,6 +60,7 @@ impl Layout {
         };
         let config = service.query_config()?;
         if config.service_type != ServiceType::OWN_PROCESS
+            || config.start_type != ServiceStartType::AutoStart
             || config.account_name.as_deref() != Some(OsStr::new("LocalSystem"))
             || config.executable_path.as_os_str() != OsStr::new(&self.command()?)
         {

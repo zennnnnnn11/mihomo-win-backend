@@ -1,0 +1,12 @@
+Meridian for Windows
+
+Mihomo v1.19.36 (MetaCubeX and contributors)
+Distributed as a separate, unmodified executable under GNU GPL version 3.
+See mihomo-GPL-3.0.txt and mihomo-SOURCE.txt.
+
+Wintun (WireGuard LLC)
+The upstream Windows build includes Wintun. See wintun-LICENSE.txt
+for the prebuilt binaries license. https://www.wintun.net/
+
+Country.mmdb (MetaCubeX meta-rules-dat)
+See country-ATTRIBUTION.txt for data provenance and attribution.
