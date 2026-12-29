@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+burn = []
 msi = ["windows/Win32_System_ApplicationInstallationAndServicing"]
 
 [dependencies]

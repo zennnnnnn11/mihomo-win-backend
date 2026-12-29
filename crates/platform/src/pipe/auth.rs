@@ -125,6 +125,10 @@ fn integrity(token: HANDLE) -> Result<u32> {
 pub fn current_user_sid() -> Result<String> {
     // SAFETY: The pseudo-handle remains valid and must not be closed.
     let process = unsafe { GetCurrentProcess() };
+    process_user_sid(process)
+}
+
+pub(crate) fn process_user_sid(process: HANDLE) -> Result<String> {
     user(*primary_token(process)?)
 }
 

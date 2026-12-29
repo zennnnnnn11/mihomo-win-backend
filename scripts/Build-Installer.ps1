@@ -65,12 +65,30 @@ function New-MeridianIcon {
             $icon.Write([int]$data.Length); $icon.Write([int]$offset)
             $position = $icon.BaseStream.Position
             $icon.BaseStream.Position = $offset
+            if ($size -eq 128) { [IO.File]::WriteAllBytes("$stage\Mark.png", $data.ToArray()) }
             $icon.Write($data.ToArray())
             $icon.BaseStream.Position = $position
             $offset += $data.Length
             $data.Dispose()
         }
     } finally { $icon.Dispose() }
+}
+
+# WiX draws the localized label and keyboard focus over these DPI-scaled backgrounds.
+function New-ButtonImage($Name, $Color) {
+    $visual = [Windows.Media.DrawingVisual]::new()
+    $context = $visual.RenderOpen()
+    $brush = [Windows.Media.BrushConverter]::new()
+    $rect = [Windows.Rect]::new(0,0,136,38)
+    $context.DrawRectangle($brush.ConvertFromString('#F5F5F7'), $null, $rect)
+    $context.DrawRoundedRectangle($brush.ConvertFromString($Color), $null, $rect, 10, 10)
+    $context.Close()
+    $image = [Windows.Media.Imaging.RenderTargetBitmap]::new(408,114,288,288,[Windows.Media.PixelFormats]::Pbgra32)
+    $image.Render($visual)
+    $encoder = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($image))
+    $file = [IO.File]::Create("$stage\$Name.png")
+    try { $encoder.Save($file) } finally { $file.Dispose() }
 }
 
 function Set-ReleaseSignature($Path) {
@@ -80,6 +98,12 @@ function Set-ReleaseSignature($Path) {
     }
 }
 
+function Set-ReleaseBinary($Path) {
+    if (!((& $dumpbin /headers $Path) -match '8664 machine')) { throw "Invalid PE: $Path" }
+    if ((& $dumpbin /dependents $Path) -match 'VCRUNTIME140.*\.dll|MSVCP140.*\.dll') { throw "Dynamic CRT: $Path" }
+    Set-ReleaseSignature $Path
+}
+
 $previousPackages = $env:NUGET_PACKAGES
 Push-Location $root
 try {
@@ -87,6 +111,8 @@ try {
     New-Item -ItemType Directory -Force $cache,$stage,$output | Out-Null
     $sdk = 'wixtoolset.sdk.7.0.1.nupkg'
     Get-Artifact $sdk "https://api.nuget.org/v3-flatcontainer/wixtoolset.sdk/7.0.1/$sdk" '6bc22f2514f0893be3910f9fe8b4db7d38891f1e3ac99acf699d5ee148caa864' | Out-Null
+    $bal = 'wixtoolset.bal.wixext.7.0.1.nupkg'
+    Get-Artifact $bal "https://api.nuget.org/v3-flatcontainer/wixtoolset.bal.wixext/7.0.1/$bal" 'b86e8c4e708b112ad9df250373158ef33e7857a25c98539260f3970ac57c9543' | Out-Null
     $archive = Get-Artifact 'mihomo.zip' $lock.core.url $lock.core.archive_sha256
     $country = Get-Artifact 'country.mmdb' $lock.country.url $lock.country.sha256
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
@@ -98,6 +124,9 @@ try {
     Copy-Item -LiteralPath $country -Destination "$stage\Country.mmdb"
     Assert-Digest "$stage\Country.mmdb" $lock.country.sha256
     New-MeridianIcon
+    New-ButtonImage Primary '#1D1D1F'
+    New-ButtonImage Hover '#323236'
+    New-ButtonImage Pressed '#101012'
 
     $programs = [Environment]::GetFolderPath('ProgramFilesX86')
     $vswhere = "$programs\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -112,13 +141,17 @@ try {
     $version = ($metadata.packages | Where-Object name -eq 'mihomo-app').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'MSI requires a three-part release version' }
     cargo build --release --locked -p mihomo-app -p mihomo-service -p mihomo-ctl -p mihomo-provision
-    cargo rustc --release --locked -p mihomo-platform --features msi --crate-type cdylib
-    foreach ($name in 'mihomo-app.exe','mihomo-service.exe','mihomo-ctl.exe','mihomo-provision.exe','mihomo_platform.dll') {
-        $path = "$stage\$name"
-        Copy-Item -LiteralPath "$($metadata.target_directory)\release\$name" -Destination $path
-        if (!((& $dumpbin /headers $path) -match '8664 machine')) { throw "Invalid PE: $name" }
-        if ((& $dumpbin /dependents $path) -match 'VCRUNTIME140.*\.dll|MSVCP140.*\.dll') { throw "Dynamic CRT: $name" }
-        Set-ReleaseSignature $path
+    foreach ($name in 'mihomo-app.exe','mihomo-service.exe','mihomo-ctl.exe','mihomo-provision.exe') {
+        Copy-Item -LiteralPath "$($metadata.target_directory)\release\$name" -Destination $stage
+        Set-ReleaseBinary "$stage\$name"
+    }
+    foreach ($feature in 'msi','burn') {
+        cargo rustc --release --locked -p mihomo-platform --features $feature --crate-type cdylib
+        $dll = if ($feature -eq 'msi') { 'mihomo_platform.dll' } else { 'Meridian.BAFunctions.dll' }
+        Copy-Item -LiteralPath "$($metadata.target_directory)\release\mihomo_platform.dll" -Destination "$stage\$dll"
+        $entry = if ($feature -eq 'msi') { 'MeridianTransaction' } else { 'BAFunctionsCreate' }
+        if (!((& $dumpbin /exports "$stage\$dll") -match $entry)) { throw "Missing export: $entry" }
+        Set-ReleaseBinary "$stage\$dll"
     }
     Push-Location "$installer\package"
     try {
@@ -126,9 +159,26 @@ try {
     } finally { Pop-Location }
     $msi = "$output\Meridian-$version-win-x64.msi"
     Set-ReleaseSignature $msi
-    $hash = (Get-FileHash -LiteralPath $msi).Hash.ToLowerInvariant()
-    "$hash  $(Split-Path $msi -Leaf)" | Set-Content "$output\SHA256SUMS" -Encoding ascii
-    Write-Host "$msi  $hash"
+    Push-Location "$installer\bundle"
+    try {
+        dotnet build Meridian.wixproj -c Release --no-incremental "-p:MeridianVersion=$version"
+    } finally { Pop-Location }
+    $setup = "$output\Meridian-$version-win-x64-Setup.exe"
+    if ($CertThumbprint) {
+        $wix = "$env:NUGET_PACKAGES\wixtoolset.sdk\7.0.1\tools\net8.0\wix.dll"
+        $engine = "$stage\Engine.exe"
+        dotnet $wix burn detach $setup -engine $engine -acceptEula wix7
+        Set-ReleaseSignature $engine
+        dotnet $wix burn reattach $setup -engine $engine -o "$stage\Setup.exe" -acceptEula wix7
+        Set-ReleaseSignature "$stage\Setup.exe"
+        Copy-Item -LiteralPath "$stage\Setup.exe" -Destination $setup
+    }
+    $sums = foreach ($path in $msi,$setup) {
+        $hash = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+        Write-Host "$path  $hash"
+        "$hash  $(Split-Path $path -Leaf)"
+    }
+    $sums | Set-Content "$output\SHA256SUMS" -Encoding ascii
 } finally {
     $env:NUGET_PACKAGES = $previousPackages
     Pop-Location

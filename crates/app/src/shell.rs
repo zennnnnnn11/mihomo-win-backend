@@ -124,6 +124,14 @@ impl Meridian {
                 self.appearance(window, cx);
             }
             Event::Snapshot(s) => {
+                if matches!(self.model.overlay, crate::model::Overlay::Loopback)
+                    && !s
+                        .capabilities
+                        .as_ref()
+                        .is_some_and(|c| c.allow_uwp_loopback)
+                {
+                    self.close_sheet(window, cx);
+                }
                 self.fields.sync(&s.settings, cx);
                 if s.state != self.model.snapshot.state
                     && let crate::model::Overlay::Dns(lookup) = &mut self.model.overlay

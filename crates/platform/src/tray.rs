@@ -245,6 +245,7 @@ fn run(
     let handles = [
         native::handle(&shared.changed),
         native::handle(&activation.event),
+        native::handle(&activation.maintenance),
     ];
     let emit = |action| {
         let _ = actions.send(action);
@@ -280,6 +281,9 @@ fn run(
             }
             WAIT_TIMEOUT => {}
             signal if signal.0 == WAIT_OBJECT_0.0 + 1 => emit(Action::Show),
+            signal if signal.0 == WAIT_OBJECT_0.0 + 2 => {
+                emit(Action::Exit);
+            }
             _ => {
                 let mut message = MSG::default();
                 // SAFETY: MSG is writable and belongs to this thread's queue.

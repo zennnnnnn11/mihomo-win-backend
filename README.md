@@ -38,6 +38,12 @@ cargo build --release -p mihomo-app -p mihomo-service -p mihomo-ctl
 
 To save PNGs, set `$env:MERIDIAN_FRAME_DIR = Join-Path $PWD 'target\frames'` before running the visual suite. Release binaries go to `target\release\`.
 
+### Offline Windows installer
+
+From PowerShell 7.4+ with the .NET SDK and MSVC build tools, run `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Installer.ps1`. The [build](scripts/Build-Installer.ps1) verifies the pinned downloads, restores WiX 7.0.1 from the local cache and writes the MSI, offline `-Setup.exe` and `SHA256SUMS` under `target\installer\release`. Supply `-CertThumbprint` for Authenticode signing. Local builds default to unsigned.
+
+Test Setup only in the isolated guest. Start as the intended console user and approve elevation when prompted. Setup supports upgrade, repair and removal. Uninstall keeps user data unless you clear the retention checkbox. See [packaged deployment](docs/ARCHITECTURE.md#packaged-deployment-boundary).
+
 ### Optional MiSans fonts
 
 Meridian uses **MiSans by Xiaomi Inc.** Download the static TTFs from [Xiaomi's MiSans download and license page](https://hyperos.mi.com/font/en/download/). Keep the files local and untracked. Do not redistribute the font files with the binaries.

@@ -194,15 +194,27 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
         || "打开列表以查看豁免状态".into(),
         |_| format!("已豁免 {} 个应用", ui.model.desk.exempt),
     );
-    GlassCard::group([
-        ToggleSwitch::render(ui, Setting::Autostart, "开机静默启动", startup),
-        firewall(ui),
-        field(
+    let mut rows = vec![ToggleSwitch::render(
+        ui,
+        Setting::Autostart,
+        "开机静默启动",
+        startup,
+    )];
+    if s.capabilities.as_ref().is_some_and(|c| c.allow_firewall) {
+        rows.push(firewall(ui));
+    }
+    if s.capabilities
+        .as_ref()
+        .is_some_and(|c| c.allow_uwp_loopback)
+    {
+        rows.push(field(
             ui,
             "UWP 应用回环豁免",
             count,
             ActionButton::Secondary.render(ui, "管理应用", Action::Drawer(true)),
-        ),
+        ));
+    }
+    rows.extend([
         field(
             ui,
             "进程匹配",
@@ -215,7 +227,8 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
             "Log Level",
             SegmentedControl::render(ui, Group::Log),
         ),
-    ])
+    ]);
+    GlassCard::group(rows)
 }
 fn resolution(ui: &Ui<'_, '_>) -> Div {
     let probe = &ui.model.snapshot.settings.delay_probe;
@@ -311,39 +324,64 @@ fn core(ui: &Ui<'_, '_>) -> Div {
         s.state.title(),
         s.version.as_deref().unwrap_or("—")
     );
+    let service = field(
+        ui,
+        "服务与内核",
+        detail,
+        row()
+            .child(ActionButton::Ghost.render(ui, "刷新状态", Action::Refresh))
+            .child(ActionButton::Ghost.render(ui, "释放内存", Action::Collect))
+            .child(ActionButton::Secondary.render(ui, "重启内核", Action::Restart)),
+    );
+    let Some(caps) = s.capabilities.as_deref().filter(|c| !c.assets.is_empty()) else {
+        let hint = if s.capabilities.is_some() {
+            "随 Meridian 版本一同更新"
+        } else {
+            "服务能力未知，请刷新状态"
+        };
+        return GlassCard::group([service, field(ui, "内核与数据库", hint, div())]);
+    };
+    let mut controls = column()
+        .p(px(22.))
+        .gap(px(12.))
+        .child(label("选择要更新的资产"));
+    let buttons = [
+        (Asset::Core, "更新内核", Action::UpdateCore),
+        (Asset::GeoIp, "GeoIP", Action::UpdateGeoIp),
+        (Asset::GeoSite, "GeoSite", Action::UpdateGeoSite),
+        (Asset::CountryMmdb, "Country", Action::UpdateCountry),
+        (Asset::AsnMmdb, "ASN", Action::UpdateAsn),
+    ];
+    if caps
+        .assets
+        .iter()
+        .any(|asset| !matches!(asset, Asset::Mrs { .. }))
+    {
+        controls = controls.child(
+            row().flex_wrap().gap(px(6.)).children(
+                buttons
+                    .into_iter()
+                    .filter(|(asset, _, _)| caps.assets.contains(asset))
+                    .map(|(_, title, action)| ActionButton::Secondary.render(ui, title, action)),
+            ),
+        );
+    }
+    if caps
+        .assets
+        .iter()
+        .any(|asset| matches!(asset, Asset::Mrs { .. }))
+    {
+        controls = controls.child(form(ui, Form::Mrs));
+    }
     GlassCard::group([
-        field(
-            ui,
-            "服务与内核",
-            detail,
-            row()
-                .child(ActionButton::Ghost.render(ui, "刷新状态", Action::Refresh))
-                .child(ActionButton::Ghost.render(ui, "释放内存", Action::Collect))
-                .child(ActionButton::Secondary.render(ui, "重启内核", Action::Restart)),
-        ),
+        service,
         field(
             ui,
             "更新状态",
             update(s),
             ActionButton::Secondary.render(ui, "刷新进度", Action::UpdateStatus),
         ),
-        column()
-            .p(px(22.))
-            .gap(px(12.))
-            .child(label("选择要更新的资产"))
-            .child(
-                row().flex_wrap().gap(px(6.)).children(
-                    [
-                        ("更新内核", Action::UpdateCore),
-                        ("GeoIP", Action::UpdateGeoIp),
-                        ("GeoSite", Action::UpdateGeoSite),
-                        ("Country", Action::UpdateCountry),
-                        ("ASN", Action::UpdateAsn),
-                    ]
-                    .map(|(title, a)| ActionButton::Secondary.render(ui, title, a)),
-                ),
-            )
-            .child(form(ui, Form::Mrs)),
+        controls,
     ])
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {

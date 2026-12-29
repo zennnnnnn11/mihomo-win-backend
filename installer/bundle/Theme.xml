@@ -1,0 +1,97 @@
+<Theme xmlns="http://wixtoolset.org/schemas/v4/thmutil">
+  <!-- thmutil parses colors as Win32 COLORREF (BBGGRR). -->
+  <Font Id="Body" Height="-14" Weight="400" Foreground="1F1D1D" Background="F7F5F5">Segoe UI</Font>
+  <Font Id="Title" Height="-24" Weight="600" Foreground="1F1D1D" Background="F7F5F5">Segoe UI</Font>
+  <Font Id="Heading" Height="-18" Weight="600" Foreground="1F1D1D" Background="F7F5F5">Segoe UI</Font>
+  <Font Id="Detail" Height="-14" Weight="400" Foreground="736E6E" Background="F7F5F5">Segoe UI</Font>
+  <Font Id="Row" Height="-14" Weight="400" Foreground="1F1D1D" Background="FFFFFF">Segoe UI</Font>
+  <Font Id="Primary" Height="-14" Weight="600" Foreground="FFFFFF">Segoe UI</Font>
+
+  <Window Width="532" Height="388" HexStyle="100a0000" FontId="Body" Caption="#(loc.Caption)">
+    <ImageControl X="32" Y="28" Width="52" Height="52" ImageFile="logo.png" Visible="yes" />
+    <Label X="98" Y="27" Width="-32" Height="30" FontId="Title" Visible="yes">Meridian</Label>
+    <Label X="99" Y="58" Width="-32" Height="22" FontId="Detail" Visible="yes">#(loc.Version)</Label>
+
+    <Page Name="Loading">
+      <Label X="32" Y="120" Width="-32" Height="28" FontId="Detail">#(loc.Loading)</Label>
+    </Page>
+    <Page Name="Help">
+      <Label X="32" Y="112" Width="-32" Height="26" FontId="Heading">#(loc.Help)</Label>
+      <Label X="32" Y="156" Width="-32" Height="140" FontId="Body">#(loc.Options)</Label>
+      <Button X="-32" Y="-28" Width="96" Height="36" TabStop="yes" FontId="Body">
+        <Text>#(loc.Close)</Text>
+        <CloseWindowAction />
+      </Button>
+    </Page>
+    <Page Name="Install">
+      <Label X="32" Y="110" Width="-32" Height="28" FontId="Heading">
+        <Text>#(loc.Welcome)</Text>
+        <Text Condition="Upgrading">#(loc.UpgradeTitle)</Text>
+      </Label>
+      <Label X="32" Y="146" Width="-32" Height="24" FontId="Detail">
+        <Text>#(loc.InstallDetail)</Text>
+        <Text Condition="Upgrading">#(loc.UpgradeDetail)</Text>
+      </Label>
+      <Label X="32" Y="184" Width="-32" Height="36" FontId="Row" HexStyle="00000200" DisablePrefix="yes">#(loc.Location)</Label>
+      <Label X="32" Y="220" Width="-32" Height="36" FontId="Row" HexStyle="00000200" DisablePrefix="yes">#(loc.User)</Label>
+      <Checkbox Name="DesktopShortcut" X="32" Y="270" Width="-32" Height="24" TabStop="yes" FontId="Body" VisibleCondition="NOT Upgrading">#(loc.Desktop)</Checkbox>
+      <Hypertext Name="EulaHyperlink" X="32" Y="-36" Width="160" Height="22" FontId="Detail" TabStop="yes">#(loc.Notices)</Hypertext>
+      <Button Name="InstallButton" X="-32" Y="-28" Width="136" Height="38" TabStop="yes" FontId="Primary">
+        <Text>#(loc.Install)</Text>
+        <Text Condition="Upgrading">#(loc.Upgrade)</Text>
+        <ButtonImage ImageFile="Primary.png" />
+        <ButtonHoverImage ImageFile="Hover.png" />
+        <ButtonSelectedImage ImageFile="Pressed.png" />
+      </Button>
+    </Page>
+    <Page Name="Modify">
+      <Label X="32" Y="110" Width="-32" Height="28" FontId="Heading">#(loc.Maintenance)</Label>
+      <Label X="32" Y="146" Width="-32" Height="58" FontId="Detail">#(loc.RepairDetail)</Label>
+      <Checkbox Name="KeepData" X="32" Y="218" Width="-32" Height="24" TabStop="yes" FontId="Body">#(loc.Keep)</Checkbox>
+      <Label X="32" Y="252" Width="-32" Height="48" FontId="Detail">#(loc.RemoveDetail)</Label>
+      <Button Name="UninstallButton" X="32" Y="-28" Width="110" Height="38" TabStop="yes" FontId="Body">#(loc.Remove)</Button>
+      <Button Name="RepairButton" X="-32" Y="-28" Width="136" Height="38" TabStop="yes" FontId="Primary">
+        <Text>#(loc.Repair)</Text>
+        <ButtonImage ImageFile="Primary.png" />
+        <ButtonHoverImage ImageFile="Hover.png" />
+        <ButtonSelectedImage ImageFile="Pressed.png" />
+      </Button>
+    </Page>
+    <Page Name="Progress">
+      <Label X="32" Y="110" Width="-32" Height="28" FontId="Heading">#(loc.Progress)</Label>
+      <Label Name="OverallProgressPackageText" X="32" Y="162" Width="-32" Height="24" FontId="Detail">Meridian</Label>
+      <Progressbar Name="OverallCalculatedProgressbar" X="32" Y="202" Width="-32" Height="10" />
+      <Button Name="ProgressCancelButton" X="-32" Y="-28" Width="96" Height="36" TabStop="yes" FontId="Body">#(loc.Cancel)</Button>
+    </Page>
+    <Page Name="Success">
+      <Label X="32" Y="110" Width="-32" Height="28" FontId="Heading">
+        <Text>#(loc.Success)</Text>
+        <Text Condition="WixBundleAction = 4">#(loc.Removed)</Text>
+        <Text Condition="WixBundleAction = 8">#(loc.Repaired)</Text>
+        <Text Condition="WixBundleAction = 6 AND Upgrading">#(loc.Upgraded)</Text>
+      </Label>
+      <Label X="32" Y="156" Width="-32" Height="48" FontId="Detail" VisibleCondition="WixStdBARestartRequired">#(loc.RestartDetail)</Label>
+      <Button X="32" Y="-28" Width="96" Height="38" TabStop="yes" FontId="Body">
+        <Text>#(loc.Close)</Text>
+        <CloseWindowAction />
+      </Button>
+      <Button Name="LaunchButton" X="-32" Y="-28" Width="136" Height="38" TabStop="yes" FontId="Primary" HideWhenDisabled="yes">
+        <Text>#(loc.Launch)</Text>
+        <ButtonImage ImageFile="Primary.png" />
+        <ButtonHoverImage ImageFile="Hover.png" />
+        <ButtonSelectedImage ImageFile="Pressed.png" />
+      </Button>
+      <Button Name="SuccessRestartButton" X="-32" Y="-28" Width="136" Height="38" TabStop="yes" FontId="Body" HideWhenDisabled="yes">#(loc.Restart)</Button>
+    </Page>
+    <Page Name="Failure">
+      <Label X="32" Y="110" Width="-32" Height="28" FontId="Heading">#(loc.Failed)</Label>
+      <Hypertext Name="FailureMessageText" X="32" Y="154" Width="-32" Height="108" FontId="Body" HideWhenDisabled="yes" />
+      <Hypertext Name="FailureLogFileLink" X="32" Y="274" Width="-32" Height="26" FontId="Detail" TabStop="yes" HideWhenDisabled="yes">#(loc.Log)</Hypertext>
+      <Button Name="FailureRestartButton" X="32" Y="-28" Width="136" Height="36" TabStop="yes" FontId="Body" HideWhenDisabled="yes">#(loc.Restart)</Button>
+      <Button X="-32" Y="-28" Width="96" Height="36" TabStop="yes" FontId="Body">
+        <Text>#(loc.Close)</Text>
+        <CloseWindowAction />
+      </Button>
+    </Page>
+  </Window>
+</Theme>

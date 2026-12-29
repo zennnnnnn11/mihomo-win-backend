@@ -5,6 +5,8 @@
 pub use mihomo_contract::windows as status;
 
 pub mod autostart;
+#[cfg(feature = "burn")]
+mod burn;
 pub mod firewall;
 pub mod job;
 pub mod loopback;

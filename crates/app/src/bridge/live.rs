@@ -360,8 +360,23 @@ impl Service for Live<'_> {
             self.apps = None;
         } else {
             s.version = b.core_version().await.ok().map(|v| v.version);
-            s.firewall = b.firewall_status().await.ok();
-            if let Ok(update) = b.update_status().await {
+            s.capabilities = b.capabilities().await.ok().map(Arc::new);
+            if s.capabilities
+                .as_ref()
+                .is_some_and(|caps| caps.allow_firewall)
+            {
+                s.firewall = b.firewall_status().await.ok();
+            }
+            if !s
+                .capabilities
+                .as_ref()
+                .is_some_and(|caps| caps.allow_uwp_loopback)
+            {
+                self.apps = None;
+            }
+            if s.has_catalog()
+                && let Ok(update) = b.update_status().await
+            {
                 s.update_known = true;
                 s.update = update;
             }

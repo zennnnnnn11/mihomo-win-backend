@@ -103,8 +103,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let activation = if preview {
         None
     } else {
-        let Some(primary) =
-            mihomo_platform::single_instance::Activation::claim("Meridian.MihomoBackend", silent)?
+        let Some(primary) = mihomo_platform::single_instance::Activation::claim(
+            mihomo_platform::single_instance::DESKTOP_INSTANCE,
+            silent,
+        )?
         else {
             return Ok(ExitCode::SUCCESS);
         };

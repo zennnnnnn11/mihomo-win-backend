@@ -5,7 +5,7 @@ use super::{
 use mihomo_backend::{
     SubscriptionUsage,
     config::TunStack,
-    update::{UpdateProgress, UpdateStage},
+    update::{Asset, UpdateProgress, UpdateStage},
     windows::{
         AutostartStatus, FirewallRuleState, FirewallStatus, ProxyOwnership, ProxySettings,
         StartupApproval, SystemProxyStatus,
@@ -70,6 +70,23 @@ impl Preview {
             run_entry_matches: false,
             approval: StartupApproval::Unset,
         });
+        let mut assets = vec![
+            Asset::Core,
+            Asset::GeoIp,
+            Asset::GeoSite,
+            Asset::CountryMmdb,
+            Asset::AsnMmdb,
+        ];
+        assets.extend(
+            ["geosite-cn", "geo_CN-4"]
+                .into_iter()
+                .filter_map(|name| name.parse().ok().map(|key| Asset::Mrs { key })),
+        );
+        s.capabilities = Some(Arc::new(mihomo_backend::Capabilities {
+            assets,
+            allow_firewall: true,
+            allow_uwp_loopback: true,
+        }));
         s.firewall = Some(firewall(false));
         s.apps = Some(Arc::new(
             [

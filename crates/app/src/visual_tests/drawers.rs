@@ -146,8 +146,36 @@ pub(super) fn review_assets(
         cx.notify();
     })?;
     capture(handle, "MrsProgress", cx)?;
-    handle.update(cx, |view, _, cx| {
+    let original = handle.update(cx, |view, _, cx| {
+        let original = view
+            .model
+            .snapshot
+            .capabilities
+            .replace(std::sync::Arc::new(mihomo_backend::Capabilities {
+                allow_firewall: true,
+                allow_uwp_loopback: true,
+                ..Default::default()
+            }));
         view.model.snapshot.update = None;
+        view.scroll.preferences.handle().scroll_to_bottom();
+        cx.notify();
+        original
+    })?;
+    capture(handle, "Packaged", cx)?;
+    handle.update(cx, |view, _, cx| {
+        view.model.snapshot.capabilities = Some(
+            mihomo_backend::Capabilities {
+                assets: vec![mihomo_backend::update::Asset::GeoIp],
+                ..Default::default()
+            }
+            .into(),
+        );
+        view.scroll.preferences.handle().scroll_to_bottom();
+        cx.notify();
+    })?;
+    capture(handle, "ScopedCatalog", cx)?;
+    handle.update(cx, |view, _, cx| {
+        view.model.snapshot.capabilities = original;
         view.fields
             .mrs
             .update(cx, |field, cx| field.reset(String::new(), cx));

@@ -22,7 +22,16 @@ use mihomo_backend::{
     windows::{AutostartStatus, FirewallStatus, ProxyOwnership, SystemProxyStatus},
 };
 use serde::{Deserialize, Serialize};
-use std::{io, net::IpAddr, num::NonZeroU16, path::Path, sync::Arc};
+use std::{
+    io,
+    net::IpAddr,
+    num::NonZeroU16,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 pub(crate) use telemetry::{Metrics, Stream, TelemetryScope};
 use tokio::{
     runtime::{Builder, Runtime},
@@ -113,6 +122,7 @@ pub(crate) struct Snapshot {
     pub(crate) settings: Settings,
     pub(crate) proxy: Option<SystemProxyStatus>,
     pub(crate) startup: Option<AutostartStatus>,
+    pub(crate) capabilities: Option<Arc<mihomo_backend::Capabilities>>,
     pub(crate) firewall: Option<FirewallStatus>,
     pub(crate) apps: Option<Arc<Vec<Uwp>>>,
     pub(crate) update: Option<UpdateProgress>,
@@ -124,7 +134,13 @@ fn updating(progress: Option<&UpdateProgress>) -> bool {
 }
 impl Snapshot {
     pub(crate) fn updating(&self) -> bool {
-        updating(self.update.as_ref())
+        self.has_catalog() && updating(self.update.as_ref())
+    }
+
+    pub(crate) fn has_catalog(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .is_some_and(|caps| !caps.assets.is_empty())
     }
 
     pub(crate) fn empty(state: State) -> Self {
@@ -142,6 +158,7 @@ impl Snapshot {
             settings: Settings::default(),
             proxy: None,
             startup: None,
+            capabilities: None,
             firewall: None,
             apps: None,
             update: None,
@@ -370,6 +387,7 @@ pub(super) fn revised_rules(
 
 #[derive(Clone)]
 pub(crate) struct Client {
+    accepting: Arc<AtomicBool>,
     requests: mpsc::UnboundedSender<Option<Command>>,
     scope: watch::Sender<TelemetryScope>,
     inspect: watch::Sender<bool>,
@@ -392,7 +410,15 @@ impl Client {
         self.samples.send_modify(|data| data.logs = Arc::default());
     }
     pub(crate) fn send(&self, command: Command) -> bool {
-        self.requests.send(Some(command)).is_ok()
+        self.accepting.load(Ordering::Acquire) && self.requests.send(Some(command)).is_ok()
+    }
+    pub(crate) fn close(&self) {
+        // All producers run on the GPUI foreground thread. The marker follows
+        // every accepted command and survives retained views and file dialogs.
+        if self.accepting.swap(false, Ordering::AcqRel) {
+            self.suspend();
+            let _ = self.requests.send(None);
+        }
     }
     pub(crate) fn scope(&self, scope: TelemetryScope) {
         self.scope.send_if_modified(|v| {
@@ -452,6 +478,7 @@ impl BackendBridge {
             }
         });
         let client = Client {
+            accepting: Arc::new(AtomicBool::new(true)),
             requests,
             inspect: observe,
             scope,
@@ -474,7 +501,7 @@ impl BackendBridge {
     }
     // The stop marker follows accepted writes even if GPUI retains its client.
     pub(crate) fn shutdown(self) -> mihomo_backend::Result<()> {
-        let _ = self.client.requests.send(None);
+        self.client.close();
         let _ = self.stop.send(());
         self.runtime.block_on(self.worker)?
     }

@@ -377,7 +377,7 @@ pub(crate) fn launch(
             eprintln!("Meridian: {error}");
         }
         drop(emergency);
-        desktop.connection.client.suspend();
+        desktop.connection.client.close();
         if let Some(handle) = desktop.window {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }

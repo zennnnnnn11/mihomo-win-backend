@@ -1,0 +1,29 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Id="Meridian.Mihomo.Windows.x64" Name="Meridian" Manufacturer="Meridian"
+          Version="$(Version)" IconSourceFile="$(Stage)\Meridian.ico" Compressed="yes">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" ThemeFile="Theme.xml"
+          LocalizationFile="zh-CN.wxl" LogoFile="$(Stage)\Mark.png" LicenseUrl="THIRD-PARTY-NOTICES.txt" />
+      <Payload SourceFile="$(Stage)\Meridian.BAFunctions.dll" bal:BAFunctions="yes" />
+      <Payload SourceFile="$(Stage)\Primary.png" />
+      <Payload SourceFile="$(Stage)\Hover.png" />
+      <Payload SourceFile="$(Stage)\Pressed.png" />
+      <Payload SourceFile="..\licenses\THIRD-PARTY-NOTICES.txt" />
+    </BootstrapperApplication>
+
+    <Variable Name="DesktopShortcut" Type="numeric" Value="0" />
+    <Variable Name="KeepData" Type="numeric" Value="1" />
+    <Variable Name="Upgrading" Type="numeric" Value="0" />
+
+    <!-- Let MajorUpgrade remove the previous product inside the incoming
+         MSI transaction. Burn unregisters the related bundle afterwards. -->
+    <Chain>
+      <MsiPackage Id="Meridian" SourceFile="$(Release)Meridian-$(Version)-win-x64.msi"
+                  Visible="no" Vital="yes" Compressed="yes">
+        <MsiProperty Name="MERIDIAN_SID" Value="[MeridianSid]" />
+        <MsiProperty Name="MERIDIAN_DESKTOP" Value="1" Condition="DesktopShortcut = 1" />
+        <MsiProperty Name="MERIDIAN_PURGE" Value="1" Condition="WixBundleAction = 4 AND KeepData = 0" />
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>

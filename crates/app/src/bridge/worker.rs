@@ -72,7 +72,20 @@ async fn wait(deadline: Option<Instant>) {
     }
 }
 
+fn permitted(command: &Command, caps: Option<&mihomo_backend::Capabilities>) -> bool {
+    match command {
+        Command::TriggerUpdate(asset) => caps.is_some_and(|c| c.assets.contains(asset)),
+        Command::RefreshUpdateStatus => caps.is_some_and(|c| !c.assets.is_empty()),
+        Command::ListUwpLoopback | Command::SetUwpLoopback(..) => {
+            caps.is_some_and(|c| c.allow_uwp_loopback)
+        }
+        Command::ApplyFirewall | Command::RemoveFirewall => caps.is_some_and(|c| c.allow_firewall),
+        _ => true,
+    }
+}
+
 struct Updates {
+    capabilities: Option<std::sync::Arc<mihomo_backend::Capabilities>>,
     last: Option<UpdateProgress>,
     check: Option<Instant>,
 }
@@ -80,12 +93,31 @@ struct Updates {
 impl Updates {
     async fn publish(service: &mut impl Service, session: &Session) -> Self {
         let snapshot = service.snapshot().await;
-        let last = snapshot.update.clone();
+        let updates = Self::from_snapshot(&snapshot);
         session.publish(snapshot);
+        updates
+    }
+
+    fn from_snapshot(snapshot: &Snapshot) -> Self {
+        let last = snapshot
+            .update
+            .as_ref()
+            .filter(|_| snapshot.has_catalog())
+            .cloned();
         Self {
+            capabilities: snapshot.capabilities.clone(),
             check: next_check(last.as_ref()),
             last,
         }
+    }
+
+    async fn refresh(&mut self, service: &mut impl Service, session: &mut Session, poll: bool) {
+        let result = tokio::select! {
+            biased;
+            _ = session.inspect.changed(), if poll => return,
+            result = service.progress() => result,
+        };
+        self.receive(result, session, poll);
     }
 
     fn receive(&mut self, result: Progress, session: &Session, automatic: bool) {
@@ -133,6 +165,12 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             () = wait(due) => (Command::RefreshDue, false),
             () = wait(updates.check), if inspect => (Command::RefreshUpdateStatus, true),
         };
+        if !permitted(&command, updates.capabilities.as_deref()) {
+            session.send(Event::Done(Err(
+                "当前服务策略未提供此操作，请刷新状态或核对资产名称",
+            )));
+            continue;
+        }
         if matches!(command, Command::Inspect(_)) {
             // The drawer owns a typed one-shot. No global pending action,
             // snapshot reload, completion banner or retained document.
@@ -140,12 +178,7 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             continue;
         }
         if matches!(command, Command::RefreshUpdateStatus) {
-            let result = tokio::select! {
-                biased;
-                _ = session.inspect.changed(), if poll => continue,
-                result = service.progress() => result,
-            };
-            updates.receive(result, session, poll);
+            updates.refresh(service, session, poll).await;
             continue;
         }
         if matches!(command, Command::Observe) {
@@ -227,4 +260,54 @@ fn controller_only(command: &Command) -> bool {
             | Command::CloseConnection(_)
             | Command::CloseAllConnections
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mihomo_backend::{Capabilities, update::Asset};
+
+    #[test]
+    fn empty_unknown_and_scoped_catalogs_are_distinct() {
+        let mut snapshot = Snapshot::empty(super::super::State::Running);
+        snapshot.update = Some(UpdateProgress {
+            asset: Asset::Core,
+            stage: mihomo_backend::update::UpdateStage::Downloading {
+                received_bytes: 1,
+                total_bytes: std::num::NonZeroU64::new(2).unwrap(),
+            },
+        });
+        assert!(!snapshot.has_catalog());
+        assert!(snapshot.capabilities.is_none());
+        assert!(Updates::from_snapshot(&snapshot).check.is_none());
+        let mut caps = Capabilities::default();
+        snapshot.capabilities = Some(caps.clone().into());
+        assert!(!snapshot.has_catalog());
+        assert!(!snapshot.updating());
+        assert!(Updates::from_snapshot(&snapshot).check.is_none());
+        for command in [
+            Command::ApplyFirewall,
+            Command::ListUwpLoopback,
+            Command::RefreshUpdateStatus,
+            Command::TriggerUpdate(Asset::Core),
+        ] {
+            assert!(!permitted(&command, None));
+            assert!(!permitted(&command, Some(&caps)));
+        }
+        let asset = Asset::Mrs {
+            key: "geo-cn".parse().unwrap(),
+        };
+        caps.assets.push(asset.clone());
+        caps.allow_firewall = true;
+        snapshot.capabilities = Some(caps.clone().into());
+        assert!(snapshot.has_catalog());
+        assert!(permitted(&Command::TriggerUpdate(asset), Some(&caps)));
+        assert!(permitted(&Command::RefreshUpdateStatus, Some(&caps)));
+        assert!(!permitted(
+            &Command::TriggerUpdate(Asset::Core),
+            Some(&caps)
+        ));
+        assert!(permitted(&Command::ApplyFirewall, Some(&caps)));
+        assert!(!permitted(&Command::ListUwpLoopback, Some(&caps)));
+    }
 }

@@ -255,6 +255,11 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 - [`icacls`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) displays add-file as `WD`. In an [SDDL ACE](https://learn.microsoft.com/en-us/windows/win32/secauthz/ace-strings) the same letters grant `WRITE_DAC`, allowing the recipient to change the ACL.
 - Use the non-inheriting [`FILE_ADD_FILE`](https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants) mask `0x00000002`. Verify the owner, protected DACL and actual ACE masks after creation and before maintenance.
 
+### W-032 — Burn launch eligibility depends on variable existence
+
+- WiX 7.0.1 [WixStdBA](https://github.com/wixtoolset/wix/blob/v7.0.1/src/ext/Bal/stdbas/WixStandardBootstrapperApplication.cpp) checks `BalVariableExists` before enabling Launch. [Burn string transport](https://github.com/wixtoolset/wix/blob/v7.0.1/src/libs/dutil/WixToolset.DUtil/buffutil.cpp) serializes both null and empty strings with length zero. Create `LaunchTarget` only in the original interactive, unelevated BA. Check `WixBundleElevated` before Apply starts the elevated engine.
+- The [plan callback](https://github.com/wixtoolset/wix/blob/v7.0.1/src/api/burn/balutil/msg.cpp) serializes `fCancel` after the fallback hook. WixStdBA ignores the hook's return value on this path. Set `fCancel` if maintenance fails, including on a caught panic.
+
 ## 3. Meridian and GPUI 0.3.0
 
 The source references below refer to the installed crates.io 0.3.0 packages unless a different version is named. Recheck these paths on upgrades.

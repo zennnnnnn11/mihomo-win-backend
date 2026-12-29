@@ -399,3 +399,28 @@ async fn preview_stores_compilation_mode_on_local_and_remote_profiles() {
             .all(|p| p.mode == ProfileMode::ExtractNodes)
     );
 }
+
+#[test]
+fn maintenance_drains_accepted_commands_and_seals_retained_clients() {
+    let (bridge, mut connection) = BackendBridge::start(Options {
+        preview: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let retained = connection.client.clone();
+    assert!(retained.send(Command::SetSystemProxy(false)));
+    connection.client.close();
+    assert!(!retained.send(Command::SetSystemProxy(true)));
+    bridge.shutdown().unwrap();
+    let mut completed = 0;
+    let mut enabled = true;
+    while let Ok(event) = connection.events.try_recv() {
+        match event {
+            Event::Snapshot(s) => enabled = s.settings.system_proxy_enabled,
+            Event::Done(Ok(_)) => completed += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(completed, 1);
+    assert!(!enabled);
+}
