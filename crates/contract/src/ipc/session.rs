@@ -29,6 +29,8 @@ enum Expected {
     CoreVersion,
     Proxies,
     Groups,
+    ProxyProviders,
+    RuleProviders,
     ProxyDelay,
     GroupDelay,
     Rules,
@@ -57,6 +59,8 @@ impl From<&Request> for Expected {
             Request::GetGroups => Self::Groups,
             Request::TestProxyDelay { .. } => Self::ProxyDelay,
             Request::TestGroupDelay { .. } => Self::GroupDelay,
+            Request::GetProxyProviders => Self::ProxyProviders,
+            Request::GetRuleProviders => Self::RuleProviders,
             Request::GetRules => Self::Rules,
             Request::GetConnections => Self::Connections,
             Request::DnsQuery { .. } => Self::DnsResult,
@@ -72,6 +76,10 @@ impl From<&Request> for Expected {
             | Request::SetRulesDisabled { .. }
             | Request::CloseConnection { .. }
             | Request::CloseAllConnections
+            | Request::UpdateProxyProvider { .. }
+            | Request::UpdateRuleProvider { .. }
+            | Request::HealthcheckProxyProvider { .. }
+            | Request::RunCoreGc
             | Request::FlushDnsCache
             | Request::FlushFakeIpCache
             | Request::SetUwpLoopbackExemption { .. } => Self::Applied,
@@ -174,6 +182,8 @@ impl Session {
             | (Expected::Groups, Response::Groups(_))
             | (Expected::ProxyDelay, Response::ProxyDelay { .. })
             | (Expected::GroupDelay, Response::GroupDelay { .. })
+            | (Expected::RuleProviders, Response::RuleProviders(_))
+            | (Expected::ProxyProviders, Response::ProxyProviders(_))
             | (Expected::Rules, Response::Rules(_))
             | (Expected::Connections, Response::Connections(_))
             | (Expected::DnsResult, Response::DnsResult(_))

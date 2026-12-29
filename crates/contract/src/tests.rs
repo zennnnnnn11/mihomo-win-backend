@@ -99,3 +99,52 @@ fn observations_preserve_unicode_counters_and_native_proxy_expressions() {
         ownership: ProxyOwnership::RestorePending,
     });
 }
+
+#[test]
+fn delay_overrides_are_bounded_before_url_normalization() {
+    use crate::controller::{DelayProbeOverride, valid_probe_url};
+
+    let mut probe = DelayProbeOverride::default();
+    assert!(probe.is_valid() && probe.is_empty());
+    for input in [
+        "http://example.org",
+        "https://[::1]:8080/a?b=c&d=e",
+        "https://example.org/path%20with%20spaces",
+    ] {
+        probe.url = Some(input.into());
+        assert!(probe.is_valid());
+        assert!(!format!("{probe:?}").contains(input));
+        round_trip(&probe);
+    }
+    for input in [
+        "",
+        "file:///C:/file",
+        "ftp://example.org",
+        "https://",
+        "http:///host",
+        "https://@example.org",
+        "https://user:pass@host",
+        "http://host:0",
+        "http://example.org:65536",
+        "http://host\\@other",
+        "http://a\tb",
+        "http://a/\n",
+        " https://a",
+        "http://a/\u{7f}",
+        "http:host/path://other",
+        &format!("https://a/{}", "x".repeat(2048)),
+    ] {
+        assert!(!valid_probe_url(input), "{input:?}");
+    }
+    for (ms, allowed) in [
+        (0, false),
+        (499, false),
+        (500, true),
+        (30_000, true),
+        (30_001, false),
+        (32_768, false),
+    ] {
+        probe.timeout_ms = Some(ms);
+        assert_eq!(probe.is_valid(), allowed);
+    }
+}

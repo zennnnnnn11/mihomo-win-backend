@@ -7,8 +7,7 @@ use mihomo_contract::{
     controller::{Connections, LogEntry, Memory, Traffic},
     ipc::{
         AppContainerId, Envelope, ErrorCode as Error, FRAME_TIMEOUT, FrameError, LoopbackEntry,
-        REQUEST_TIMEOUT, Request, RequestId, Response, Session, StreamEvent, StreamTopic,
-        read_frame, write_frame,
+        Request, RequestId, Response, Session, StreamEvent, StreamTopic, read_frame, write_frame,
     },
     lifecycle::CoreState,
     windows::LoopbackStatus,
@@ -81,6 +80,8 @@ fn mutates(req: &Request) -> bool {
             | Request::GetCoreVersion
             | Request::GetProxies
             | Request::GetGroups
+            | Request::GetRuleProviders
+            | Request::GetProxyProviders
             | Request::GetRules
             | Request::GetConnections
             | Request::GetFirewallStatus
@@ -300,7 +301,8 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
                 Err(e) => Response::Error(e),
             }
         } else {
-            let Ok(result) = timeout(REQUEST_TIMEOUT, apps.dispatch(backend, request.body)).await
+            let Ok(result) =
+                timeout(request.body.timeout(), apps.dispatch(backend, request.body)).await
             else {
                 return;
             };

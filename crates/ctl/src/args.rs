@@ -3,7 +3,9 @@ use mihomo_backend::{
     ConfigName, ProxyStrategy, RuntimeSettings, SubscriptionImportOptions,
     SubscriptionOptionsPatch,
     config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
-    controller::{ConnectionId, ConnectionIntervalMs, DnsRecordType, RuleChange},
+    controller::{
+        ConnectionId, ConnectionIntervalMs, DelayProbeOverride, DnsRecordType, RuleChange,
+    },
     update::Asset,
 };
 use serde_json::Value;
@@ -291,10 +293,32 @@ pub(crate) struct Patch {
     clear_tun_mtu: bool,
     #[arg(long)]
     proxy_bypass: Option<String>,
+    #[arg(long)]
+    sniffer_enable: Option<bool>,
+    #[arg(long)]
+    sniffer_override_destination: Option<bool>,
+    #[arg(long)]
+    sniffer_force_dns_mapping: Option<bool>,
+    #[arg(long)]
+    sniffer_parse_pure_ip: Option<bool>,
+    /// Override the service probe URL for proxy and group delay tests.
+    #[arg(long)]
+    delay_url: Option<String>,
+    #[arg(long, conflicts_with = "delay_url")]
+    clear_delay_url: bool,
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u16).range(500..=30_000))]
+    delay_timeout_ms: Option<u16>,
+    #[arg(long, conflicts_with = "delay_timeout_ms")]
+    clear_delay_timeout: bool,
 }
 
 impl Patch {
-    pub(crate) fn apply(self, r: &mut RuntimeSettings, bypass: &mut String) {
+    pub(crate) fn apply(
+        self,
+        r: &mut RuntimeSettings,
+        bypass: &mut String,
+        probe: &mut DelayProbeOverride,
+    ) {
         if let Some(v) = self.mixed_port {
             r.mixed_port = v;
         }
@@ -334,6 +358,24 @@ impl Patch {
         if self.clear_tun_mtu || self.tun_mtu.is_some() {
             r.tun.mtu = self.tun_mtu;
         }
+        if let Some(v) = self.sniffer_enable {
+            r.sniffer.enable = v;
+        }
+        if let Some(v) = self.sniffer_override_destination {
+            r.sniffer.override_destination = v;
+        }
+        if let Some(v) = self.sniffer_force_dns_mapping {
+            r.sniffer.force_dns_mapping = v;
+        }
+        if let Some(v) = self.sniffer_parse_pure_ip {
+            r.sniffer.parse_pure_ip = v;
+        }
+        if self.clear_delay_url || self.delay_url.is_some() {
+            probe.url = self.delay_url;
+        }
+        if self.clear_delay_timeout || self.delay_timeout_ms.is_some() {
+            probe.timeout_ms = self.delay_timeout_ms;
+        }
         if let Some(v) = self.proxy_bypass {
             *bypass = v;
         }
@@ -342,18 +384,33 @@ impl Patch {
 
 #[derive(Subcommand)]
 pub(crate) enum Core {
-    Validate { name: ConfigName },
-    Start { name: Option<ConfigName> },
-    Reload { name: Option<ConfigName> },
+    Validate {
+        name: ConfigName,
+    },
+    Start {
+        name: Option<ConfigName>,
+    },
+    Reload {
+        name: Option<ConfigName>,
+    },
     Restart,
     Stop,
     Version,
+    /// Release unused core memory. Requires the debug controller route.
+    Gc,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum Proxy {
     List,
     Groups,
+    Providers,
+    UpdateProvider {
+        name: String,
+    },
+    HealthcheckProvider {
+        name: String,
+    },
     Select {
         group: String,
         proxy: String,
@@ -386,6 +443,10 @@ fn rule(s: &str) -> Result<RuleChange, &'static str> {
 #[derive(Subcommand)]
 pub(crate) enum Rules {
     List,
+    Providers,
+    UpdateProvider {
+        name: String,
+    },
     SetDisabled {
         #[arg(required=true, value_parser=rule)]
         changes: Vec<RuleChange>,

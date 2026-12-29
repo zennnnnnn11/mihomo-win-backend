@@ -10,7 +10,7 @@ use crate::{
     Client, Connector, ControllerError as Error, Result,
     model::{
         ConnectionId, Connections, CoreVersion, DnsRecordType, DnsResponse, Proxy, ProxyGroup,
-        Rule, RuleChange,
+        ProxyProvider, Rule, RuleChange, RuleProvider,
     },
     wire,
 };
@@ -94,6 +94,42 @@ impl<C: Connector> Client<C> {
     }
 
     /// # Errors
+    /// Reports request or provider decoding errors.
+    pub async fn proxy_providers(&self) -> Result<Vec<ProxyProvider>> {
+        wire::proxy_providers(
+            &self
+                .request(Method::GET, "/providers/proxies", None)
+                .await?,
+        )
+    }
+
+    /// # Errors
+    /// Reports invalid provider names or request failures.
+    pub async fn update_proxy_provider(&self, name: &str) -> Result<()> {
+        self.request(
+            Method::PUT,
+            &format!("/providers/proxies/{}", segment(name)?),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The provider owns its probe settings. Success has no response body.
+    ///
+    /// # Errors
+    /// Reports invalid provider names or request failures.
+    pub async fn healthcheck_proxy_provider(&self, name: &str) -> Result<()> {
+        self.request(
+            Method::GET,
+            &format!("/providers/proxies/{}/healthcheck", segment(name)?),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// # Errors
     /// Reports invalid group names or request errors.
     pub async fn select_proxy(&self, group: &str, proxy: &str) -> Result<()> {
         self.request(
@@ -170,6 +206,24 @@ impl<C: Connector> Client<C> {
     }
 
     /// # Errors
+    /// Reports request or provider decoding errors.
+    pub async fn rule_providers(&self) -> Result<Vec<RuleProvider>> {
+        wire::rule_providers(&self.request(Method::GET, "/providers/rules", None).await?)
+    }
+
+    /// # Errors
+    /// Reports invalid provider names or request failures.
+    pub async fn update_rule_provider(&self, name: &str) -> Result<()> {
+        self.request(
+            Method::PUT,
+            &format!("/providers/rules/{}", segment(name)?),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// # Errors
     /// Rejects duplicate indexes and reports request failures.
     pub async fn set_rules_disabled(&self, changes: &[RuleChange]) -> Result<()> {
         let mut patch = BTreeMap::new();
@@ -201,6 +255,13 @@ impl<C: Connector> Client<C> {
     /// Reports transport, deadline, size or HTTP errors.
     pub async fn close_all_connections(&self) -> Result<()> {
         self.request(Method::DELETE, "/connections", None).await?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Reports transport, deadline, size or HTTP errors.
+    pub async fn gc(&self) -> Result<()> {
+        self.request(Method::PUT, "/debug/gc", None).await?;
         Ok(())
     }
 

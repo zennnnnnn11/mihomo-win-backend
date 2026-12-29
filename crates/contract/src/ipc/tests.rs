@@ -161,6 +161,7 @@ async fn exact_limits_round_trip_and_oversized_writes_are_atomic() {
     assert_eq!(MAX_REQUEST_FRAME_SIZE, 65_536);
     assert_eq!(MAX_RESPONSE_FRAME_SIZE, 4_194_304);
     check_limit(MAX_REQUEST_FRAME_SIZE, |proxy| Request::TestProxyDelay {
+        probe: crate::controller::DelayProbeOverride::default(),
         proxy,
     })
     .await;
@@ -211,6 +212,7 @@ async fn escaped_bytes_count_toward_the_limit() {
     let frame = envelope(
         1,
         Request::TestProxyDelay {
+            probe: crate::controller::DelayProbeOverride::default(),
             proxy: "\n".repeat(MAX_REQUEST_FRAME_SIZE / 2),
         },
     );

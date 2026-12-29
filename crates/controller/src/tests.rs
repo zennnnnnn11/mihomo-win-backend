@@ -327,6 +327,104 @@ async fn rules_cache_and_dns() {
 }
 
 #[tokio::test]
+async fn provider_keys_are_authoritative_and_only_real_sets_are_listed() {
+    let (client, mut server) = pair(false);
+    let (sets, ()) = tokio::join!(
+        client.rule_providers(),
+        server.check("GET /providers/rules", Value::Null, r#"{"providers":{
+            "z":{"name":"alias","type":"Rule","behavior":"Future","vehicleType":"Other","ruleCount":4294967297},
+            "a":{"vehicleType":"HTTP","behavior":"Domain","format":"MRS","ruleCount":3,"updatedAt":"2026-01-01T00:00:00Z"}
+        }}"#)
+    );
+    let sets = sets.unwrap();
+    assert_eq!(sets[0].name, "a");
+    assert_eq!(sets[0].format.as_deref(), Some("MRS"));
+    assert_eq!(sets[1].name, "z");
+    assert_eq!(sets[1].behavior, "Future");
+    assert_eq!(sets[1].rule_count, 4_294_967_297);
+    assert_eq!(sets[1].format, None);
+
+    let (sets, ()) = tokio::join!(
+        client.proxy_providers(),
+        server.check("GET /providers/proxies", Value::Null, r#"{"providers":{
+            "group":{"vehicleType":"Compatible","proxies":[{"name":"A"}]},
+            "z":{"vehicleType":"Inline","proxies":null,"subscriptionInfo":{"Total":-1}},
+            "remote":{"name":"alias","vehicleType":"HTTP","updatedAt":"2026-01-01T00:00:00Z",
+                "proxies":[{"name":"東京","extra":true},{"name":"B"}],
+                "subscriptionInfo":{"Upload":7,"Download":8,"Total":9007199254740993,"Expire":123,"future":1}},
+            "a":{"vehicleType":"Future","updatedAt":"0001-01-01T00:00:00Z","subscriptionInfo":null}
+        }}"#)
+    );
+    let sets = sets.unwrap();
+    assert_eq!(sets.len(), 3);
+    assert_eq!(sets[0].updated_at, None);
+    assert_eq!(sets[1].name, "remote");
+    assert_eq!(sets[1].proxies, ["東京", "B"]);
+    assert_eq!(
+        sets[1].usage,
+        Some(crate::model::SubscriptionUsage {
+            upload: 7,
+            download: 8,
+            total: 9_007_199_254_740_993,
+            expire: 123,
+        })
+    );
+    assert_eq!(sets[2].proxies, Vec::<String>::new());
+    assert_eq!(sets[2].usage, None);
+    let (result, _) = tokio::join!(
+        client.rule_providers(),
+        server.answer(
+            StatusCode::OK,
+            r#"{"providers":{"bad":{"ruleCount":-1,"vehicleType":"File","behavior":"Domain"}}}"#
+        )
+    );
+    assert!(matches!(result, Err(Error::InvalidResponse)));
+}
+
+#[tokio::test]
+async fn provider_routes_encode_one_segment_and_accept_empty_replies() {
+    let (client, mut server) = pair(false);
+    let (result, seen) = tokio::join!(
+        client.update_rule_provider(GROUP),
+        server.answer(StatusCode::NO_CONTENT, "")
+    );
+    result.unwrap();
+    assert_eq!(seen.route, format!("PUT /providers/rules/{ENCODED}"));
+    let (result, seen) = tokio::join!(
+        client.update_proxy_provider(GROUP),
+        server.answer(StatusCode::SERVICE_UNAVAILABLE, "private")
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Status(StatusCode::SERVICE_UNAVAILABLE))
+    ));
+    assert_eq!(seen.route, format!("PUT /providers/proxies/{ENCODED}"));
+    let (result, seen) = tokio::join!(
+        client.healthcheck_proxy_provider(GROUP),
+        server.answer(StatusCode::NO_CONTENT, "")
+    );
+    result.unwrap();
+    assert_eq!(
+        seen.route,
+        format!("GET /providers/proxies/{ENCODED}/healthcheck")
+    );
+    assert_eq!(seen.body, Value::Null);
+    let (result, ()) = tokio::join!(client.gc(), server.check("PUT /debug/gc", Value::Null, ""));
+    result.unwrap();
+    for name in ["", ".", ".."] {
+        assert!(matches!(
+            client.update_rule_provider(name).await,
+            Err(Error::InvalidRequest)
+        ));
+        assert!(matches!(
+            client.healthcheck_proxy_provider(name).await,
+            Err(Error::InvalidRequest)
+        ));
+    }
+    assert!(server.0.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn connection_normalization_and_close_scope() {
     let (client, mut server) = pair(false);
     for source in [None, Some("bad ip"), Some("::1")] {

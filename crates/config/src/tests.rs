@@ -762,3 +762,50 @@ fn untrusted_candidate_and_overrides_cannot_skip_checks() -> Result<()> {
     assert_eq!(map["ntp"]["write-to-system"], false);
     Ok(())
 }
+
+#[test]
+fn sniffer_is_opt_in_and_overrides_merge_before_service_checks() -> Result<()> {
+    let mut runtime = settings();
+    assert!(!runtime.sniffer.enable && !runtime.sniffer.override_destination);
+    assert!(runtime.sniffer.force_dns_mapping && runtime.sniffer.parse_pure_ip);
+    let plain = compile(b"{}", &runtime, None)?;
+    assert!(!yaml::parse(plain.as_bytes())?.contains_key("sniffer"));
+
+    let raw = b"sniffer: {enable: true, override-destination: true, skip-domain: [local]}";
+    let original = compile(raw, &runtime, None)?;
+    assert_eq!(
+        yaml::parse(original.as_bytes())?["sniffer"],
+        yaml::parse(raw)?["sniffer"]
+    );
+
+    runtime.sniffer.enable = true;
+    runtime.sniffer.parse_pure_ip = false;
+    let patch = br"
+sniffer:
+  force-domain: ['+.example.org']
+  force-dns-mapping: false
+  sniff: {TLS: {ports: [9443]}}
+";
+    let candidate = compile(raw, &runtime, Some(patch))?;
+    let pipe = ControllerInjection::named_pipe()?;
+    let staged = compile_for_service(candidate.as_bytes(), &pipe, Policy::default())?;
+    let expected = json!({
+        "enable": true, "override-destination": false,
+        "parse-pure-ip": false, "force-dns-mapping": false,
+        "skip-domain": ["local"], "force-domain": ["+.example.org"],
+        "sniff": {
+            "HTTP": {"ports":[80,"8080-8880"]},
+            "TLS": {"ports":[9443]},
+            "QUIC": {"ports":[443,8443]},
+        }
+    });
+    for text in [&candidate, &staged] {
+        assert_eq!(yaml::parse(text.as_bytes())?["sniffer"], expected);
+    }
+    let shadow = b"sniffer: {sniff: {TLS: {override_destination: true}}}";
+    assert!(matches!(
+        compile(raw, &runtime, Some(shadow)),
+        Err(ConfigError::Policy(_))
+    ));
+    Ok(())
+}

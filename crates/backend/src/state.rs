@@ -1,4 +1,5 @@
-use crate::config::{FindProcessMode, LogLevel, RoutingMode, TunSettings};
+use crate::config::{FindProcessMode, LogLevel, RoutingMode, SnifferSettings, TunSettings};
+use crate::controller::DelayProbeOverride;
 use crate::subscriptions::SubscriptionClient;
 use crate::{
     ConfigName, Error, MAX_CONFIG_BYTES, Result, RuntimeSettings, WinInetBackend,
@@ -56,6 +57,8 @@ impl BackendConfig {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub runtime: RuntimeSettings,
+    #[serde(default, skip_serializing_if = "DelayProbeOverride::is_empty")]
+    pub delay_probe: DelayProbeOverride,
     pub active_profile: Option<ConfigName>,
     /// Last confirmed listener, independent of edits awaiting reload.
     #[serde(default)]
@@ -71,7 +74,13 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn normalize_bypass(&mut self) -> Result<()> {
+    fn normalize(&mut self) -> Result<()> {
+        if self.delay_probe.url.as_deref() == Some("") {
+            self.delay_probe.url = None;
+        }
+        if !self.delay_probe.is_valid() {
+            return Err(Error::InvalidProbe);
+        }
         if let Cow::Owned(value) =
             normalize_bypass(&self.system_proxy_bypass).map_err(|_| Error::InvalidBypass)?
         {
@@ -94,7 +103,9 @@ impl Default for Settings {
                 allow_lan: false,
                 ipv6: false,
                 tun: TunSettings::default(),
+                sniffer: SnifferSettings::default(),
             },
+            delay_probe: DelayProbeOverride::default(),
             active_profile: None,
             active_port: None,
             override_yaml: None,
@@ -170,7 +181,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
     pub(crate) fn settings(&self) -> Result<Settings> {
         // Read legacy preferences in write form. Only a locked save migrates the file.
         let mut s = self.read_settings()?;
-        s.normalize_bypass()?;
+        s.normalize()?;
         Ok(s)
     }
 
@@ -187,7 +198,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
         // Validate after the edit so users can replace an unwritable legacy list.
         let mut s = self.read_settings()?;
         f(&mut s)?;
-        s.normalize_bypass()?;
+        s.normalize()?;
         self.save(&s)?;
         Ok(s)
     }

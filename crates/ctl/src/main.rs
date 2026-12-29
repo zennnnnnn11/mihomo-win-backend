@@ -139,6 +139,7 @@ async fn core(b: &Backend, cmd: Core) -> Result<Value> {
         Core::Reload { name: None } => to_value(b.reload_active().await?)?,
         Core::Restart => to_value(b.restart_core().await?)?,
         Core::Stop => to_value(b.stop_core().await?)?,
+        Core::Gc => applied(b.run_core_gc().await)?,
         Core::Version => to_value(b.core_version().await?)?,
     })
 }
@@ -146,6 +147,9 @@ async fn core(b: &Backend, cmd: Core) -> Result<Value> {
 async fn proxy(b: &Backend, cmd: Proxy) -> Result<Value> {
     Ok(match cmd {
         Proxy::List => to_value(b.proxies().await?)?,
+        Proxy::Providers => to_value(b.proxy_providers().await?)?,
+        Proxy::UpdateProvider { name } => applied(b.update_proxy_provider(name).await)?,
+        Proxy::HealthcheckProvider { name } => applied(b.healthcheck_proxy_provider(name).await)?,
         Proxy::Groups => to_value(b.groups().await?)?,
         Proxy::Select { group, proxy } => applied(b.select_proxy(group, proxy).await)?,
         Proxy::Unfix { group } => applied(b.unfix_proxy(group).await)?,
@@ -188,7 +192,9 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<ExitCode> {
         Command::Settings(cmd) => match cmd {
             Settings::Show => to_value(b.settings()?)?,
             Settings::Set(patch) => {
-                to_value(b.update_settings(|r, bypass| patch.apply(r, bypass))?)?
+                to_value(b.update_settings_with_probe(|r, bypass, probe| {
+                    patch.apply(r, bypass, probe);
+                })?)?
             }
             Settings::SetOverride { file, .. } => {
                 let yaml = file
@@ -201,6 +207,8 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<ExitCode> {
             }
         },
         Command::Rules(cmd) => match cmd {
+            Rules::Providers => to_value(b.rule_providers().await?)?,
+            Rules::UpdateProvider { name } => applied(b.update_rule_provider(name).await)?,
             Rules::List => to_value(b.rules().await?)?,
             Rules::SetDisabled { changes } => applied(b.set_rules_disabled(changes).await)?,
         },

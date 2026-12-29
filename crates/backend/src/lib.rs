@@ -68,6 +68,8 @@ pub enum Error {
     SubscriptionReload(#[source] Box<Self>),
     #[error("running profile has no confirmed mixed listener")]
     NoListener,
+    #[error("expected an HTTP(S) probe URL without credentials and a timeout of 500 to 30000 ms")]
+    InvalidProbe,
     #[error("invalid proxy bypass list")]
     InvalidBypass,
     #[error("stream closed or subscriber lagged")]

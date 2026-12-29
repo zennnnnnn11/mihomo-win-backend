@@ -1,4 +1,6 @@
 /target
+/fonts/*.ttf
+/fonts/*.otf
 /test-assets/*.exe
 /test-assets/*.bin
 /test-assets/*.tmp

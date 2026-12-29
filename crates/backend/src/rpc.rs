@@ -79,6 +79,8 @@ impl Connection {
     async fn exchange(&mut self, request: Request) -> Result<Response> {
         let budget = if request == Request::Hello {
             FRAME_TIMEOUT
+        } else if request.timeout() > REQUEST_TIMEOUT {
+            request.timeout() + FRAME_TIMEOUT
         } else {
             REQUEST_TIMEOUT
         };
@@ -130,6 +132,8 @@ fn read_only(request: &Request) -> bool {
             | Request::GetCoreVersion
             | Request::GetProxies
             | Request::GetGroups
+            | Request::GetRuleProviders
+            | Request::GetProxyProviders
             | Request::GetRules
             | Request::GetConnections
             | Request::GetFirewallStatus

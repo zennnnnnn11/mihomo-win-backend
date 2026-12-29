@@ -14,7 +14,8 @@ use crate::{
     ControllerError as Error, Result,
     model::{
         Connection, ConnectionId, Connections, DnsAnswer, DnsResponse, GroupKind, LogEntry,
-        LogSeverity, Memory, Network, Proxy, ProxyGroup, Rule, Traffic,
+        LogSeverity, Memory, Network, Proxy, ProxyGroup, ProxyProvider, Rule, RuleProvider,
+        SubscriptionUsage, Traffic,
     },
 };
 
@@ -93,6 +94,105 @@ pub(crate) fn groups(bytes: &[u8]) -> Result<Vec<ProxyGroup>> {
             members: g.all.unwrap_or_default(),
             selected: nonempty(g.now),
             fixed: nonempty(g.fixed),
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct Providers<T> {
+    // The map key is the name the controller actually resolves in the route.
+    providers: BTreeMap<String, T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleSet {
+    vehicle_type: String,
+    behavior: String,
+    format: Option<String>,
+    rule_count: u64,
+    updated_at: Option<String>,
+}
+
+fn timestamp(value: Option<String>) -> Option<String> {
+    nonempty(value).filter(|s| s != "0001-01-01T00:00:00Z")
+}
+
+pub(crate) fn rule_providers(bytes: &[u8]) -> Result<Vec<RuleProvider>> {
+    Ok(decode::<Providers<RuleSet>>(bytes)?
+        .providers
+        .into_iter()
+        .map(|(name, p)| RuleProvider {
+            name,
+            vehicle_type: p.vehicle_type,
+            behavior: p.behavior,
+            format: nonempty(p.format),
+            rule_count: p.rule_count,
+            updated_at: timestamp(p.updated_at),
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct Member {
+    name: String,
+}
+
+// Upstream uses signed counters. A negative hint must never wrap into a quota.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Usage {
+    #[serde(alias = "upload")]
+    upload: Option<i64>,
+    #[serde(alias = "download")]
+    download: Option<i64>,
+    #[serde(alias = "total")]
+    total: Option<i64>,
+    #[serde(alias = "expire")]
+    expire: Option<i64>,
+}
+
+impl Usage {
+    fn normalize(self) -> Option<SubscriptionUsage> {
+        self.upload
+            .or(self.download)
+            .or(self.total)
+            .or(self.expire)?;
+        Some(SubscriptionUsage {
+            upload: self.upload.unwrap_or_default().try_into().ok()?,
+            download: self.download.unwrap_or_default().try_into().ok()?,
+            total: self.total.unwrap_or_default().try_into().ok()?,
+            expire: self.expire.unwrap_or_default().try_into().ok()?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxySet {
+    vehicle_type: String,
+    proxies: Option<Vec<Member>>,
+    updated_at: Option<String>,
+    subscription_info: Option<Usage>,
+}
+
+pub(crate) fn proxy_providers(bytes: &[u8]) -> Result<Vec<ProxyProvider>> {
+    Ok(decode::<Providers<ProxySet>>(bytes)?
+        .providers
+        .into_iter()
+        // Compatible providers wrap a group's static members. Update is a no-op.
+        .filter(|(_, p)| !p.vehicle_type.eq_ignore_ascii_case("compatible"))
+        .map(|(name, p)| ProxyProvider {
+            name,
+            vehicle_type: p.vehicle_type,
+            proxies: p
+                .proxies
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.name)
+                .collect(),
+            updated_at: timestamp(p.updated_at),
+            usage: p.subscription_info.and_then(Usage::normalize),
         })
         .collect())
 }

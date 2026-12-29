@@ -6,8 +6,8 @@ use super::{check_exchanges, envelope, ready_session};
 use crate::{
     config::RoutingMode,
     controller::{
-        Connection, ConnectionId, Connections, CoreVersion, DnsAnswer, DnsRecordType, DnsResponse,
-        Network, Proxy, RuleChange,
+        Connection, ConnectionId, Connections, CoreVersion, DelayProbeOverride, DnsAnswer,
+        DnsRecordType, DnsResponse, Network, Proxy, RuleChange,
     },
     ipc::{
         AppContainerId, ErrorCode, FRAME_TIMEOUT, FrameError, LoopbackEntry,
@@ -42,13 +42,20 @@ async fn proxy_and_group_operations_have_typed_success_replies() {
         ),
         (Request::UnfixProxy { group: group() }, Response::Applied),
         (
-            Request::TestProxyDelay { proxy: proxy() },
+            Request::TestProxyDelay {
+                proxy: proxy(),
+                probe: DelayProbeOverride::default(),
+            },
             Response::ProxyDelay { delay_ms },
         ),
         (
             Request::TestGroupDelay {
                 group: group(),
                 keep_fixed: true,
+                probe: DelayProbeOverride {
+                    url: Some("https://probe.example/204".into()),
+                    timeout_ms: Some(30_000),
+                },
             },
             Response::GroupDelay {
                 delays_ms: [(proxy(), Some(delay_ms)), ("down".into(), None)].into(),
@@ -203,6 +210,9 @@ fn reject_privileged_overrides_and_missing_required_fields() {
         json!({"trigger_update":{"asset":{"mrs":{"key":"x".repeat(65)}}}}),
         json!({"test_proxy_delay":{"proxy":"one","url":"https://example.invalid"}}),
         json!({"test_group_delay":{"group":"one"}}),
+        json!({"test_proxy_delay":{"proxy":"p","probe":{"expected_status":200}}}),
+        json!({"healthcheck_proxy_provider":{"name":"p","url":"https://other"}}),
+        json!({"update_rule_provider":{"name":"r","path":"other.yaml"}}),
         json!({"close_connection":{"id":"../"}}),
         json!({"dns_query":{"name":"localhost","record_type":"unknown"}}),
         json!({"subscribe":{"topic":{"connections":{"interval":99}}}}),
@@ -274,4 +284,75 @@ fn too_large_error_does_not_poison_control_session() {
         .on_response(&envelope(2, Response::Error(ErrorCode::ResponseTooLarge)))
         .unwrap();
     session.on_request(&envelope(3, Request::Status)).unwrap();
+}
+
+#[test]
+fn empty_overrides_preserve_original_delay_frames() {
+    for value in [
+        json!({"test_proxy_delay":{"proxy":"one"}}),
+        json!({"test_group_delay":{"group":"g","keep_fixed":false}}),
+    ] {
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), value);
+        assert!(request.timeout() > request.controller_timeout());
+        assert!(request.controller_timeout() > super::REQUEST_TIMEOUT);
+    }
+    assert_eq!(Request::GetRules.timeout(), super::REQUEST_TIMEOUT);
+}
+
+#[tokio::test]
+async fn provider_catalogs_and_maintenance_have_distinct_replies() {
+    use crate::controller::{ProxyProvider, RuleProvider, SubscriptionUsage};
+
+    check_exchanges([
+        (Request::Hello, Response::Hello),
+        (
+            Request::GetProxyProviders,
+            Response::ProxyProviders(vec![ProxyProvider {
+                name: "remote".into(),
+                vehicle_type: "HTTP".into(),
+                proxies: vec!["東京".into()],
+                updated_at: None,
+                usage: Some(SubscriptionUsage {
+                    total: u64::MAX,
+                    ..SubscriptionUsage::default()
+                }),
+            }]),
+        ),
+        (
+            Request::GetRuleProviders,
+            Response::RuleProviders(vec![RuleProvider {
+                name: "regional".into(),
+                vehicle_type: "File".into(),
+                behavior: "Domain".into(),
+                format: Some("MRS".into()),
+                rule_count: 1 << 40,
+                updated_at: None,
+            }]),
+        ),
+        (
+            Request::UpdateRuleProvider {
+                name: "regional".into(),
+            },
+            Response::Applied,
+        ),
+        (
+            Request::UpdateProxyProvider {
+                name: "remote".into(),
+            },
+            Response::Applied,
+        ),
+        (
+            Request::HealthcheckProxyProvider {
+                name: "remote".into(),
+            },
+            Response::Applied,
+        ),
+        (Request::RunCoreGc, Response::Applied),
+        (
+            Request::RunCoreGc,
+            Response::Error(ErrorCode::CoreGcUnavailable),
+        ),
+    ])
+    .await;
 }

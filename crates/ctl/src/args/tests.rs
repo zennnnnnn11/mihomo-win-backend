@@ -28,6 +28,12 @@ fn all_command_paths() {
         "core restart",
         "core stop",
         "core version",
+        "core gc",
+        "proxy providers",
+        "proxy update-provider 配置",
+        "proxy healthcheck-provider work",
+        "rules providers",
+        "rules update-provider cn",
         "proxy list",
         "proxy groups",
         "proxy select a b",
@@ -90,7 +96,11 @@ fn global_options_and_patch_are_typed() {
         panic!()
     };
     let mut s = mihomo_backend::Settings::default();
-    patch.apply(&mut s.runtime, &mut s.system_proxy_bypass);
+    patch.apply(
+        &mut s.runtime,
+        &mut s.system_proxy_bypass,
+        &mut s.delay_probe,
+    );
     assert_eq!(s.runtime.mixed_port.get(), 9999);
     assert_eq!(s.runtime.additional_dns.len(), 2);
     assert_eq!(s.runtime.mode, RoutingMode::Global);
@@ -111,7 +121,11 @@ fn tun_mtu_is_preserved_until_explicitly_cleared() {
         let Some(Command::Settings(Settings::Set(patch))) = cli.command else {
             panic!()
         };
-        patch.apply(&mut s.runtime, &mut s.system_proxy_bypass);
+        patch.apply(
+            &mut s.runtime,
+            &mut s.system_proxy_bypass,
+            &mut s.delay_probe,
+        );
         assert_eq!(s.runtime.tun.mtu.map(NonZeroU16::get), expected);
     }
     assert_eq!(
@@ -333,5 +347,43 @@ fn reject_empty_or_conflicting_patches_and_invalid_subscription_options() {
         "update ../bad.yaml",
     ] {
         assert!(parse(&format!("--json profile {args}")).is_err(), "{args}");
+    }
+}
+#[test]
+fn probe_fields_clear_independently_and_sniffer_switches_are_explicit() {
+    let mut settings = mihomo_backend::Settings::default();
+    let mut apply = |args: &str| {
+        let Some(Command::Settings(Settings::Set(patch))) =
+            parse(&format!("settings set {args}")).unwrap().command
+        else {
+            panic!()
+        };
+        patch.apply(
+            &mut settings.runtime,
+            &mut settings.system_proxy_bypass,
+            &mut settings.delay_probe,
+        );
+        settings.clone()
+    };
+    let initial = apply(
+        "--sniffer-enable true --sniffer-override-destination true --sniffer-parse-pure-ip false --sniffer-force-dns-mapping false --delay-url https://probe.example --delay-timeout-ms 2500",
+    );
+    let sniffer = initial.runtime.sniffer;
+    assert!(sniffer.enable && sniffer.override_destination);
+    assert!(!sniffer.force_dns_mapping && !sniffer.parse_pure_ip);
+    assert_eq!(
+        initial.delay_probe.url.as_deref(),
+        Some("https://probe.example")
+    );
+    let cleared = apply("--clear-delay-url");
+    assert_eq!(cleared.delay_probe.url, None);
+    assert_eq!(cleared.delay_probe.timeout_ms, Some(2500));
+    assert!(apply("--clear-delay-timeout").delay_probe.is_empty());
+    for invalid in [
+        "--delay-timeout-ms 499",
+        "--delay-timeout-ms 30001",
+        "--delay-url https://x --clear-delay-url",
+    ] {
+        assert!(parse(&format!("settings set {invalid}")).is_err());
     }
 }

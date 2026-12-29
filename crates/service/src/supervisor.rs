@@ -3,11 +3,11 @@
 mod watchdog;
 
 use mihomo_contract::{
-    ipc::{ErrorCode as Error, REQUEST_TIMEOUT, Request, Response},
+    ipc::{ErrorCode as Error, Request, Response},
     lifecycle::{CoreFailure as Failure, CoreState as State},
     windows::{ServiceState, ServiceStatus},
 };
-use mihomo_controller::Client;
+use mihomo_controller::{Client, Timeouts};
 use mihomo_platform::{firewall::Firewall, monitor::Event};
 use mihomo_updater::{
     Asset, InstallHooks, Progress, ReqwestFetcher, Sha256Digest, StagedUpdate, UpdateFailure,
@@ -275,9 +275,14 @@ impl Supervisor {
                     return Err(Error::InvalidState);
                 }
                 let live = self.live.as_ref().ok_or(Error::InvalidState)?;
+                let budget = other.controller_timeout();
+                let client = live.client.clone().with_timeouts(Timeouts {
+                    request: budget,
+                    ..Timeouts::default()
+                });
                 return time::timeout(
-                    REQUEST_TIMEOUT,
-                    controller::dispatch(&live.client, &self.ctx.policy.delay_probe, other),
+                    budget,
+                    controller::dispatch(&client, &self.ctx.policy.delay_probe, other),
                 )
                 .await
                 .map_err(failure("controller dispatch", Error::Timeout))?;

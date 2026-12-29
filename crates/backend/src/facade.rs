@@ -1,6 +1,7 @@
 use crate::{
     BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, Result, RuntimeSettings,
     ServiceTransport, Settings, WinInetBackend,
+    controller::DelayProbeOverride,
     lifecycle::{BackendState, CoreState},
     monitor::Instance,
     rpc::{NamedPipe, Rpc},
@@ -191,8 +192,23 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         &self,
         edit: impl FnOnce(&mut RuntimeSettings, &mut String),
     ) -> Result<Settings> {
+        self.update_settings_with_probe(|runtime, bypass, _| edit(runtime, bypass))
+    }
+
+    /// Commit listener preferences and probe overrides in one transaction.
+    /// Only the next delay measurement observes a changed probe.
+    /// # Errors
+    /// Propagates validation, locking and atomic write errors.
+    pub fn update_settings_with_probe(
+        &self,
+        edit: impl FnOnce(&mut RuntimeSettings, &mut String, &mut DelayProbeOverride),
+    ) -> Result<Settings> {
         self.data.edit(|s| {
-            edit(&mut s.runtime, &mut s.system_proxy_bypass);
+            edit(
+                &mut s.runtime,
+                &mut s.system_proxy_bypass,
+                &mut s.delay_probe,
+            );
             Ok(())
         })
     }

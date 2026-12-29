@@ -3,7 +3,7 @@ use crate::{
     config::RoutingMode,
     controller::{
         ConnectionId, Connections, CoreVersion, DnsRecordType, DnsResponse, Proxy, ProxyGroup,
-        Rule, RuleChange,
+        ProxyProvider, Rule, RuleChange, RuleProvider,
     },
     update::{Asset, UpdateProgress},
     windows::FirewallStatus,
@@ -28,6 +28,18 @@ impl<B: WinInetBackend + Clone> Backend<B> {
     query!(core_version, GetCoreVersion, CoreVersion, CoreVersion);
     query!(proxies, GetProxies, Proxies, Vec<Proxy>);
     query!(groups, GetGroups, Groups, Vec<ProxyGroup>);
+    query!(
+        proxy_providers,
+        GetProxyProviders,
+        ProxyProviders,
+        Vec<ProxyProvider>
+    );
+    query!(
+        rule_providers,
+        GetRuleProviders,
+        RuleProviders,
+        Vec<RuleProvider>
+    );
     query!(rules, GetRules, Rules, Vec<Rule>);
     query!(connections, GetConnections, Connections, Connections);
     query!(
@@ -61,6 +73,30 @@ impl<B: WinInetBackend + Clone> Backend<B> {
     }
 
     /// # Errors
+    /// Reports unknown rule providers and refresh failures.
+    pub async fn update_rule_provider(&self, name: String) -> Result<()> {
+        self.apply(Request::UpdateRuleProvider { name }).await
+    }
+
+    /// # Errors
+    /// Reports unknown proxy providers and refresh failures.
+    pub async fn update_proxy_provider(&self, name: String) -> Result<()> {
+        self.apply(Request::UpdateProxyProvider { name }).await
+    }
+
+    /// # Errors
+    /// Reports unknown proxy providers and health check failures.
+    pub async fn healthcheck_proxy_provider(&self, name: String) -> Result<()> {
+        self.apply(Request::HealthcheckProxyProvider { name }).await
+    }
+
+    /// # Errors
+    /// Reports unavailable debug routes and controller failures.
+    pub async fn run_core_gc(&self) -> Result<()> {
+        self.apply(Request::RunCoreGc).await
+    }
+
+    /// # Errors
     /// Reports rejected selections and communication failures.
     pub async fn select_proxy(&self, group: String, proxy: String) -> Result<()> {
         self.apply(Request::SelectProxy { group, proxy }).await
@@ -75,7 +111,12 @@ impl<B: WinInetBackend + Clone> Backend<B> {
     /// # Errors
     /// Returns service and transport errors, including unavailable measurements.
     pub async fn test_proxy_delay(&self, proxy: String) -> Result<NonZeroU32> {
-        match self.rpc.call(Request::TestProxyDelay { proxy }).await? {
+        let probe = self.data.settings()?.delay_probe;
+        match self
+            .rpc
+            .call(Request::TestProxyDelay { proxy, probe })
+            .await?
+        {
             Response::ProxyDelay { delay_ms } => Ok(delay_ms),
             _ => Err(SessionError::WrongResponse.into()),
         }
@@ -88,9 +129,14 @@ impl<B: WinInetBackend + Clone> Backend<B> {
         group: String,
         keep_fixed: bool,
     ) -> Result<BTreeMap<String, Option<NonZeroU32>>> {
+        let probe = self.data.settings()?.delay_probe;
         match self
             .rpc
-            .call(Request::TestGroupDelay { group, keep_fixed })
+            .call(Request::TestGroupDelay {
+                group,
+                keep_fixed,
+                probe,
+            })
             .await?
         {
             Response::GroupDelay { delays_ms } => Ok(delays_ms),

@@ -109,6 +109,20 @@ fn apply_settings(root: &mut Mapping, settings: &RuntimeSettings) {
     if let Some(mtu) = settings.tun.mtu {
         layer["tun"]["mtu"] = json!(mtu);
     }
+    let sniffer = settings.sniffer;
+    if sniffer.enable {
+        layer["sniffer"] = json!({
+            "enable": true,
+            "override-destination": sniffer.override_destination,
+            "force-dns-mapping": sniffer.force_dns_mapping,
+            "parse-pure-ip": sniffer.parse_pure_ip,
+            "sniff": {
+                "HTTP": {"ports": [80, "8080-8880"]},
+                "TLS": {"ports": [443, 8443]},
+                "QUIC": {"ports": [443, 8443]},
+            },
+        });
+    }
     if let Value::Object(layer) = layer {
         merge(root, layer);
     }

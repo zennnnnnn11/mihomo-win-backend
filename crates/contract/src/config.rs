@@ -141,6 +141,31 @@ pub struct TunSettings {
     pub strict_route: bool,
 }
 
+/// Disabled leaves a profile's own sniffing policy intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Mihomo exposes four independent sniffer switches, all combinations are valid"
+)]
+pub struct SnifferSettings {
+    pub enable: bool,
+    pub override_destination: bool,
+    pub force_dns_mapping: bool,
+    pub parse_pure_ip: bool,
+}
+
+impl Default for SnifferSettings {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            override_destination: false,
+            force_dns_mapping: true,
+            parse_pure_ip: true,
+        }
+    }
+}
+
 /// Callers choose a port and an explicit DNS server. Safety overrides such
 /// as disabling automatic geo updates belong to the compiler's final pass.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +187,8 @@ pub struct RuntimeSettings {
     pub ipv6: bool,
     #[serde(default)]
     pub tun: TunSettings,
+    #[serde(default)]
+    pub sniffer: SnifferSettings,
 }
 
 #[cfg(test)]

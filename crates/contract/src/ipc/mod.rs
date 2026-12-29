@@ -16,8 +16,9 @@ use thiserror::Error;
 use crate::{
     config::{ConfigName, LogLevel, RoutingMode},
     controller::{
-        ConnectionId, ConnectionIntervalMs, Connections, CoreVersion, DnsRecordType, DnsResponse,
-        LogEntry, Memory, Proxy, ProxyGroup, Rule, RuleChange, Traffic,
+        ConnectionId, ConnectionIntervalMs, Connections, CoreVersion, DelayProbeOverride,
+        DnsRecordType, DnsResponse, LogEntry, Memory, Proxy, ProxyGroup, ProxyProvider, Rule,
+        RuleChange, RuleProvider, Traffic,
     },
     lifecycle::CoreState,
     update::{Asset, UpdateProgress},
@@ -84,6 +85,13 @@ pub enum Request {
     GetCoreVersion,
     GetProxies,
     GetGroups,
+    GetProxyProviders,
+    UpdateProxyProvider {
+        name: String,
+    },
+    HealthcheckProxyProvider {
+        name: String,
+    },
     SelectProxy {
         group: String,
         proxy: String,
@@ -91,18 +99,25 @@ pub enum Request {
     UnfixProxy {
         group: String,
     },
-    /// Probe URL and timeout come from service policy for both delay tests.
     TestProxyDelay {
         proxy: String,
+        #[serde(default, skip_serializing_if = "DelayProbeOverride::is_empty")]
+        probe: DelayProbeOverride,
     },
     TestGroupDelay {
         group: String,
         keep_fixed: bool,
+        #[serde(default, skip_serializing_if = "DelayProbeOverride::is_empty")]
+        probe: DelayProbeOverride,
     },
     SetRoutingMode {
         mode: RoutingMode,
     },
     GetRules,
+    GetRuleProviders,
+    UpdateRuleProvider {
+        name: String,
+    },
     SetRulesDisabled {
         changes: Vec<RuleChange>,
     },
@@ -111,6 +126,7 @@ pub enum Request {
         id: ConnectionId,
     },
     CloseAllConnections,
+    RunCoreGc,
     FlushDnsCache,
     FlushFakeIpCache,
     DnsQuery {
@@ -137,6 +153,32 @@ pub enum Request {
     },
 }
 
+impl Request {
+    /// Includes the current catalog lookup before a controller mutation.
+    #[must_use]
+    pub const fn controller_timeout(&self) -> Duration {
+        match self {
+            Self::UpdateRuleProvider { .. } | Self::UpdateProxyProvider { .. } => {
+                Duration::from_secs(60)
+            }
+            Self::HealthcheckProxyProvider { .. } => Duration::from_secs(45),
+            Self::TestProxyDelay { .. } | Self::TestGroupDelay { .. } => Duration::from_secs(40),
+            _ => REQUEST_TIMEOUT,
+        }
+    }
+
+    /// Leave room to report an extended controller deadline over the pipe.
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        let budget = self.controller_timeout();
+        if budget > REQUEST_TIMEOUT {
+            budget + FRAME_TIMEOUT
+        } else {
+            budget
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
@@ -146,6 +188,8 @@ pub enum Response {
     CoreVersion(CoreVersion),
     Proxies(Vec<Proxy>),
     Groups(Vec<ProxyGroup>),
+    ProxyProviders(Vec<ProxyProvider>),
+    RuleProviders(Vec<RuleProvider>),
     ProxyDelay {
         delay_ms: NonZeroU32,
     },
@@ -209,6 +253,8 @@ pub enum ErrorCode {
     InvalidConfig,
     #[error("integrity verification failed")]
     IntegrityFailure,
+    #[error("core GC requires a controller started with debug logging")]
+    CoreGcUnavailable,
     #[error("core operation failed")]
     CoreFailure,
     #[error("response exceeds the wire limit")]

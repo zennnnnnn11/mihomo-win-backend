@@ -134,7 +134,24 @@ impl Service {
                     meta: true,
                 });
             }
-            Request::SetUwpLoopbackExemption { .. } | Request::FlushDnsCache => {
+            Request::GetRuleProviders => return Response::RuleProviders(vec![]),
+            Request::GetProxyProviders => return Response::ProxyProviders(vec![]),
+            Request::TestProxyDelay { .. } => {
+                return Response::ProxyDelay {
+                    delay_ms: NonZeroU32::MIN,
+                };
+            }
+            Request::TestGroupDelay { .. } => {
+                return Response::GroupDelay {
+                    delays_ms: [("p".into(), None)].into(),
+                };
+            }
+            Request::RunCoreGc
+            | Request::UpdateRuleProvider { .. }
+            | Request::UpdateProxyProvider { .. }
+            | Request::HealthcheckProxyProvider { .. }
+            | Request::SetUwpLoopbackExemption { .. }
+            | Request::FlushDnsCache => {
                 return Response::Applied;
             }
             _ => return Response::Error(ErrorCode::InvalidRequest),
@@ -713,5 +730,110 @@ async fn stream_reconnect_and_drop_cancel_blocked_read_and_backoff() -> Result<(
     let mut stream = b.subscribe_lifecycle();
     b.shutdown(false).await?;
     assert!(matches!(stream.recv().await, Err(Error::StreamClosed)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn probe_and_sniffer_settings_migrate_and_commit_together() -> Result<()> {
+    let f = Fixture::new();
+    let path = f.config.data_dir.join("backend-state.json");
+    let mut legacy = serde_json::to_value(Settings::default())?;
+    legacy["runtime"].as_object_mut().unwrap().remove("sniffer");
+    assert!(legacy.get("delay_probe").is_none());
+    std::fs::write(&path, serde_json::to_vec(&legacy)?)?;
+    let b = f.open().await;
+    let s = b.settings()?;
+    assert_eq!(s.runtime.sniffer, config::SnifferSettings::default());
+    assert!(s.delay_probe.is_empty());
+    b.test_proxy_delay("p".into()).await?;
+    assert_eq!(
+        f.service.count(&Request::TestProxyDelay {
+            proxy: "p".into(),
+            probe: s.delay_probe
+        }),
+        1
+    );
+
+    let saved = b.update_settings_with_probe(|runtime, _, probe| {
+        runtime.sniffer.enable = true;
+        probe.url = Some("https://example.org/204".into());
+        probe.timeout_ms = Some(2750);
+    })?;
+    drop(b);
+    let b = f.open().await;
+    assert!(b.settings()? == saved);
+    b.import_profile(&name(), "Work", RAW)?;
+    let compiled = b.compile_preview(&name())?;
+    assert_eq!(
+        mihomo_config::parse_mapping(compiled.as_bytes())?["sniffer"]["enable"],
+        true
+    );
+    assert!(!compiled.contains("example.org/204"));
+    let before = std::fs::read(&path)?;
+    assert!(matches!(
+        b.update_settings_with_probe(|r, _, p| {
+            r.sniffer.enable = false;
+            p.url = Some("https://user@host".into());
+        }),
+        Err(Error::InvalidProbe)
+    ));
+    assert_eq!(std::fs::read(&path)?, before);
+    assert_eq!(b.test_proxy_delay("p".into()).await?, NonZeroU32::MIN);
+    assert_eq!(b.test_group_delay("g".into(), true).await?["p"], None);
+    assert_eq!(
+        f.service.count(&Request::TestProxyDelay {
+            proxy: "p".into(),
+            probe: saved.delay_probe.clone()
+        }),
+        1
+    );
+    assert_eq!(
+        f.service.count(&Request::TestGroupDelay {
+            group: "g".into(),
+            keep_fixed: true,
+            probe: saved.delay_probe
+        }),
+        1
+    );
+    b.update_settings_with_probe(|_, _, p| {
+        p.url = Some(String::new());
+        p.timeout_ms = None;
+    })?;
+    assert!(b.settings()?.delay_probe.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_catalogs_retry_but_maintenance_is_never_replayed() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    f.service.lose_reply.store(true, SeqCst);
+    assert_eq!(
+        b.rule_providers().await?,
+        Vec::<controller::RuleProvider>::new()
+    );
+    assert_eq!(f.service.count(&Request::GetRuleProviders), 2);
+    assert_eq!(
+        b.proxy_providers().await?,
+        Vec::<controller::ProxyProvider>::new()
+    );
+    b.update_rule_provider("r".into()).await?;
+    b.update_proxy_provider("p".into()).await?;
+    b.healthcheck_proxy_provider("p".into()).await?;
+    b.run_core_gc().await?;
+    for req in [
+        Request::UpdateRuleProvider { name: "r".into() },
+        Request::UpdateProxyProvider { name: "p".into() },
+        Request::HealthcheckProxyProvider { name: "p".into() },
+        Request::RunCoreGc,
+    ] {
+        assert_eq!(f.service.count(&req), 1);
+        f.service.lose_reply.store(true, SeqCst);
+        assert!(matches!(
+            b.rpc.call(req.clone()).await,
+            Err(Error::Ambiguous(_))
+        ));
+        assert_eq!(f.service.count(&req), 2);
+    }
     Ok(())
 }

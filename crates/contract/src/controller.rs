@@ -48,6 +48,34 @@ pub struct ProxyGroup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleProvider {
+    pub name: String,
+    pub vehicle_type: String,
+    pub behavior: String,
+    pub format: Option<String>,
+    pub rule_count: u64,
+    pub updated_at: Option<String>,
+}
+
+/// Counters reported by the core for this provider alone. Expiry is Unix seconds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionUsage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyProvider {
+    pub name: String,
+    pub vehicle_type: String,
+    pub proxies: Vec<String>,
+    pub updated_at: Option<String>,
+    pub usage: Option<SubscriptionUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub index: u32,
     pub kind: String,
@@ -168,6 +196,64 @@ pub struct LogEntry {
     pub received_at_unix_ms: u64,
     pub severity: LogSeverity,
     pub payload: String,
+}
+
+/// Check the original authority before URL normalization can discard userinfo
+/// or reinterpret a missing host. The same check applies to service policy.
+#[must_use]
+pub fn valid_probe_url(input: &str) -> bool {
+    if input.len() > 2048 || input.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some((scheme, rest)) = input.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.ends_with(':') || authority.contains(['@', '%', '\\']) {
+        return false;
+    }
+    url::Url::parse(input).is_ok_and(|url| {
+        url.has_host()
+            && url.port() != Some(0)
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+/// Only these two values can be overridden. The expected status belongs to policy.
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelayProbeOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u16>,
+}
+
+impl std::fmt::Debug for DelayProbeOverride {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DelayProbeOverride")
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DelayProbeOverride {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.url.is_none() && self.timeout_ms.is_none()
+    }
+
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.url.as_deref().is_none_or(valid_probe_url)
+            && self
+                .timeout_ms
+                .is_none_or(|ms| (500..=30_000).contains(&ms))
+    }
 }
 
 /// Safe to pass to the connections stream's interval query parameter.

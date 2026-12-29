@@ -5,10 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use mihomo_contract::controller::valid_probe_url;
 use mihomo_platform::{paths::ProtectedDirectory, pipe};
 use mihomo_updater::{Asset, Origins, Sha256Digest, Source, UpdateManifest, byte_limit};
 use serde::Deserialize;
-use url::Url;
 
 use crate::{Result, ServiceError::Policy, diagnostics::failure};
 
@@ -133,11 +133,7 @@ impl PolicyFile {
         let p: Self = serde_json::from_slice(data).map_err(failure("decode policy", Policy))?;
         pipe::service_sddl(&p.owner_sid)?;
         let delay = &p.delay_probe;
-        let url = Url::parse(&delay.url).map_err(failure("parse delay probe", Policy))?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.has_host()
-            || !url.username().is_empty()
-            || url.password().is_some()
+        if !valid_probe_url(&delay.url)
             || !matches!(delay.expected_status, 100..=599)
             || delay.timeout_ms == 0
             || i16::try_from(delay.timeout_ms).is_err()
@@ -267,6 +263,17 @@ mod tests {
         value["delay_probe"] =
             json!({"url":"https://example.org","timeout_ms":32768,"expected_status":204});
         assert!(parse(&value).is_err());
+        value["delay_probe"]["timeout_ms"] = json!(32767);
+        assert!(parse(&value).is_ok());
+        for url in [
+            "https://@example.org",
+            "https://example.org/\n",
+            "ftp://example.org",
+        ] {
+            value["delay_probe"]["url"] = json!(url);
+            assert!(parse(&value).is_err());
+        }
+        value["delay_probe"]["url"] = json!("https://example.org");
         value["delay_probe"]["timeout_ms"] = json!(3000);
         value["update_policy"] = json!({"catalog":[{"asset":"core","version":"v2","size_bytes":42,"sha256":"ab".repeat(32),"url":"https://unknown.test/a"}]});
         assert!(parse(&value).is_err());

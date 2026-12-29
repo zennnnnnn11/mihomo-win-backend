@@ -1,4 +1,5 @@
 use super::*;
+use mihomo_contract::ipc::REQUEST_TIMEOUT;
 use mihomo_contract::windows::{ServiceState, ServiceStatus};
 use tokio::{
     io::{DuplexStream, duplex},
@@ -181,9 +182,16 @@ fn owner_rate_window_and_control_reserve() {
     assert_eq!(limits.streams.available_permits(), 6);
     assert!(mutates(&Request::TestGroupDelay {
         group: "g".into(),
+        probe: mihomo_contract::controller::DelayProbeOverride::default(),
         keep_fixed: false
     }));
     assert!(!mutates(&Request::Status));
+    assert!(!mutates(&Request::GetRuleProviders));
+    assert!(!mutates(&Request::GetProxyProviders));
+    assert!(mutates(&Request::RunCoreGc));
+    assert!(mutates(&Request::HealthcheckProxyProvider {
+        name: "p".into()
+    }));
 }
 
 #[tokio::test(start_paused = true)]
