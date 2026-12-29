@@ -3,7 +3,7 @@
 
 mod bypass;
 mod wininet;
-pub use bypass::normalize_bypass;
+pub use bypass::{bypass_for_write, normalize_bypass};
 pub use wininet::WinInet;
 
 use std::{
@@ -28,6 +28,29 @@ pub trait WinInetBackend {
     /// # Errors
     /// Propagates setting or notification failures.
     fn apply(&mut self, connection: Option<&str>, settings: &ProxySettings) -> Result<()>;
+
+    /// Undo only the fields that differ between the rechecked snapshot and
+    /// the rollback target. In-memory backends can apply the merged snapshot.
+    /// Native adapters must omit unchanged fields that would be reinterpreted.
+    ///
+    /// # Errors
+    /// Propagates setting or notification failures.
+    fn apply_changes(
+        &mut self,
+        connection: Option<&str>,
+        _current: &ProxySettings,
+        target: &ProxySettings,
+    ) -> Result<()> {
+        self.apply(connection, target)
+    }
+}
+
+// Only new, as-yet unverified writes may need a selective rollback. Absence
+// means ordinary exact ownership, including every legacy journal (W-024).
+#[derive(Clone, Serialize, Deserialize)]
+enum Unverified {
+    AwaitingReadback,
+    Mismatch(ProxySettings),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,12 +66,38 @@ struct ProxyJournal {
     // between writing the pending journal and calling InternetSetOption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replacing: Option<ProxySettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unverified: Option<Unverified>,
     state: ProxyOwnership,
 }
 
 impl ProxyJournal {
     fn matches_endpoint(&self, live: &ProxySettings) -> bool {
         live == &self.intended || self.replacing.as_ref() == Some(live)
+    }
+
+    fn rollback_target(&self, observed: &ProxySettings) -> Result<ProxySettings> {
+        // WinINet supplies no provenance for a differing field. Preserve it
+        // literally even if it looks like an OS rewrite of the intended value.
+        let mut target = bypass::for_write(self.previous.clone())?;
+        if observed.flags != self.intended.flags {
+            target.flags = observed.flags;
+        }
+        if observed.bypass != self.intended.bypass {
+            target.bypass.clone_from(&observed.bypass);
+        }
+        if observed.auto_config_url != self.intended.auto_config_url {
+            target.auto_config_url.clone_from(&observed.auto_config_url);
+        }
+        Ok(target)
+    }
+
+    // Even after removing our endpoint, an ambiguous field may belong to
+    // another writer. Automatic retries must not overwrite it on the next tick.
+    fn preserved_edit(&self) -> bool {
+        matches!(&self.unverified, Some(Unverified::Mismatch(first))
+            if first.server.is_some() && first.server == self.intended.server
+                && !self.matches_endpoint(first) && first != &self.previous)
     }
 
     fn save(&self, path: &Path) -> Result<()> {
@@ -69,6 +118,7 @@ pub struct SystemProxyManager<B: WinInetBackend> {
     entry: Option<ProxyJournal>,
     state: ProxyOwnership,
     restore_on_drop: bool,
+    preserved_edit: bool,
 }
 
 impl<B: WinInetBackend> SystemProxyManager<B> {
@@ -88,6 +138,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
             Ok(file) => {
                 let record: ProxyJournal = serde_json::from_reader(file)?;
                 if record.connection != connection
+                    || (record.state == ProxyOwnership::Owned && record.unverified.is_some())
                     || !matches!(
                         record.state,
                         ProxyOwnership::Pending
@@ -112,12 +163,20 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
             entry,
             state,
             restore_on_drop: false,
+            preserved_edit: false,
         })
     }
 
     #[must_use]
     pub fn ownership(&self) -> ProxyOwnership {
         self.state
+    }
+
+    /// A failed commit encountered a different writer or rolled back around
+    /// ambiguous fields. Require explicit user consent before taking over again.
+    #[must_use]
+    pub fn requires_confirmation(&self) -> bool {
+        self.state == ProxyOwnership::ExternallyChanged || self.preserved_edit
     }
 
     fn current(&self) -> Result<ProxySettings> {
@@ -163,6 +222,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
             previous: self.current()?,
             intended,
             replacing: None,
+            unverified: Some(Unverified::AwaitingReadback),
             state: ProxyOwnership::Pending,
         })
     }
@@ -185,6 +245,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
             connection: self.connection.clone(),
             previous: entry.previous.clone(),
             replacing: Some(entry.intended.clone()),
+            unverified: Some(Unverified::AwaitingReadback),
             intended,
             state: ProxyOwnership::Pending,
         })
@@ -204,8 +265,8 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
             normalize_bypass(previous)?;
         }
         entry.save(&self.path)?;
+        self.preserved_edit = false;
         self.state = entry.state;
-        self.entry = Some(entry.clone());
         // We haven't written anything yet. Even an exact match with our intended
         // settings at this point belongs to another writer.
         match self.current() {
@@ -217,6 +278,11 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
             Err(error) => {
                 if entry.replacing.is_none() {
                     self.relinquish(ProxyOwnership::Unowned)?;
+                } else if let Some(original) = &self.entry {
+                    // No native call was made. Reinstate exact ownership of the
+                    // old transaction instead of authorizing a selective undo.
+                    original.save(&self.path)?;
+                    self.state = original.state;
                 }
                 return Err(error);
             }
@@ -224,14 +290,18 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         let result = (|| {
             self.backend
                 .apply(self.connection.as_deref(), &entry.intended)?;
-            if self.current()? != entry.intended {
+            let actual = self.current()?;
+            if actual != entry.intended {
+                entry.unverified = Some(Unverified::Mismatch(actual));
                 return Err(Error::Verification("proxy apply"));
             }
+            entry.unverified = None;
             entry.state = ProxyOwnership::Owned;
             entry.replacing = None;
             entry.save(&self.path)
         })();
         if let Err(error) = result {
+            self.entry = Some(entry);
             self.recover()?;
             return Err(error);
         }
@@ -261,7 +331,7 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
     }
 
     /// Recover as in [`Self::recover`], persisting the caller's decision to stop
-    /// automatic takeover before discarding evidence of an outside edit.
+    /// automatic takeover before discarding evidence of a possible outside edit.
     ///
     /// # Errors
     /// Also leaves `RestorePending` if recording the outside edit fails.
@@ -277,8 +347,9 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         self.state = ProxyOwnership::RestorePending;
         entry.state = self.state;
         entry.save(&self.path)?;
-        let outcome = Self::restore_snapshot(&mut self.backend, entry, retry)?;
-        if outcome == ProxyOwnership::ExternallyChanged {
+        let outcome = Self::restore_snapshot(&mut self.backend, entry, retry, &self.path)?;
+        self.preserved_edit = entry.preserved_edit();
+        if outcome == ProxyOwnership::ExternallyChanged || self.preserved_edit {
             record()?;
         }
         Ok(self.relinquish(outcome)?)
@@ -286,8 +357,9 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
 
     fn restore_snapshot(
         backend: &mut B,
-        entry: &ProxyJournal,
+        entry: &mut ProxyJournal,
         retry: bool,
+        path: &Path,
     ) -> Result<ProxyOwnership> {
         let connection = entry.connection.as_deref();
         let current = backend.query(connection)?;
@@ -300,19 +372,73 @@ impl<B: WinInetBackend> SystemProxyManager<B> {
         if retry && restore.as_ref().is_ok_and(|target| target == &current) {
             return Ok(ProxyOwnership::Unowned);
         }
-        if !entry.matches_endpoint(&current) {
+        if let Some(Unverified::Mismatch(first)) = &entry.unverified
+            && first != &current
+        {
+            // A later, different snapshot is evidence of a subsequent writer,
+            // unless our selective restore succeeded before a crash or error.
+            if retry
+                && entry
+                    .rollback_target(first)
+                    .is_ok_and(|target| target == current)
+            {
+                return Ok(ProxyOwnership::Unowned);
+            }
             return Ok(ProxyOwnership::ExternallyChanged);
+        }
+        if !entry.matches_endpoint(&current) {
+            if entry.unverified.is_some()
+                && entry.intended.server.is_some()
+                && current.server == entry.intended.server
+            {
+                return Self::rollback_unverified(backend, entry, &current, path);
+            }
+            return Ok(ProxyOwnership::ExternallyChanged);
+        }
+        if entry.unverified.is_some() {
+            // Recovery itself may be the first successful read after apply.
+            // From this exact observation onward, a later edit is external.
+            entry.unverified = None;
+            entry.save(path)?;
         }
         let restore = restore?;
         backend.apply(connection, &restore)?;
         let actual = backend.query(connection)?;
         if actual == restore || actual == entry.previous {
             Ok(ProxyOwnership::Unowned)
-        } else if !entry.matches_endpoint(&actual) {
-            Ok(ProxyOwnership::ExternallyChanged)
-        } else {
+        } else if entry.matches_endpoint(&actual)
+            || (actual.server == current.server && actual.server != restore.server)
+        {
             Err(Error::Verification("proxy restore"))
+        } else {
+            Ok(ProxyOwnership::ExternallyChanged)
         }
+    }
+
+    fn rollback_unverified(
+        backend: &mut B,
+        entry: &mut ProxyJournal,
+        current: &ProxySettings,
+        path: &Path,
+    ) -> Result<ProxyOwnership> {
+        if matches!(entry.unverified, Some(Unverified::AwaitingReadback)) {
+            // A crash, failed notification or failed first query can leave the
+            // first observation to recovery. Pin it before attempting any undo.
+            entry.unverified = Some(Unverified::Mismatch(current.clone()));
+            entry.save(path)?;
+        }
+        let target = entry.rollback_target(current)?;
+        let connection = entry.connection.as_deref();
+        if backend.query(connection)? != *current {
+            return Err(Error::Conflict("proxy changed during rollback"));
+        }
+        if *current != target {
+            backend.apply_changes(connection, current, &target)?;
+            if backend.query(connection)? != target {
+                return Err(Error::Verification("proxy rollback"));
+            }
+        }
+        Ok(ProxyOwnership::Unowned)
     }
 
     /// Call on shutdown or loss of core so errors can be reported and retried.

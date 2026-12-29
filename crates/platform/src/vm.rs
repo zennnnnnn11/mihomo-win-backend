@@ -28,7 +28,7 @@ use crate::{
     paths::{self, ProtectedDirectory},
     pipe::{self, SessionPolicy},
     process::{self, LaunchOptions},
-    proxy::{SystemProxyManager, WinInet, WinInetBackend, normalize_bypass},
+    proxy::{SystemProxyManager, WinInet, WinInetBackend, bypass_for_write},
     single_instance::SingleInstance,
     status::{FirewallRuleState, ProxyOwnership, ProxySettings, StartupApproval},
 };
@@ -344,9 +344,7 @@ fn wininet_fixture() -> Result<(SystemProxyManager<WinInet>, ProxySettings)> {
         return Err(Error::Conflict("recovered previous VM test, rerun"));
     }
     let initial = WinInet.query(None)?;
-    if let Some(value) = initial.bypass.as_deref()
-        && normalize_bypass(value)? != value
-    {
+    if bypass_for_write(initial.bypass.as_deref())?.as_deref() != initial.bypass.as_deref() {
         return Err(Error::Conflict("VM bypass cannot be replayed verbatim"));
     }
     Ok((manager, initial))
@@ -398,6 +396,58 @@ fn wininet_ipv6_and_trailing_slash_bypass_round_trip() -> Result<()> {
     );
     assert_eq!(manager.status()?.ownership, ProxyOwnership::Owned);
     assert_eq!(manager.disable()?, ProxyOwnership::Unowned);
+    assert_eq!(WinInet.query(None)?, initial);
+    Ok(())
+}
+
+#[test]
+#[ignore = "changes WinINet LAN proxy; run inside Hyper-V VM with MIHOMO_VM_OS_TESTS=1"]
+fn wininet_bypass_separators_and_null_round_trip() -> Result<()> {
+    assert_eq!(std::env::var("MIHOMO_VM_OS_TESTS").as_deref(), Ok("1"));
+    let (mut manager, initial) = wininet_fixture()?;
+    let settings = |bypass: Option<&str>| ProxySettings {
+        flags: 3,
+        server: Some("127.0.0.1:17890".into()),
+        bypass: bypass.map(str::to_owned),
+        auto_config_url: initial.auto_config_url.clone(),
+    };
+    manager.enable(settings(Some(" ,;; ")))?;
+    assert_eq!(WinInet.query(None)?, settings(None));
+    for (input, expected) in [
+        (
+            ";localhost, 127.0.0.1;;<local>;",
+            Some("localhost;127.0.0.1;<local>"),
+        ),
+        ("", None),
+        (
+            "foo\r\nbar\t::1\u{b}a\u{c}b\u{a0}c\u{3000}d/",
+            Some("foo;bar;[::1];a;b;c;d"),
+        ),
+        (
+            "LocalHost;LocalHost;<LOCAL>;<-loopback>",
+            Some("LocalHost;LocalHost;<LOCAL>;<-loopback>"),
+        ),
+        (";;,", None),
+    ] {
+        manager.replace_owned(settings(Some(input)))?;
+        assert_eq!(manager.status()?.ownership, ProxyOwnership::Owned);
+        assert_eq!(WinInet.query(None)?, settings(expected));
+    }
+    for bad in ["x\x01", "x\x1f", "x\x7f", "x\u{85}"] {
+        assert!(matches!(
+            manager.replace_owned(settings(Some(bad))),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(WinInet.query(None)?, settings(None));
+    }
+    // Exercise the selective native rollback with the original bypass and
+    // PAC already in place. The real manager still guards the test endpoint.
+    let current = settings(initial.bypass.as_deref());
+    manager.replace_owned(current.clone())?;
+    assert_eq!(WinInet.query(None)?, current);
+    WinInet.apply_changes(None, &current, &initial)?;
+    assert_eq!(WinInet.query(None)?, initial);
+    manager.disable()?;
     assert_eq!(WinInet.query(None)?, initial);
     Ok(())
 }

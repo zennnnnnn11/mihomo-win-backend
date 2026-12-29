@@ -3,7 +3,7 @@
 use fancy_regex::RegexBuilder;
 use serde_json::Value;
 
-use crate::{ConfigError, Result, policy::field, yaml::Mapping};
+use crate::{ConfigError, Result, yaml::Mapping};
 
 struct Checks {
     remaining: usize,
@@ -29,15 +29,12 @@ impl Checks {
     }
 
     fn filters(&mut self, item: &Value, path: &str) -> Result<()> {
-        for (key, value) in item
-            .as_object()
-            .ok_or(ConfigError::Policy("filter owner"))?
-        {
-            let normalized = field(key);
-            if matches!(normalized.as_str(), "filter" | "exclude-filter") {
+        // Policy rejected shadow keys before any regex checks.
+        for key in ["filter", "exclude-filter"] {
+            if let Some(value) = item.get(key) {
                 let raw = value.as_str().ok_or(ConfigError::Policy("filter"))?;
                 for (i, part) in raw.split('`').enumerate() {
-                    self.pattern(part, &format!("{path}.{normalized}[{i}]"))?;
+                    self.pattern(part, &format!("{path}.{key}[{i}]"))?;
                 }
             }
         }

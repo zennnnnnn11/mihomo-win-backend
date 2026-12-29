@@ -1,5 +1,5 @@
 use crate::{
-    Error, ErrorCode, PlatformError, Result,
+    Error, ErrorCode, Result,
     windows::{LoopbackStatus, ServiceStatus},
 };
 use mihomo_contract::ipc::{
@@ -40,7 +40,7 @@ impl ServiceTransport for NamedPipe {
     async fn connect(&self) -> Result<Self::Stream> {
         loop {
             match pipe::connect_service_at(&self.service, &self.name) {
-                Err(PlatformError::Windows(e)) if e.code().0 & 0xffff == 231 => {
+                Err(e) if pipe::busy(&e) => {
                     sleep(Duration::from_millis(25)).await;
                 }
                 result => return result.map_err(Error::from),

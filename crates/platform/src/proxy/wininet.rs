@@ -1,4 +1,4 @@
-use super::{WinInetBackend, normalize_bypass};
+use super::{WinInetBackend, bypass_for_write};
 use crate::{
     Error, Result,
     native::{bytes, wide},
@@ -43,12 +43,12 @@ fn pointer(value: &mut Option<Vec<u16>>) -> PWSTR {
 
 fn list(
     connection: &mut Option<Vec<u16>>,
-    fields: &mut [INTERNET_PER_CONN_OPTIONW; 4],
+    fields: &mut [INTERNET_PER_CONN_OPTIONW],
 ) -> Result<INTERNET_PER_CONN_OPTION_LISTW> {
     Ok(INTERNET_PER_CONN_OPTION_LISTW {
         dwSize: bytes::<INTERNET_PER_CONN_OPTION_LISTW>()?,
         pszConnection: pointer(connection),
-        dwOptionCount: 4,
+        dwOptionCount: fields.len().try_into()?,
         dwOptionError: 0,
         pOptions: fields.as_mut_ptr(),
     })
@@ -116,15 +116,42 @@ impl WinInetBackend for WinInet {
     }
 
     fn apply(&mut self, connection: Option<&str>, settings: &ProxySettings) -> Result<()> {
+        Self::write(connection, settings, None)
+    }
+
+    fn apply_changes(
+        &mut self,
+        connection: Option<&str>,
+        current: &ProxySettings,
+        target: &ProxySettings,
+    ) -> Result<()> {
+        Self::write(connection, target, Some(current))
+    }
+}
+
+impl WinInet {
+    fn write(
+        connection: Option<&str>,
+        settings: &ProxySettings,
+        current: Option<&ProxySettings>,
+    ) -> Result<()> {
         let mut name = connection.map(wide).transpose()?;
         let mut fields = options(INTERNET_PER_CONN_FLAGS);
         fields[0].Value.dwValue = settings.flags;
+        let include = current.map_or([true; 4], |old| {
+            [
+                old.flags != settings.flags,
+                old.server != settings.server,
+                old.bypass != settings.bypass,
+                old.auto_config_url != settings.auto_config_url,
+            ]
+        });
         // Direct callers of the native adapter can bypass SystemProxyManager.
-        let bypass = settings
-            .bypass
-            .as_deref()
-            .map(normalize_bypass)
-            .transpose()?;
+        let bypass = if include[2] {
+            bypass_for_write(settings.bypass.as_deref())?
+        } else {
+            None
+        };
         let mut strings = [
             settings.server.as_deref(),
             bypass.as_deref(),
@@ -135,7 +162,18 @@ impl WinInetBackend for WinInet {
             option.Value.pszValue =
                 pointer(value.as_mut().map_err(|_| Error::Invalid("proxy string"))?);
         }
-        let mut request = list(&mut name, &mut fields)?;
+        // Never feed an ambiguous outside field through a second native write.
+        let mut selected = 0;
+        for (index, write) in include.into_iter().enumerate() {
+            if write {
+                fields.swap(index, selected);
+                selected += 1;
+            }
+        }
+        if selected == 0 {
+            return Ok(());
+        }
+        let mut request = list(&mut name, &mut fields[..selected])?;
         // SAFETY: The list (including dwOptionError) is writable. The field
         // array and all backing UTF-16 buffers live through the synchronous set.
         unsafe {

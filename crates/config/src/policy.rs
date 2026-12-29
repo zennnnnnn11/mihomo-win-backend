@@ -1,4 +1,7 @@
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, SocketAddr},
+};
 
 use serde_json::{Value, json};
 use url::Url;
@@ -43,17 +46,58 @@ fn safe_path(path: &str, file: bool) -> bool {
 
 // Mihomo's structure decoder falls back to Go EqualFold. ASCII keys also
 // match long s and Kelvin sign. Proxy options may use underscores.
-pub(crate) fn field(key: &str) -> String {
-    key.replace('ſ', "s")
-        .replace('\u{212a}', "k")
-        .replace('_', "-")
-        .to_ascii_lowercase()
+fn field(key: &str) -> String {
+    key.chars()
+        .map(|c| match c {
+            'ſ' => 's',
+            '\u{212a}' => 'k',
+            '_' => '-',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect()
 }
 
-fn reject_local_refs(value: &Value) -> Result<()> {
+// RawConfig substructs use literal lower-case YAML tags. Check only direct
+// option names here. Domain, host and protocol maps have user-defined keys.
+fn struct_options(value: &Value) -> Result<()> {
+    if let Some(options) = value.as_object()
+        && options.keys().any(|k| field(k) != *k)
+    {
+        return Err(Denied("ambiguous section field"));
+    }
+    Ok(())
+}
+
+// Maps decoded via structure.Decode can have non-policy options with
+// protocol-specific spelling. Reject collisions and shadows at this level,
+// without folding identifiers or rewriting the map passed to the core.
+fn decoded_options(options: &Mapping, protected: &[&str]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for key in options.keys() {
+        let normalized = field(key);
+        if (normalized != *key && protected.contains(&normalized.as_str()))
+            || !seen.insert(normalized)
+        {
+            return Err(Denied("ambiguous option field"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Proxy,
+    ProxyProvider,
+    Other,
+}
+
+fn reject_local_refs(value: &Value, scope: Scope) -> Result<()> {
     match value {
-        Value::Array(items) => items.iter().try_for_each(reject_local_refs),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|v| reject_local_refs(v, Scope::Other)),
         Value::Object(map) => {
+            let wireguard = scope == Scope::Proxy && value["type"] == "wireguard";
             for (k, v) in map {
                 match field(k).as_str() {
                     "certificate"
@@ -64,18 +108,19 @@ fn reject_local_refs(value: &Value) -> Result<()> {
                     | "ca-file"
                     | "cert-file"
                     | "key-file"
+                    | "file-path"
                     | "ech-key"
                     | "state-dir"
                     | "planet"
                     | "custom-certificates"
                     | "custom-certifactes" => return Err(Denied("local file reference")),
-                    // WireGuard uses an inline key. SSH can read a private key from disk.
-                    "private-key"
-                        if map.get("type").and_then(Value::as_str) != Some("wireguard") =>
-                    {
+                    // Only the actual WireGuard node has an inline key. A nested
+                    // map cannot grant itself the exemption by setting "type".
+                    "private-key" if !wireguard || k != "private-key" => {
                         return Err(Denied("private-key"));
                     }
-                    _ => reject_local_refs(v)?,
+                    "payload" if scope == Scope::ProxyProvider => nodes(v, Scope::Proxy)?,
+                    _ => reject_local_refs(v, Scope::Other)?,
                 }
             }
             Ok(())
@@ -84,16 +129,37 @@ fn reject_local_refs(value: &Value) -> Result<()> {
     }
 }
 
-fn providers(value: &Value, policy: Policy) -> Result<()> {
+fn nodes(value: &Value, scope: Scope) -> Result<()> {
+    // YAML null represents an absent slice (e.g. a provider-only profile).
+    if value.is_null() {
+        return Ok(());
+    }
+    for node in value.as_array().ok_or(Denied("node list"))? {
+        let options = node.as_object().ok_or(Denied("node"))?;
+        decoded_options(options, &["name", "type", "filter", "exclude-filter"])?;
+        reject_local_refs(node, scope)?;
+    }
+    Ok(())
+}
+
+fn providers(value: &Value, policy: Policy, scope: Scope) -> Result<()> {
     let providers = value.as_object().ok_or(Denied("providers"))?;
     for provider in providers.values() {
         let options = provider.as_object().ok_or(Denied("provider"))?;
-        for key in options.keys() {
-            let normalized = field(key);
-            if matches!(normalized.as_str(), "type" | "path" | "url") && normalized != *key {
-                return Err(Denied("ambiguous provider field"));
-            }
-        }
+        decoded_options(
+            options,
+            &[
+                "type",
+                "path",
+                "url",
+                "behavior",
+                "payload",
+                "format",
+                "path-in-bundle",
+                "filter",
+                "exclude-filter",
+            ],
+        )?;
         let file = match provider["type"].as_str() {
             Some("file") if policy.allow_file_providers => true,
             Some("http") => {
@@ -116,7 +182,7 @@ fn providers(value: &Value, policy: Policy) -> Result<()> {
         {
             return Err(Denied("provider.path"));
         }
-        reject_local_refs(provider)?;
+        reject_local_refs(provider, scope)?;
     }
     Ok(())
 }
@@ -303,8 +369,26 @@ pub(crate) fn enforce(root: &mut Mapping, policy: Policy) -> Result<()> {
     });
     for (key, value) in root.iter() {
         match key.as_str() {
-            "proxy-providers" | "rule-providers" => providers(value, policy)?,
-            "proxies" | "proxy-groups" => reject_local_refs(value)?,
+            "proxy-providers" => providers(value, policy, Scope::ProxyProvider)?,
+            "rule-providers" => providers(value, policy, Scope::Other)?,
+            "proxies" => nodes(value, Scope::Proxy)?,
+            "proxy-groups" => nodes(value, Scope::Other)?,
+            "tunnels" => {
+                if let Some(tunnels) = value.as_array() {
+                    tunnels.iter().try_for_each(struct_options)?;
+                }
+            }
+            "tun" | "dns" | "ntp" | "profile" | "sniffer" | "experimental" => {
+                struct_options(value)?;
+                if key == "dns" {
+                    struct_options(&value["fallback-filter"])?;
+                }
+                if key == "sniffer"
+                    && let Some(protocols) = value["sniff"].as_object()
+                {
+                    protocols.values().try_for_each(struct_options)?;
+                }
+            }
             "tls" | "geox-url" => return Err(Denied("tls/geox-url")),
             k if !allowed(k) => return Err(Denied("unsupported top-level key")),
             _ => {}

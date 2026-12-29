@@ -215,9 +215,7 @@ impl Client {
         let pipe = loop {
             match pipe::connect_service_at(&f.name, &f.pipe) {
                 Ok(c) => break c,
-                Err(mihomo_platform::Error::Windows(e))
-                    if e.code().0 & 0xffff == 231 && begin.elapsed() < FRAME_TIMEOUT =>
-                {
+                Err(e) if pipe::busy(&e) && begin.elapsed() < FRAME_TIMEOUT => {
                     sleep(Duration::from_millis(25)).await;
                 }
                 Err(e) => return Err(e.into()),

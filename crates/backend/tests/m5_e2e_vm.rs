@@ -353,9 +353,7 @@ impl Guest {
         let start = Instant::now();
         let mut io = loop {
             match pipe::connect_service_at(&c.service_name, &c.pipe_name) {
-                Err(mihomo_platform::Error::Windows(e))
-                    if e.code().0 & 0xffff == 231 && start.elapsed() < FRAME_TIMEOUT =>
-                {
+                Err(e) if pipe::busy(&e) && start.elapsed() < FRAME_TIMEOUT => {
                     sleep(Duration::from_millis(25)).await;
                 }
                 result => break result?,
@@ -377,9 +375,7 @@ impl Guest {
         frame.extend_from_slice(payload);
         io.write_all(&frame).await?;
         match timeout(FRAME_TIMEOUT, io.read_u8()).await? {
-            Err(e)
-                if e.kind() == std::io::ErrorKind::UnexpectedEof
-                    || matches!(e.raw_os_error(), Some(109 | 232 | 233)) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof || pipe::disconnected(&e) => {}
             other => return Err(format!("traversal frame did not close pipe {other:?}").into()),
         }
         assert_eq!(pid(b.service_status().await?)?, before);

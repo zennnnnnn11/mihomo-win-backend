@@ -516,6 +516,112 @@ fn service_rechecks_raw_input() -> Result<()> {
 }
 
 #[test]
+fn shadows_fail_after_merging_at_both_trust_boundaries() -> Result<()> {
+    let pipe = ControllerInjection::named_pipe()?;
+    for fragment in [
+        "tun: {File-Descriptor: 4}",
+        "tun: {file_deſcriptor: 4}",
+        "tun: {Enable: true, enable: false}",
+        "tun: {ſtac\u{212a}: system}",
+        "tun: {MTU: 0}",
+        "tun: {DNS_Hijack: []}",
+        "tun: {strict_route: true}",
+        "x-opt: &opt {Auto-Route: true}\ntun: {<<: *opt}",
+        "ntp: {Write-To-System: true}",
+        "ntp: {write_to_ſystem: true}",
+        "profile: {Store_Selected: true}",
+        "profile: {store-fake-ip: false, ſtore-fake-ip: true}",
+        "sniffer: {sniff: {HTTP: {Override_Destination: true}}}",
+        "tunnels: [{Address: '127.0.0.1:8080'}]",
+        "geo_auto_update: true",
+        "Proxy_Groups: []",
+        "Tun: {enable: true}",
+        "proxies: [{Type: ssh, type: wireguard, private-key: value}]",
+        "proxies: [{type: wireguard, private_\u{212a}ey: value}]",
+        "proxies: [{type: ssh, options: {type: wireguard, private-key: path}}]",
+        "proxies: [{type: direct, option: {Client_\u{212a}ey: key}}]",
+        "proxies: [{type: direct, skip-cert-verify: true, Skip_Cert_Verify: false}]",
+        "proxy-groups: [{type: select, Filter: ok}]",
+        "proxy-groups: [{type: select, Exclude_Filter: ok}]",
+        "proxy-groups: [{Exclude-Filter: 'ok`['}]",
+        "proxy-groups: [{type: wireguard, private-key: path}]",
+        "proxy-providers: {p: {type: inline, file_path: secret}}",
+        "proxy-providers: {p: {type: inline, Payload: []}}",
+        "proxy-providers: {p: {type: inline, payload: [{type: wireguard, Type: ssh}]}}",
+        "proxy-providers: {p: {type: inline, override: {ca_file: path}}}",
+        "proxy-providers: {p: {type: inline, Filter: ok}}",
+        "rule-providers: {r: {type: inline, Behavior: classical, payload: ['DOMAIN-REGEX,[']}}",
+        "rule-providers: {r: {type: inline, behavior: classical, Payload: ['DOMAIN-REGEX,[']}}",
+    ]
+    .into_iter()
+    .map(|s| format!("dns: {{nameserver: [1.1.1.1]}}\n{s}"))
+    .chain(
+        [
+            "Nameserver: [system]",
+            "nameſerver: [system]",
+            "default_nameserver: [system]",
+            "Enable: false",
+            "fallback-filter: {GeoIP: true}",
+        ]
+        .map(|s| format!("dns: {{nameserver: [1.1.1.1], {s}}}")),
+    ) {
+        let bytes = fragment.as_bytes();
+        for result in [
+            compile(bytes, &settings(), None),
+            compile(b"{}", &settings(), Some(bytes)),
+            compile_for_service(bytes, &pipe, Policy::default()),
+        ] {
+            assert!(matches!(result, Err(ConfigError::Policy(_))), "{fragment}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn option_checks_preserve_data_keys_and_protocol_spelling() -> Result<()> {
+    let raw = br"
+hosts: {My_Host: 127.0.0.1}
+dns:
+  nameserver: [1.1.1.1]
+  nameserver-policy: {Example_COM: [9.9.9.9]}
+profile: {store-selected: true, store-fake-ip: false}
+sniffer: {sniff: {HTTP: {ports: [80]}}}
+proxies:
+  - {name: A, type: vmess, alterId: 0, skip_cert_verify: false, ws-opts: {headers: {Host: example.com, X_Test: value}}}
+  - &wg {name: B, type: wireguard, private-key: inline}
+proxy-providers:
+  My_Group: {type: inline, payload: [*wg]}
+  my-group: {type: http, url: 'https://example.org', header: {User-Agent: [agent]}}
+proxy-groups: [{type: select, name: My_Group, proxies: [A, B]}]
+sub-rules: {MY_Rules: ['MATCH,DIRECT']}
+";
+    let candidate = compile(raw, &settings(), None)?;
+    let service = compile_for_service(
+        candidate.as_bytes(),
+        &ControllerInjection::named_pipe()?,
+        Policy::default(),
+    )?;
+    let input = yaml::parse(raw)?;
+    let result = yaml::parse(service.as_bytes())?;
+    for key in [
+        "hosts",
+        "profile",
+        "sniffer",
+        "proxies",
+        "proxy-providers",
+        "proxy-groups",
+        "sub-rules",
+    ] {
+        assert_eq!(result[key], input[key]);
+    }
+    assert_eq!(
+        result["dns"]["nameserver-policy"],
+        input["dns"]["nameserver-policy"]
+    );
+    Ok(())
+}
+
+#[test]
 fn privileged_paths_are_confined() {
     let allow = Policy {
         allow_file_providers: true,
@@ -570,7 +676,7 @@ sub-rules: {list: ['PROCESS-NAME-REGEX,foo.*,DIRECT']}
     assert!(compile(valid, &settings(), None).is_ok());
     for bad in [
         "proxy-groups: [{filter: '(foo`bar)'}]",
-        "proxy-groups: [{Exclude-Filter: 'ok`['}]",
+        "proxy-groups: [{exclude-filter: 'ok`['}]",
         "proxy-providers: {p: {type: inline, filter: '['}}",
         "proxy-providers: {p: {type: inline, exclude-filter: 'x('}}",
         "rules: ['DOMAIN-REGEX,[,DIRECT']",

@@ -21,40 +21,38 @@ fn bare_ipv6(token: &str) -> bool {
     address.parse::<Ipv6Addr>().is_ok()
 }
 
-/// Prepare a semicolon-delimited bypass list for a per-connection write (W-024).
+/// Prepare a semicolon-delimited bypass preference (W-024, W-029).
 /// Keep opaque patterns, order, duplicates and IPv6 spelling. Never use this
 /// to decide whether a live snapshot still belongs to us.
 ///
 /// # Errors
-/// Rejects embedded NULs and lists exceeding the preference byte limit
-/// before or after adding brackets.
+/// Rejects controls other than ASCII whitespace and lists exceeding the
+/// preference byte limit before or after adding brackets.
 pub fn normalize_bypass(value: &str) -> Result<Cow<'_, str>> {
-    if value.len() > MAX_BYPASS_BYTES || value.contains('\0') {
+    // U+0085 is Unicode whitespace but WinINet rejects it as a C1 control.
+    // Rust's ASCII whitespace predicate would exclude vertical tab.
+    if value.len() > MAX_BYPASS_BYTES
+        || value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t'..='\r'))
+    {
         return Err(Error::Invalid("proxy bypass list"));
     }
-    if !value.contains([':', '/']) {
-        return Ok(Cow::Borrowed(value));
-    }
     let mut result = String::with_capacity(value.len());
-    let mut first = true;
-    for raw in value.split(';') {
-        let trimmed = raw.trim();
-        let token = trimmed.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
-        if token.is_empty() && !trimmed.is_empty() {
-            continue; // A slash-only entry has no host.
+    for raw in value.split(|c: char| matches!(c, ';' | ',') || c.is_whitespace()) {
+        let token = raw.trim_end_matches('/');
+        if token.is_empty() {
+            continue;
         }
-        if !first {
+        if !result.is_empty() {
             result.push(';');
         }
-        first = false;
-        if bare_ipv6(token) {
+        if token.contains(':') && bare_ipv6(token) {
             result.push('[');
             result.push_str(token);
             result.push(']');
-        } else if token != trimmed {
-            result.push_str(token);
         } else {
-            result.push_str(raw);
+            result.push_str(token);
         }
     }
     if result.len() > MAX_BYPASS_BYTES {
@@ -67,11 +65,22 @@ pub fn normalize_bypass(value: &str) -> Result<Cow<'_, str>> {
     })
 }
 
+/// `WinINet` returns NULL for an empty list. Only collapse empties on the write side.
+///
+/// # Errors
+/// Rejects invalid preferences as in [`normalize_bypass`].
+pub fn bypass_for_write(value: Option<&str>) -> Result<Option<Cow<'_, str>>> {
+    Ok(value
+        .map(normalize_bypass)
+        .transpose()?
+        .filter(|s| !s.is_empty()))
+}
+
 pub(super) fn for_write(mut settings: ProxySettings) -> Result<ProxySettings> {
-    if let Some(bypass) = &mut settings.bypass
-        && let Cow::Owned(normalized) = normalize_bypass(bypass)?
-    {
-        *bypass = normalized;
+    match bypass_for_write(settings.bypass.as_deref())? {
+        Some(Cow::Borrowed(_)) => (),
+        Some(Cow::Owned(value)) => settings.bypass = Some(value),
+        None => settings.bypass = None,
     }
     Ok(settings)
 }
@@ -103,6 +112,18 @@ mod tests {
             ),
             ("/", ""),
             ("", ""),
+            (
+                " ;*.例子.test;;EXAMPLE;EXAMPLE;",
+                "*.例子.test;EXAMPLE;EXAMPLE",
+            ),
+            (
+                "LocalHost,127.0.0.1, <LOCAL>;<-loopback>",
+                "LocalHost;127.0.0.1;<LOCAL>;<-loopback>",
+            ),
+            (
+                "; ,\t::1/\r\n,FE80::A%4;\u{3000}a/ b;;",
+                "[::1];[FE80::A%4];a;b",
+            ),
         ] {
             let actual = normalize_bypass(input)?;
             assert_eq!(actual, expected);
@@ -113,10 +134,28 @@ mod tests {
             "[::1];[fe80::1%4]:8080;host:80;127.0.0.1:1234",
             "2001:db8::/32;https://host/path;http://[::1]:80",
             "foo::bar;::xyz;fe80::1%;fe80::1%a%b;fe80::1%eth0:80",
-            " ;*.例子.test;;EXAMPLE;EXAMPLE;",
         ] {
             assert_eq!(normalize_bypass(opaque)?, opaque);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn delimiters_and_controls_follow_the_wininet_write_contract() -> Result<()> {
+        for separator in [
+            ';', ',', ' ', '\t', '\r', '\n', '\u{b}', '\u{c}', '\u{a0}', '\u{3000}',
+        ] {
+            let raw = format!("{separator}foo{separator}{separator}bar{separator}");
+            assert_eq!(normalize_bypass(&raw)?, "foo;bar");
+            assert_eq!(bypass_for_write(Some(&format!("/{separator};,///")))?, None);
+        }
+        for c in ('\0'..='\u{1f}').chain('\u{7f}'..='\u{9f}') {
+            if !matches!(c, '\t'..='\r') {
+                assert!(normalize_bypass(&format!("a;{c};b")).is_err());
+            }
+        }
+        assert_eq!(bypass_for_write(Some(""))?, None);
+        assert_eq!(bypass_for_write(None)?, None);
         Ok(())
     }
 

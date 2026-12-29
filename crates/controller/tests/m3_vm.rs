@@ -38,9 +38,7 @@ impl Connector for ChildPipe {
         loop {
             match pipe::connect_child(&self.name, &self.child) {
                 Ok(pipe) => return Ok(pipe),
-                Err(mihomo_platform::Error::Windows(err))
-                    if matches!(err.code().0 & 0xffff, 2 | 231) =>
-                {
+                Err(err) if pipe::not_ready(&err) => {
                     if self
                         .child
                         .wait(Duration::ZERO)

@@ -39,6 +39,7 @@ rules: ['MATCH,choice']
 struct Inet {
     history: Arc<Mutex<Vec<ProxySettings>>>,
     before_write: Option<Arc<dyn Fn() -> mihomo_platform::Result<()> + Send + Sync>>,
+    rewrite_once: Arc<Mutex<Option<String>>>,
 }
 
 impl Inet {
@@ -51,6 +52,7 @@ impl Inet {
                 auto_config_url: Some("https://corp/pac".into()),
             }])),
             before_write: None,
+            rewrite_once: Arc::default(),
         }
     }
     fn current(&self) -> ProxySettings {
@@ -66,7 +68,11 @@ impl WinInetBackend for Inet {
         if let Some(before) = &self.before_write {
             before()?;
         }
-        self.history.lock().unwrap().push(v.clone());
+        let mut live = v.clone();
+        if let Some(rewrite) = self.rewrite_once.lock().unwrap().take() {
+            live.bypass = Some(rewrite);
+        }
+        self.history.lock().unwrap().push(live);
         Ok(())
     }
 }
@@ -345,7 +351,7 @@ async fn bypass_edits_and_legacy_preferences_match_the_verified_proxy() -> Resul
     let b = f.open().await;
     let path = f.config.data_dir.join("backend-state.json");
     let mut legacy = b.settings()?;
-    legacy.system_proxy_bypass = "localhost;::1;corp/;/;<local>".into();
+    legacy.system_proxy_bypass = ",localhost;\u{3000}::1,corp/;/;\t<local>;;".into();
     std::fs::write(&path, serde_json::to_vec(&legacy)?)?;
     let expected = "localhost;[::1];corp;<local>";
     assert_eq!(b.settings()?.system_proxy_bypass, expected);
@@ -363,7 +369,11 @@ async fn bypass_edits_and_legacy_preferences_match_the_verified_proxy() -> Resul
         edited.system_proxy_bypass
     );
     assert_eq!(f.inet.current(), status.current);
-    for invalid in ["bad\0".to_owned(), format!("{};::1", "x".repeat(32_763))] {
+    for invalid in [
+        "bad\0".to_owned(),
+        "bad\u{85}".to_owned(),
+        format!("{};::1", "x".repeat(32_763)),
+    ] {
         assert!(matches!(
             b.update_settings(|_, bypass| *bypass = invalid),
             Err(Error::InvalidBypass)
@@ -390,6 +400,52 @@ async fn an_unwritable_legacy_bypass_can_still_be_corrected() -> Result<()> {
     assert!(matches!(b.settings(), Err(Error::InvalidBypass)));
     b.update_settings(|_, bypass| *bypass = "::1".into())?;
     assert_eq!(b.settings()?.system_proxy_bypass, "[::1]");
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_preference_compares_as_null_and_reconciles_without_rewriting() -> Result<()> {
+    let f = Fixture::new();
+    let before = f.inet.current();
+    let mut b = f.open().await;
+    b.import_profile(&name(), "Work", RAW)?;
+    b.start_profile(&name()).await?;
+    let s = b.update_settings(|_, bypass| *bypass = ";; /\t,\u{a0}".into())?;
+    assert_eq!(s.system_proxy_bypass, "");
+    let status = b.enable_system_proxy().await?;
+    assert_eq!(status.current.bypass, None);
+    assert_eq!(status.ownership, ProxyOwnership::Owned);
+    assert_eq!(b.settings()?.system_proxy_bypass, "");
+    // An equivalent write must skip even the listener probe.
+    Arc::get_mut(&mut b.data).unwrap().verify_listener = |_| Err(Error::NoListener);
+    b.data.apply(&name(), false)?;
+    assert_eq!(f.inet.history.lock().unwrap().len(), 2);
+    b.disable_system_proxy()?;
+    assert_eq!(f.inet.current(), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_replacement_cannot_reclaim_an_ambiguous_bypass_on_the_next_probe() -> Result<()> {
+    let f = Fixture::new();
+    let before = f.inet.current();
+    let b = f.start().await;
+    b.update_settings(|_, bypass| *bypass = "new".into())?;
+    *f.inet.rewrite_once.lock().unwrap() = Some("ambiguous".into());
+    assert!(b.data.apply(&name(), false).is_err());
+    let rolled_back = ProxySettings {
+        bypass: Some("ambiguous".into()),
+        ..before
+    };
+    assert_eq!(f.inet.current(), rolled_back);
+    assert_eq!(b.data.ownership()?, ProxyOwnership::Unowned);
+    assert!(!b.settings()?.system_proxy_enabled);
+    b.data.apply(&name(), false)?;
+    assert_eq!(f.inet.current(), rolled_back);
+    b.enable_system_proxy().await?;
+    assert_eq!(f.inet.current().bypass.as_deref(), Some("new"));
+    b.disable_system_proxy()?;
+    assert_eq!(f.inet.current(), rolled_back);
     Ok(())
 }
 

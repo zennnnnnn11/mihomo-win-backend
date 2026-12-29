@@ -54,11 +54,17 @@ pub fn disconnected(error: &io::Error) -> bool {
     )
 }
 
+/// The service is listening but all instances are in use.
+#[must_use]
+pub fn busy(error: &Error) -> bool {
+    matches!(error, Error::Windows(e) if e.code() == ERROR_PIPE_BUSY.to_hresult())
+}
+
 /// Retry only transient opens while the child brings up its controller.
 #[must_use]
 pub fn not_ready(error: &Error) -> bool {
-    matches!(error, Error::Windows(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult()
-        || e.code() == ERROR_PIPE_BUSY.to_hresult())
+    busy(error)
+        || matches!(error, Error::Windows(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult())
 }
 
 /// # Errors
@@ -287,14 +293,20 @@ mod tests {
             )));
         }
         for code in [ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_ACCESS_DENIED] {
-            let error = windows::core::Error::from_hresult(code.to_hresult());
-            assert_eq!(not_ready(&error.into()), code != ERROR_ACCESS_DENIED);
+            let error = Error::Windows(windows::core::Error::from_hresult(code.to_hresult()));
+            assert_eq!(busy(&error), code == ERROR_PIPE_BUSY);
+            assert_eq!(not_ready(&error), code != ERROR_ACCESS_DENIED);
             assert!(!disconnected(&io::Error::from_raw_os_error(
                 code.0.cast_signed()
             )));
         }
         assert!(!disconnected(&io::Error::other("disconnected")));
         assert!(!not_ready(&Error::Denied("controller PID")));
+        // Same status bits, different facility.
+        let other = windows::core::HRESULT(ERROR_PIPE_BUSY.to_hresult().0 ^ (1 << 16));
+        let error = Error::Windows(windows::core::Error::from_hresult(other));
+        assert!(!busy(&error));
+        assert!(!not_ready(&error));
     }
 
     #[test]

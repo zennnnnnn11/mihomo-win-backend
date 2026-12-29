@@ -7,7 +7,7 @@ use crate::{
 use mihomo_config::{ProfileStore, write_atomic};
 use mihomo_platform::{
     paths, pipe,
-    proxy::{SystemProxyManager, normalize_bypass},
+    proxy::{SystemProxyManager, bypass_for_write, normalize_bypass},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -311,7 +311,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
         let intended = ProxySettings {
             flags: 3, // PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
             server: Some(format!("127.0.0.1:{port}")),
-            bypass: Some(s.system_proxy_bypass.clone()),
+            bypass: bypass_for_write(Some(&s.system_proxy_bypass))?.map(Cow::into_owned),
             auto_config_url: status.current.auto_config_url.clone(),
         };
         if explicit || status.ownership != ProxyOwnership::Owned || status.current != intended {
@@ -325,7 +325,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
         } else {
             manager.enable(intended)
         };
-        if manager.ownership() == ProxyOwnership::ExternallyChanged {
+        if manager.requires_confirmation() {
             self.record_override(&mut s)?;
         }
         commit?;
