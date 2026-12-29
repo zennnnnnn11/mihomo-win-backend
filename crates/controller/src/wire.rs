@@ -1,13 +1,14 @@
 //! Mihomo v1.19.36 JSON. Keep upstream names and nullability out of IPC.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     net::SocketAddr,
     num::NonZeroU32,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     },
 };
 
-pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub(crate) fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|_| Error::InvalidResponse)
 }
 
@@ -241,12 +242,12 @@ pub(crate) fn rules(bytes: &[u8]) -> Result<Vec<Rule>> {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Port {
-    String(String),
+enum Port<'a> {
+    String(#[serde(borrow)] Cow<'a, str>),
     Numeric(u16),
 }
 
-impl Port {
+impl Port<'_> {
     fn value(self) -> Option<u16> {
         match self {
             Self::String(port) => port.parse().ok(),
@@ -257,26 +258,30 @@ impl Port {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Metadata {
+struct Metadata<'a> {
     network: Network,
-    #[serde(rename = "sourceIP")]
-    source_ip: Option<String>,
-    source_port: Option<Port>,
-    #[serde(rename = "destinationIP")]
-    destination_ip: Option<String>,
-    destination_port: Port,
+    #[serde(rename = "sourceIP", borrow)]
+    source_ip: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    source_port: Option<Port<'a>>,
+    #[serde(rename = "destinationIP", borrow)]
+    destination_ip: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    destination_port: Port<'a>,
     host: Option<String>,
     process: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Tracker {
+struct Tracker<'a> {
     id: ConnectionId,
-    metadata: Metadata,
+    #[serde(borrow)]
+    metadata: Metadata<'a>,
     upload: u64,
     download: u64,
-    start: String,
+    #[serde(borrow)]
+    start: Cow<'a, str>,
     chains: Option<Vec<String>>,
     #[serde(default)]
     rule: String,
@@ -284,7 +289,7 @@ struct Tracker {
     rule_payload: String,
 }
 
-impl Tracker {
+impl Tracker<'_> {
     fn normalize(self) -> Result<Connection> {
         let meta = self.metadata;
         let source = meta
@@ -319,12 +324,13 @@ impl Tracker {
 pub(crate) fn connections(bytes: &[u8]) -> Result<Connections> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Snapshot {
+    struct Snapshot<'a> {
         upload_total: u64,
         download_total: u64,
-        connections: Option<Vec<Tracker>>,
+        #[serde(borrow)]
+        connections: Option<Vec<Tracker<'a>>>,
     }
-    let snapshot: Snapshot = decode(bytes)?;
+    let snapshot: Snapshot<'_> = decode(bytes)?;
     Ok(Connections {
         upload_total_bytes: snapshot.upload_total,
         download_total_bytes: snapshot.download_total,

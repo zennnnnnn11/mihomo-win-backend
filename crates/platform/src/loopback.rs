@@ -45,6 +45,16 @@ impl Containers {
         // SAFETY: The API returned count initialized entries, kept alive by this guard.
         Ok(unsafe { std::slice::from_raw_parts(self.data, self.count as usize) })
     }
+
+    fn contains(&self, sid: &str) -> Result<bool> {
+        for item in self.entries()? {
+            // SAFETY: The enumeration owns the SID for the duration of the comparison.
+            if unsafe { sid_string(PSID(item.appContainerSid.cast()))? } == sid {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl Drop for Containers {
@@ -68,7 +78,7 @@ impl Config {
         let heap = unsafe { GetProcessHeap()? };
         let mut data = std::ptr::null_mut();
         let mut count = 0;
-        // SAFETY: Distinct output slots receive the system-owned allocation and its count.
+        // SAFETY: Distinct output slots receive a caller-owned allocation and its count.
         let result =
             unsafe { NetworkIsolationGetAppContainerConfig(&raw mut count, &raw mut data) };
         WIN32_ERROR(result).ok()?;
@@ -150,7 +160,7 @@ pub fn set_exempt(sid: &str, enabled: bool) -> Result<()> {
         .lock()
         .map_err(|_| Error::Invalid("loopback writer state"))?;
     let parsed = parse_sid(sid)?;
-    if !sid.starts_with("S-1-15-2-") || !list()?.iter().any(|item| item.app_container_sid == sid) {
+    if !sid.starts_with("S-1-15-2-") || !Containers::enumerate()?.contains(sid)? {
         return Err(Error::Denied("unknown AppContainer"));
     }
     let config = Config::get()?;

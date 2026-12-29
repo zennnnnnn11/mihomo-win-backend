@@ -145,6 +145,14 @@ impl ProfileStore {
         Ok(data)
     }
 
+    /// Look up a single profile without reading its YAML.
+    /// # Errors
+    /// Fails if the index is unreadable or corrupt.
+    pub fn metadata(&self, name: &ConfigName) -> Result<Option<ProfileMetadata>> {
+        let (_lock, mut index) = self.lock_index()?;
+        Ok(index.remove(name.as_str()))
+    }
+
     /// # Errors
     /// Fails if the index is unreadable or corrupt.
     pub fn list(&self) -> Result<Vec<ProfileMetadata>> {

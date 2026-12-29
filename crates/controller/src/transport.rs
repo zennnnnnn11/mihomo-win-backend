@@ -167,10 +167,11 @@ impl<C: Connector> Client<C> {
             let response = sender.send_request(request).await?;
             let status = response.status();
             let mut body = response.into_body();
-            if body.size_hint().lower() > MAX_RESPONSE_FRAME_SIZE as u64 {
+            let length = usize::try_from(body.size_hint().lower()).map_err(|_| Error::TooLarge)?;
+            if length > MAX_RESPONSE_FRAME_SIZE {
                 return Err(Error::TooLarge);
             }
-            let mut data = Vec::new();
+            let mut data = Vec::with_capacity(length);
             while let Some(frame) = body.frame().await {
                 if let Ok(chunk) = frame?.into_data() {
                     if chunk.len() > MAX_RESPONSE_FRAME_SIZE - data.len() {

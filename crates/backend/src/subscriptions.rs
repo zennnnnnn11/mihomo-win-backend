@@ -1,33 +1,24 @@
 //! User-session subscriptions. Lock ordering for writers is subscriptions
 //! then profiles. No storage lock or transport selection guard spans an await.
 
+mod store;
+mod transport;
+
+pub(crate) use transport::SubscriptionClient;
+
 use std::{
-    collections::BTreeMap,
-    fmt,
-    fs::File,
-    io::{self, Read},
-    path::PathBuf,
-    pin::Pin,
+    fmt, io,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use http::HeaderValue;
-use mihomo_config::{ProfileStore, write_atomic};
-use mihomo_subscription::{
-    FetchOptions, FetchedSubscription, ProxyEndpoints, SubscriptionSchedule, SubscriptionUrl,
-    Transport, fetch_with_fallback,
-};
+use mihomo_subscription::{FetchedSubscription, SubscriptionSchedule, SubscriptionUrl, Transport};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
-    Backend, ConfigError, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, ProxyStrategy,
-    Result, RuntimeSettings, Settings, SourceKind, SubscriptionError, SubscriptionUsage,
-    TransportRoute, WinInetBackend,
-    facade::Session,
-    state::{Data, lock_file},
-    update::Sha256Digest,
+    Backend, ConfigError, ConfigName, Error, ProxyStrategy, Result, SourceKind, SubscriptionError,
+    SubscriptionUsage, TransportRoute, WinInetBackend, facade::Session,
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -315,329 +306,6 @@ fn now_ms() -> Result<u64> {
         .ok_or_else(|| io::Error::other("invalid subscription clock").into())
 }
 
-type Fetch<'a> =
-    Pin<Box<dyn Future<Output = mihomo_subscription::Result<FetchedSubscription>> + Send + 'a>>;
-
-pub(crate) trait SubscriptionClient: Send + Sync {
-    fn fetch<'a>(
-        &'a self,
-        url: &'a SubscriptionUrl,
-        endpoints: &'a ProxyEndpoints,
-        options: &'a FetchOptions,
-        settings: &'a RuntimeSettings,
-    ) -> Fetch<'a>;
-}
-
-impl<T: Transport + Send> SubscriptionClient for T {
-    fn fetch<'a>(
-        &'a self,
-        url: &'a SubscriptionUrl,
-        endpoints: &'a ProxyEndpoints,
-        options: &'a FetchOptions,
-        settings: &'a RuntimeSettings,
-    ) -> Fetch<'a> {
-        Box::pin(fetch_with_fallback(self, url, endpoints, options, settings))
-    }
-}
-
-fn system_endpoint(server: &str) -> Option<String> {
-    let server = server.trim();
-    if !server.contains([';', '=']) {
-        return (!server.is_empty()).then(|| server.to_owned());
-    }
-    for scheme in ["https", "http"] {
-        for item in server.split(';') {
-            if let Some((key, value)) = item.split_once('=')
-                && key.trim().eq_ignore_ascii_case(scheme)
-                && !value.trim().is_empty()
-            {
-                return Some(value.trim().to_owned());
-            }
-        }
-    }
-    None
-}
-
-impl<B: WinInetBackend + Clone> Data<B> {
-    fn endpoints(&self, settings: &Settings, strategy: ProxyStrategy) -> Result<ProxyEndpoints> {
-        let local_core = settings
-            .active_port
-            .filter(|_| settings.active_profile.is_some())
-            .map(|p| format!("http://127.0.0.1:{p}"));
-        let system = match strategy {
-            ProxyStrategy::Auto | ProxyStrategy::System => match self.status() {
-                Ok(status) if status.current.flags & 2 != 0 => {
-                    status.current.server.as_deref().and_then(system_endpoint)
-                }
-                Err(_) if strategy == ProxyStrategy::System => {
-                    return Err(SubscriptionError::InvalidProxy.into());
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        Ok(ProxyEndpoints { local_core, system })
-    }
-
-    async fn download(&self, record: &SubscriptionRecord) -> Result<FetchedSubscription> {
-        let settings = self.settings()?;
-        let endpoints = self.endpoints(&settings, record.proxy_strategy)?;
-        let options = FetchOptions {
-            user_agent: record.user_agent.clone(),
-            strategy: record.proxy_strategy,
-            timeout: Duration::from_secs(record.timeout_secs),
-            accept_invalid_certs: record.accept_invalid_certs,
-            ..FetchOptions::default()
-        };
-        let client = self
-            .subscription_client
-            .lock()
-            .map_err(|_| Error::Busy)?
-            .clone();
-        Ok(client
-            .fetch(&record.url, &endpoints, &options, &settings.runtime)
-            .await?)
-    }
-}
-
-// A deletion watermark prevents an old in-flight request from matching a
-// deleted and recreated record even with identical URL and profile bytes.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Index {
-    deleted_revision: u64,
-    records: BTreeMap<String, SubscriptionRecord>,
-}
-
-impl Index {
-    fn validate(&self) -> Result<()> {
-        for (key, record) in &self.records {
-            if key != record.config.as_str() || record.revision == 0 || record.validate().is_err() {
-                return Err(ConfigError::CorruptStore.into());
-            }
-        }
-        Ok(())
-    }
-
-    fn get(&self, name: &ConfigName) -> Result<&SubscriptionRecord> {
-        self.records.get(name.as_str()).ok_or(Error::NoSubscription)
-    }
-
-    fn selected(&self, due_at: Option<u64>) -> Vec<ConfigName> {
-        self.records
-            .values()
-            .filter(|r| due_at.is_none_or(|now| r.schedule().is_some_and(|s| s.is_due(now))))
-            .map(|r| r.config.clone())
-            .collect()
-    }
-}
-
-fn read_json<T: serde::de::DeserializeOwned>(
-    path: &std::path::Path,
-    cap: usize,
-) -> Result<Option<T>> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut bytes = Vec::new();
-    file.take(cap as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > cap {
-        return Err(ConfigError::TooLarge.into());
-    }
-    // A serde error can echo an untrusted field or value into diagnostics.
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|_| ConfigError::CorruptStore.into())
-}
-
-fn bounded_json(value: &impl Serialize, cap: usize) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(value).map_err(|_| ConfigError::Encoding)?;
-    if bytes.len() > cap {
-        return Err(ConfigError::TooLarge.into());
-    }
-    Ok(bytes)
-}
-
-fn metadata(profiles: &ProfileStore, name: &ConfigName) -> Result<Option<ProfileMetadata>> {
-    Ok(profiles
-        .list()?
-        .into_iter()
-        .find(|meta| meta.config == *name))
-}
-
-// The profile index is the commit point. A crash after replacing it but
-// before publishing subscriptions.json must not leave an obsolete URL in use.
-// The intent contains only the next index and the expected profile identity.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pending {
-    config: ConfigName,
-    expected: Option<(Sha256Digest, String)>,
-    next: Index,
-}
-
-impl Pending {
-    fn matches(&self, meta: Option<&ProfileMetadata>) -> bool {
-        match (&self.expected, meta) {
-            (Some((sha, display)), Some(meta)) => {
-                *sha == meta.sha256 && *display == meta.display_name
-            }
-            (None, None) => true,
-            _ => false,
-        }
-    }
-}
-
-struct Store<'a> {
-    _lock: File,
-    profiles: &'a ProfileStore,
-    path: PathBuf,
-    pending: PathBuf,
-    index: Index,
-}
-
-impl<B: WinInetBackend + Clone> Data<B> {
-    pub(crate) fn subscription_lock(&self) -> Result<File> {
-        let dir = &self.config.data_dir;
-        let file = lock_file(&dir.join("subscriptions.lock"))?;
-        file.lock()?;
-        let path = dir.join("subscriptions.pending");
-        if let Some(pending) = read_json::<Pending>(&path, MAX_CONFIG_BYTES * 3)? {
-            pending.next.validate()?;
-            if pending.matches(metadata(&self.profiles, &pending.config)?.as_ref()) {
-                write_atomic(
-                    &dir.join("subscriptions.json"),
-                    &bounded_json(&pending.next, MAX_CONFIG_BYTES)?,
-                )?;
-            }
-            std::fs::remove_file(path)?;
-        }
-        Ok(file)
-    }
-
-    fn subscriptions(&self) -> Result<Store<'_>> {
-        let lock = self.subscription_lock()?;
-        let path = self.config.data_dir.join("subscriptions.json");
-        let index: Index = read_json(&path, MAX_CONFIG_BYTES)?.unwrap_or_default();
-        index.validate()?;
-        Ok(Store {
-            _lock: lock,
-            profiles: &self.profiles,
-            path,
-            pending: self.config.data_dir.join("subscriptions.pending"),
-            index,
-        })
-    }
-
-    pub(crate) fn delete_with_subscription(&self, name: &ConfigName) -> Result<()> {
-        let mut store = self.subscriptions()?;
-        if let Some(old) = store.index.records.remove(name.as_str()) {
-            store.index.deleted_revision = store.index.deleted_revision.max(old.revision);
-            store.commit(name, None)?;
-        } else {
-            self.profiles.delete(name)?;
-        }
-        Ok(())
-    }
-}
-
-impl Store<'_> {
-    fn save(&self) -> Result<()> {
-        Ok(write_atomic(
-            &self.path,
-            &bounded_json(&self.index, MAX_CONFIG_BYTES)?,
-        )?)
-    }
-
-    fn commit(self, name: &ConfigName, profile: Option<(&str, &[u8])>) -> Result<()> {
-        let bytes = bounded_json(&self.index, MAX_CONFIG_BYTES)?;
-        let intent = Pending {
-            config: name.clone(),
-            expected: profile.map(|(display, raw)| {
-                (Sha256Digest(Sha256::digest(raw).into()), display.to_owned())
-            }),
-            next: self.index,
-        };
-        write_atomic(&self.pending, &bounded_json(&intent, MAX_CONFIG_BYTES * 3)?)?;
-        let result = match profile {
-            Some((display, raw)) => self.profiles.import(name, display, raw).map(|_| ()),
-            None => self.profiles.delete(name),
-        };
-        if let Err(error) = result {
-            std::fs::remove_file(self.pending)?;
-            return Err(error.into());
-        }
-        write_atomic(&self.path, &bytes)?;
-        std::fs::remove_file(self.pending)?;
-        Ok(())
-    }
-
-    fn summary(&self, name: &ConfigName) -> Result<SubscriptionSummary> {
-        let record = self.index.get(name)?;
-        Ok(record.summary(metadata(self.profiles, name)?.map(|m| m.display_name)))
-    }
-
-    fn snapshot(&self, name: &ConfigName) -> Result<Snapshot> {
-        Ok(Snapshot {
-            previous: self.index.records.get(name.as_str()).cloned(),
-            profile: metadata(self.profiles, name)?,
-        })
-    }
-
-    fn finish(
-        mut self,
-        snap: &Snapshot,
-        mut record: SubscriptionRecord,
-        fetched: &FetchedSubscription,
-        import_display: Option<&str>,
-    ) -> Result<SubscriptionSummary> {
-        let name = record.config.clone();
-        let current = self.snapshot(&name)?;
-        if snap.identity() != current.identity()
-            || snap.profile.as_ref().map(|p| p.sha256) != current.profile.as_ref().map(|p| p.sha256)
-        {
-            return Err(Error::StaleSubscription);
-        }
-
-        let display = import_display
-            .or_else(|| current.profile.as_ref().map(|m| m.display_name.as_str()))
-            .ok_or(Error::StaleSubscription)?;
-        record.revision = current
-            .previous
-            .as_ref()
-            .map_or(self.index.deleted_revision, |r| r.revision);
-        record.success(fetched)?;
-        let summary = record.summary(Some(display.to_owned()));
-        self.index.records.insert(name.to_string(), record);
-        self.commit(&name, Some((display, &fetched.yaml)))?;
-        Ok(summary)
-    }
-
-    fn failed(&mut self, snap: &SubscriptionRecord, error: SubscriptionError) -> Result<()> {
-        if let Some(record) = self.index.records.get_mut(snap.config.as_str())
-            && record.revision == snap.revision
-            && record.url == snap.url
-        {
-            record.last_error = Some(error.to_string());
-            self.save()?;
-        }
-        Ok(())
-    }
-}
-
-struct Snapshot {
-    previous: Option<SubscriptionRecord>,
-    profile: Option<ProfileMetadata>,
-}
-
-impl Snapshot {
-    fn identity(&self) -> Option<(u64, &SubscriptionUrl)> {
-        self.previous.as_ref().map(|r| (r.revision, &r.url))
-    }
-}
-
 fn safe_message(error: &Error) -> String {
     match error {
         Error::Subscription(_)
@@ -696,7 +364,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         &self,
         due_at: Option<u64>,
     ) -> Result<Vec<SubscriptionRefreshOutcome>> {
-        let names = self.data.subscriptions()?.index.selected(due_at);
+        let names = self.data.subscriptions()?.selected(due_at);
         let mut outcomes = Vec::with_capacity(names.len());
         for config in names {
             let (summary, error, reloaded) = match self.refresh_one(&config, due_at).await {
@@ -741,19 +409,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Reports unreadable or invalid subscription and profile indexes.
     pub fn list_subscriptions(&self) -> Result<Vec<SubscriptionSummary>> {
-        let store = self.data.subscriptions()?;
-        let mut names: BTreeMap<_, _> = store
-            .profiles
-            .list()?
-            .into_iter()
-            .map(|m| (m.config.to_string(), m.display_name))
-            .collect();
-        Ok(store
-            .index
-            .records
-            .iter()
-            .map(|(key, record)| record.summary(names.remove(key)))
-            .collect())
+        self.data.subscriptions()?.summaries()
     }
 
     /// # Errors
@@ -770,16 +426,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         name: &ConfigName,
         patch: SubscriptionOptionsPatch,
     ) -> Result<SubscriptionSummary> {
-        let mut store = self.data.subscriptions()?;
-        let record = store
-            .index
-            .records
-            .get_mut(name.as_str())
-            .ok_or(Error::NoSubscription)?;
-        record.patch(patch)?;
-        let summary = store.summary(name)?;
-        store.save()?;
-        Ok(summary)
+        self.data.subscriptions()?.patch(name, patch)
     }
 
     /// Download and save a profile. Reload errors leave the new profile on disk.
@@ -832,7 +479,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Reports index or locking errors.
     pub fn due_subscriptions(&self, now_unix_ms: u64) -> Result<Vec<ConfigName>> {
-        Ok(self.data.subscriptions()?.index.selected(Some(now_unix_ms)))
+        Ok(self.data.subscriptions()?.selected(Some(now_unix_ms)))
     }
 
     /// Refresh enabled sources whose deadline has passed.

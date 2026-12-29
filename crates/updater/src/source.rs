@@ -122,7 +122,7 @@ impl Fetcher for ReqwestFetcher {
                 length: response.content_length(),
                 chunks: response
                     .bytes_stream()
-                    .map(|chunk| chunk.map(|b| b.to_vec()).map_err(|_| Failure::Download))
+                    .map(|chunk| chunk.map(Vec::from).map_err(|_| Failure::Download))
                     .boxed(),
             }),
             _ => Err(Failure::Download),

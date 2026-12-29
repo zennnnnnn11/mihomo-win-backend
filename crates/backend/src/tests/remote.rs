@@ -359,6 +359,7 @@ async fn failures_preserve_bytes_and_last_success_then_recover() -> TestResult {
     let f = Fixture::new();
     let b = f.open().await.with_subscription_transport(Panel::new([
         Reply::provider(),
+        Reply::http(StatusCode::PARTIAL_CONTENT, HeaderMap::new(), UPDATED),
         Reply::http(StatusCode::NOT_FOUND, HeaderMap::new(), b"privateBody"),
         Reply::body(b"<html>privateBody"),
         Reply::body(b"proxies: []\nrules: []\ntls: {private: secret}"),
@@ -371,6 +372,7 @@ async fn failures_preserve_bytes_and_last_success_then_recover() -> TestResult {
     let first = import(&b).await?;
     let before = b.list_profiles()?;
     for err in [
+        SubscriptionError::HttpStatus(206),
         SubscriptionError::HttpStatus(404),
         SubscriptionError::HtmlResponse,
         SubscriptionError::InvalidProfile,

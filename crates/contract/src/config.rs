@@ -25,6 +25,17 @@ pub enum ConfigNameError {
     ReservedDevice,
 }
 
+/// Reserved stems for ASCII profile and provider paths, even with an extension.
+/// Conservatively reserve COM0 and LPT0 alongside the numbered DOS devices.
+#[must_use]
+pub fn reserved_device_stem(stem: &str) -> bool {
+    ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+        || matches!(stem.as_bytes(), [prefix @ .., b'0'..=b'9']
+            if prefix.eq_ignore_ascii_case(b"com") || prefix.eq_ignore_ascii_case(b"lpt"))
+}
+
 impl TryFrom<String> for ConfigName {
     type Error = ConfigNameError;
 
@@ -41,12 +52,7 @@ impl TryFrom<String> for ConfigName {
             return Err(ConfigNameError::InvalidStem);
         }
 
-        if matches!(stem, "con" | "prn" | "aux" | "nul")
-            || matches!(
-                stem.as_bytes(),
-                [b'c', b'o', b'm', b'0'..=b'9'] | [b'l', b'p', b't', b'0'..=b'9']
-            )
-        {
+        if reserved_device_stem(stem) {
             return Err(ConfigNameError::ReservedDevice);
         }
         Ok(Self(name))

@@ -43,57 +43,62 @@ fn identity(node: &mut OutboundNode) -> (&'static str, &mut Option<String>) {
 }
 
 fn clean(name: &str, protocol: &str, index: usize) -> String {
-    let name: String = name
-        .chars()
-        .filter(|&ch| {
-            !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
-        })
-        .collect();
-    let name = name.trim();
-    if name.is_empty() {
+    let mut name = name.to_owned();
+    name.retain(|ch| {
+        !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
+    });
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
         format!("{protocol}-{}", index + 1)
+    } else if trimmed.len() == name.len() {
+        name
     } else {
-        name.to_owned()
+        trimmed.to_owned()
     }
 }
 
-fn normalize(names: Vec<String>) -> Result<Vec<String>> {
+fn normalize(mut names: Vec<String>) -> Result<Vec<String>> {
     if names.is_empty() {
         return Err(Error::EmptyNodes);
     }
     // Reserve even later original names before allocating suffixes. Track
     // the next suffix per base to keep long runs of duplicates linear.
-    let mut taken = names.iter().cloned().collect::<HashSet<_>>();
+    let originals: HashSet<_> = names.iter().map(String::as_str).collect();
     let mut next = HashMap::new();
-    let mut result = Vec::with_capacity(names.len());
-    for name in names {
-        let reserved = matches!(
-            name.as_str(),
-            "DIRECT"
-                | "REJECT"
-                | "REJECT-DROP"
-                | "PASS"
-                | "COMPATIBLE"
-                | "GLOBAL"
-                | "Proxy"
-                | "Auto"
-        );
-        let suffix = next.entry(name.clone()).or_insert(usize::from(reserved));
+    let mut replacements = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let suffix = next.entry(name.as_str()).or_insert_with(|| {
+            usize::from(matches!(
+                name.as_str(),
+                "DIRECT"
+                    | "REJECT"
+                    | "REJECT-DROP"
+                    | "PASS"
+                    | "COMPATIBLE"
+                    | "GLOBAL"
+                    | "Proxy"
+                    | "Auto"
+            ))
+        });
         if *suffix == 0 {
             *suffix = 2;
-            result.push(name);
             continue;
         }
+        // Generated names cannot collide across bases: the last '-' separates
+        // the base from its monotonically increasing decimal suffix.
         loop {
             let candidate = format!("{name}-{suffix}");
             *suffix += 1;
-            if taken.insert(candidate.clone()) {
-                result.push(candidate);
+            if !originals.contains(candidate.as_str()) {
+                replacements.push((index, candidate));
                 break;
             }
         }
     }
-    Ok(result)
+    for (index, name) in replacements {
+        names[index] = name;
+    }
+    Ok(names)
 }
 
 pub(super) fn links(mut nodes: Vec<OutboundNode>) -> Result<Vec<u8>> {
@@ -119,16 +124,21 @@ pub(super) fn links(mut nodes: Vec<OutboundNode>) -> Result<Vec<u8>> {
 fn flow(value: &Value) -> Result<String> {
     let json = serde_json::to_string(value).map_err(|_| Error::InvalidProfile)?;
     let mut yaml = String::new();
-    for ch in json.chars() {
-        if matches!(
+    let mut start = 0;
+    for (offset, ch) in json.char_indices().filter(|&(_, ch)| {
+        matches!(
             ch,
             '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}'
-        ) {
-            write!(yaml, "\\u{:04x}", u32::from(ch)).map_err(|_| Error::InvalidProfile)?;
-        } else {
-            yaml.push(ch);
-        }
+        )
+    }) {
+        yaml.push_str(&json[start..offset]);
+        write!(yaml, "\\u{:04x}", u32::from(ch)).map_err(|_| Error::InvalidProfile)?;
+        start = offset + ch.len_utf8();
     }
+    if start == 0 {
+        return Ok(json);
+    }
+    yaml.push_str(&json[start..]);
     Ok(yaml)
 }
 

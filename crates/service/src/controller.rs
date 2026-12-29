@@ -9,11 +9,20 @@ use std::{collections::HashSet, time::Duration};
 pub(crate) type Rpc = Result<Response, Error>;
 
 fn check_rules(current: &[Rule], changes: &[RuleChange]) -> Result<(), Error> {
-    let mut available: HashSet<_> = current.iter().map(|r| r.index).collect();
-    if changes.is_empty() || changes.iter().any(|c| !available.remove(&c.index)) {
+    if changes.is_empty() || changes.len() > current.len() {
         return Err(Error::InvalidRequest);
     }
-    Ok(())
+    // Keep memory proportional to the patch, even for large rule catalogs.
+    let mut pending: HashSet<_> = changes.iter().map(|c| c.index).collect();
+    if pending.len() != changes.len() {
+        return Err(Error::InvalidRequest);
+    }
+    for rule in current {
+        if pending.remove(&rule.index) && pending.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(Error::InvalidRequest)
 }
 
 fn map_error(err: &ControllerError) -> Error {
@@ -397,18 +406,19 @@ mod tests {
 
     #[test]
     fn reject_unknown_or_duplicate_rule_indexes() {
-        let rules = [Rule {
-            index: 42,
+        let rules = [42, 5, 72].map(|index| Rule {
+            index,
             kind: String::new(),
             payload: String::new(),
             target: String::new(),
             disabled: false,
-        }];
+        });
         let change = |index| RuleChange {
             index,
             disabled: true,
         };
         assert!(check_rules(&rules, &[change(42)]).is_ok());
+        assert!(check_rules(&rules, &[change(72), change(42)]).is_ok());
         for changes in [
             vec![],
             vec![change(0)],

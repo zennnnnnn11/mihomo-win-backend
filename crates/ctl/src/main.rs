@@ -11,6 +11,7 @@ use clap::Parser;
 use mihomo_backend::{
     Backend, BackendConfig, Error, MAX_CONFIG_BYTES, Subscription, lifecycle::CoreState,
 };
+use serde::Serialize;
 use serde_json::{Value, json, to_value};
 use std::{
     fs::File,
@@ -34,14 +35,21 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn output(value: &Value, json: bool) -> Result<()> {
-    let mut out = io::stdout().lock();
-    if json {
-        serde_json::to_writer(&mut out, value)?;
-    } else if let Value::String(s) = value {
-        write!(out, "{s}")?;
-        if s.ends_with('\n') {
-            return Ok(out.flush()?);
+    if !json && let Value::String(text) = value {
+        let mut out = io::stdout().lock();
+        write!(out, "{text}")?;
+        if !text.ends_with('\n') {
+            writeln!(out)?;
         }
+        return Ok(out.flush()?);
+    }
+    output_json(value, json)
+}
+
+fn output_json(value: &impl Serialize, compact: bool) -> Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    if compact {
+        serde_json::to_writer(&mut out, value)?;
     } else {
         serde_json::to_writer_pretty(&mut out, value)?;
     }
@@ -49,11 +57,10 @@ fn output(value: &Value, json: bool) -> Result<()> {
     Ok(out.flush()?)
 }
 
-async fn stream<T: Clone>(
+async fn stream<T: Clone + Serialize>(
     mut rx: Subscription<T>,
     count: Option<NonZeroUsize>,
     json: bool,
-    encode: fn(T) -> serde_json::Result<Value>,
 ) -> Result<()> {
     let quit = tokio::signal::ctrl_c();
     tokio::pin!(quit);
@@ -61,7 +68,7 @@ async fn stream<T: Clone>(
     while remaining != Some(0) {
         tokio::select! {
             result = &mut quit => {result?; break;}
-            sample = rx.recv() => output(&encode(sample?)?, json)?,
+            sample = rx.recv() => output_json(&sample?, json)?,
         }
         if let Some(n) = &mut remaining {
             *n -= 1;
@@ -164,11 +171,23 @@ async fn proxy(b: &Backend, cmd: Proxy) -> Result<Value> {
 async fn uwp(b: &Backend, cmd: Uwp) -> Result<Value> {
     let entries = b.list_uwp_loopback().await?;
     match cmd {
-        Uwp::List => Ok(Value::Array(entries.into_iter().map(|e| {
-            json!({"id":e.status.app_container_sid, "display_name":e.status.display_name, "exempt":e.status.exempt})
-        }).collect())),
-        Uwp::Set {id, exempt} => {
-            let entry = entries.into_iter().find(|e| e.status.app_container_sid == id)
+        Uwp::List => Ok(Value::Array(
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let status = entry.status;
+                    json!({
+                        "id": status.app_container_sid,
+                        "display_name": status.display_name,
+                        "exempt": status.exempt,
+                    })
+                })
+                .collect(),
+        )),
+        Uwp::Set { id, exempt } => {
+            let entry = entries
+                .into_iter()
+                .find(|entry| entry.status.app_container_sid == id)
                 .ok_or("unknown package SID, run uwp list")?;
             applied(b.set_uwp_loopback(entry.id, exempt).await)
         }
@@ -209,11 +228,17 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<ExitCode> {
         Command::Rules(cmd) => match cmd {
             Rules::Providers => to_value(b.rule_providers().await?)?,
             Rules::UpdateProvider { name } => applied(b.update_rule_provider(name).await)?,
-            Rules::List => to_value(b.rules().await?)?,
+            Rules::List => {
+                output_json(&b.rules().await?, json)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             Rules::SetDisabled { changes } => applied(b.set_rules_disabled(changes).await)?,
         },
         Command::Connections(cmd) => match cmd {
-            Connections::List => to_value(b.connections().await?)?,
+            Connections::List => {
+                output_json(&b.connections().await?, json)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             Connections::Close { id } => applied(b.close_connection(id).await)?,
             Connections::CloseAll => applied(b.close_all_connections().await)?,
         },
@@ -232,15 +257,13 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<ExitCode> {
                 }
             }
             match topic {
-                Topic::Traffic => stream(b.subscribe_traffic(), count, json, to_value).await,
-                Topic::Memory => stream(b.subscribe_memory(), count, json, to_value).await,
+                Topic::Traffic => stream(b.subscribe_traffic(), count, json).await,
+                Topic::Memory => stream(b.subscribe_memory(), count, json).await,
                 Topic::Connections { interval } => {
-                    stream(b.subscribe_connections(interval), count, json, to_value).await
+                    stream(b.subscribe_connections(interval), count, json).await
                 }
-                Topic::Logs { level } => {
-                    stream(b.subscribe_logs(level), count, json, to_value).await
-                }
-                Topic::Lifecycle => stream(b.subscribe_lifecycle(), count, json, to_value).await,
+                Topic::Logs { level } => stream(b.subscribe_logs(level), count, json).await,
+                Topic::Lifecycle => stream(b.subscribe_lifecycle(), count, json).await,
             }?;
             return Ok(ExitCode::SUCCESS);
         }

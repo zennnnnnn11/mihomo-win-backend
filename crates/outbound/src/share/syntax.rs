@@ -345,6 +345,14 @@ fn decode_plugin(input: &str) -> String {
 }
 
 pub(super) fn decode_base64(input: &str) -> Option<String> {
+    // Padded standard Base64 needs no intermediate normalization buffer.
+    if input.len().is_multiple_of(4)
+        && input
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    {
+        return String::from_utf8(STANDARD.decode(input).ok()?).ok();
+    }
     let mut normalized = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {

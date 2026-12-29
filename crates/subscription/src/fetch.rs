@@ -154,17 +154,13 @@ impl Transport for ReqwestTransport {
         if let Some(auth) = request.authorization {
             get = get.header(AUTHORIZATION, auth);
         }
-        let response = get.send().await.map_err(|_| Error::Transport)?;
+        let mut response = get.send().await.map_err(|_| Error::Transport)?;
         Ok(TransportResponse {
             status: response.status(),
-            headers: response.headers().clone(),
+            headers: std::mem::take(response.headers_mut()),
             body: response
                 .bytes_stream()
-                .map(|chunk| {
-                    chunk
-                        .map(|bytes| bytes.to_vec())
-                        .map_err(|_| Error::Transport)
-                })
+                .map(|chunk| chunk.map(Vec::from).map_err(|_| Error::Transport))
                 .boxed(),
         })
     }
@@ -270,6 +266,9 @@ async fn follow(
                 }
                 url = next;
             }
+            // No Range was requested. Even a syntactically valid prefix must
+            // never replace a complete working profile.
+            StatusCode::PARTIAL_CONTENT => return Err(Error::HttpStatus(206)),
             status if status.is_success() => return Ok((url, response)),
             status => return Err(Error::HttpStatus(status.as_u16())),
         }
@@ -277,23 +276,32 @@ async fn follow(
 }
 
 async fn read_wire(response: &mut TransportResponse) -> Result<Vec<u8>> {
+    let mut declared = None;
     for value in response.headers.get_all(CONTENT_LENGTH) {
-        let length = value
-            .to_str()
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .ok_or(Error::InvalidHeader)?;
-        if length > MAX_CONFIG_BYTES as u64 {
-            return Err(Error::TooLarge);
+        let value = value.to_str().map_err(|_| Error::InvalidHeader)?;
+        for raw in value.split(',').map(str::trim) {
+            if !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::InvalidHeader);
+            }
+            let length = raw.parse::<usize>().map_err(|_| Error::InvalidHeader)?;
+            if length > MAX_CONFIG_BYTES {
+                return Err(Error::TooLarge);
+            }
+            if declared.replace(length).is_some_and(|old| old != length) {
+                return Err(Error::InvalidHeader);
+            }
         }
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(declared.unwrap_or_default());
     while let Some(chunk) = response.body.next().await {
         let chunk = chunk?;
         if chunk.len() > MAX_CONFIG_BYTES - bytes.len() {
             return Err(Error::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if declared.is_some_and(|length| bytes.len() != length) {
+        return Err(Error::InvalidHeader);
     }
     Ok(bytes)
 }

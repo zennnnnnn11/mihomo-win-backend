@@ -437,6 +437,32 @@ async fn compressed_responses_are_decoded_across_chunk_boundaries_and_require_ex
 }
 
 #[tokio::test]
+async fn wire_length_must_be_consistent_and_cover_the_entire_body() -> TestResult {
+    let length = PROFILE.len();
+    for value in [
+        format!("+{length}"),
+        format!("{length}, 0"),
+        (length - 1).to_string(),
+        (length + 1).to_string(),
+    ] {
+        let mut reply = response(PROFILE);
+        reply
+            .headers
+            .insert(CONTENT_LENGTH, HeaderValue::from_str(&value)?);
+        let outcome = auto([Ok(reply)]).await?;
+        assert_eq!(outcome.routes(), [Direct]);
+        assert_eq!(outcome.fetched.err(), Some(Error::InvalidHeader));
+    }
+    let mut reply = response(PROFILE);
+    reply.headers.insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&format!("{length}, {length}"))?,
+    );
+    assert_eq!(auto([Ok(reply)]).await?.fetched?.yaml, PROFILE);
+    Ok(())
+}
+
+#[tokio::test]
 async fn wire_budget_checks_headers_before_polling_and_stops_at_first_excess_byte() -> TestResult {
     let mut declared = chunks(vec![Err(Error::Transport)]);
     declared

@@ -1,5 +1,7 @@
 //! Syntax preflight only. The service must still run the pinned core's `-t`.
 
+use std::fmt;
+
 use fancy_regex::RegexBuilder;
 use serde_json::Value;
 
@@ -10,7 +12,7 @@ struct Checks {
 }
 
 impl Checks {
-    fn pattern(&mut self, pattern: &str, location: &str) -> Result<()> {
+    fn pattern(&mut self, pattern: &str, location: fmt::Arguments<'_>) -> Result<()> {
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -22,7 +24,7 @@ impl Checks {
                 .is_err()
         {
             return Err(ConfigError::InvalidRegex {
-                location: location.to_owned(),
+                location: location.to_string(),
             });
         }
         Ok(())
@@ -34,7 +36,7 @@ impl Checks {
             if let Some(value) = item.get(key) {
                 let raw = value.as_str().ok_or(ConfigError::Policy("filter"))?;
                 for (i, part) in raw.split('`').enumerate() {
-                    self.pattern(part, &format!("{path}.{key}[{i}]"))?;
+                    self.pattern(part, format_args!("{path}.{key}[{i}]"))?;
                 }
             }
         }
@@ -57,67 +59,72 @@ impl Checks {
             } else {
                 rest
             };
-            self.rule(kind.trim(), payload, &format!("{path}[{i}]"), 0)?;
+            self.rule(kind.trim(), payload, format_args!("{path}[{i}]"), 0)?;
         }
         Ok(())
     }
 
-    fn rule(&mut self, kind: &str, payload: &str, path: &str, depth: usize) -> Result<()> {
-        match kind.to_ascii_uppercase().as_str() {
-            "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX" => {
-                // ParseRulePayload trims each comma-separated field before rejoining.
-                if payload.len() > 4096 {
-                    return Err(ConfigError::InvalidRegex {
-                        location: path.into(),
-                    });
-                }
-                let pattern = payload
-                    .split(',')
-                    .map(str::trim)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                self.pattern(&pattern, path)?;
+    fn rule(
+        &mut self,
+        kind: &str,
+        payload: &str,
+        path: fmt::Arguments<'_>,
+        depth: usize,
+    ) -> Result<()> {
+        let is_kind = |name: &str| kind.eq_ignore_ascii_case(name);
+        if ["DOMAIN-REGEX", "PROCESS-NAME-REGEX", "PROCESS-PATH-REGEX"]
+            .into_iter()
+            .any(is_kind)
+        {
+            // ParseRulePayload trims each comma-separated field before rejoining.
+            if payload.len() > 4096 {
+                return Err(ConfigError::InvalidRegex {
+                    location: path.to_string(),
+                });
             }
-            "AND" | "OR" | "NOT" | "SUB-RULE" => {
-                if depth >= 16 {
-                    return Err(ConfigError::Policy("nested rule depth"));
-                }
-                // SUB-RULE wraps a single parenthesized rule. AND/OR/NOT
-                // have an extra outer pair around their list of rules.
-                let rule_level = if kind.eq_ignore_ascii_case("SUB-RULE") {
-                    1
-                } else {
-                    2
-                };
-                let mut balance = 0usize;
-                let mut start = 0;
-                for (offset, ch) in payload.char_indices() {
-                    if ch == '(' {
-                        balance += 1;
-                        if balance == rule_level {
-                            start = offset + 1;
-                        }
-                    } else if ch == ')' {
-                        if balance == rule_level
-                            && let Some((inner, pattern)) = payload[start..offset].split_once(',')
-                        {
-                            self.rule(inner.trim(), pattern, path, depth + 1)?;
-                        }
-                        balance =
-                            balance
-                                .checked_sub(1)
-                                .ok_or_else(|| ConfigError::InvalidRegex {
-                                    location: path.into(),
-                                })?;
+            let pattern = payload
+                .split(',')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(",");
+            self.pattern(&pattern, path)?;
+        } else if ["AND", "OR", "NOT", "SUB-RULE"].into_iter().any(is_kind) {
+            if depth >= 16 {
+                return Err(ConfigError::Policy("nested rule depth"));
+            }
+            // SUB-RULE wraps a single parenthesized rule. AND/OR/NOT
+            // have an extra outer pair around their list of rules.
+            let rule_level = if kind.eq_ignore_ascii_case("SUB-RULE") {
+                1
+            } else {
+                2
+            };
+            let mut balance = 0usize;
+            let mut start = 0;
+            for (offset, ch) in payload.char_indices() {
+                if ch == '(' {
+                    balance += 1;
+                    if balance == rule_level {
+                        start = offset + 1;
                     }
-                }
-                if balance != 0 {
-                    return Err(ConfigError::InvalidRegex {
-                        location: path.into(),
-                    });
+                } else if ch == ')' {
+                    if balance == rule_level
+                        && let Some((inner, pattern)) = payload[start..offset].split_once(',')
+                    {
+                        self.rule(inner.trim(), pattern, path, depth + 1)?;
+                    }
+                    balance = balance
+                        .checked_sub(1)
+                        .ok_or_else(|| ConfigError::InvalidRegex {
+                            location: path.to_string(),
+                        })?;
                 }
             }
-            _ => {}
+            if balance != 0 {
+                return Err(ConfigError::InvalidRegex {
+                    location: path.to_string(),
+                });
+            }
         }
         Ok(())
     }

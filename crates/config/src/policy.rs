@@ -1,8 +1,10 @@
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     net::{IpAddr, SocketAddr},
 };
 
+use mihomo_contract::{config::reserved_device_stem, controller::valid_dns};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -26,35 +28,35 @@ fn safe_path(path: &str, file: bool) -> bool {
     }
     path.len() <= 200
         && rest.split('/').all(|part| {
-            let stem = part
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
+            let stem = part.split('.').next().unwrap_or_default();
             !stem.is_empty()
                 && !part.ends_with('.')
                 && part
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                && !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-                && !matches!(
-                    stem.as_bytes(),
-                    [b'c', b'o', b'm', b'0'..=b'9'] | [b'l', b'p', b't', b'0'..=b'9']
-                )
+                && !reserved_device_stem(stem)
         })
 }
 
 // Mihomo's structure decoder falls back to Go EqualFold. ASCII keys also
 // match long s and Kelvin sign. Proxy options may use underscores.
-fn field(key: &str) -> String {
-    key.chars()
-        .map(|c| match c {
-            'ſ' => 's',
-            '\u{212a}' => 'k',
-            '_' => '-',
-            _ => c.to_ascii_lowercase(),
-        })
-        .collect()
+fn field(key: &str) -> Cow<'_, str> {
+    if !key
+        .chars()
+        .any(|c| c.is_ascii_uppercase() || matches!(c, '_' | '\u{017f}' | '\u{212a}'))
+    {
+        return Cow::Borrowed(key);
+    }
+    Cow::Owned(
+        key.chars()
+            .map(|c| match c {
+                'ſ' => 's',
+                '\u{212a}' => 'k',
+                '_' => '-',
+                _ => c.to_ascii_lowercase(),
+            })
+            .collect(),
+    )
 }
 
 // RawConfig substructs use literal lower-case YAML tags. Check only direct
@@ -75,7 +77,7 @@ fn decoded_options(options: &Mapping, protected: &[&str]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for key in options.keys() {
         let normalized = field(key);
-        if (normalized != *key && protected.contains(&normalized.as_str()))
+        if (normalized != *key && protected.contains(&normalized.as_ref()))
             || !seen.insert(normalized)
         {
             return Err(Denied("ambiguous option field"));
@@ -99,7 +101,7 @@ fn reject_local_refs(value: &Value, scope: Scope) -> Result<()> {
         Value::Object(map) => {
             let wireguard = scope == Scope::Proxy && value["type"] == "wireguard";
             for (k, v) in map {
-                match field(k).as_str() {
+                match field(k).as_ref() {
                     "certificate"
                     | "client-auth-cert"
                     | "client-cert"
@@ -284,17 +286,8 @@ fn explicit_server(spec: &str, bootstrap: bool) -> bool {
 }
 
 fn valid_host(host: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    host.len() <= 253
-        && !host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-        && host.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+    // Resolver hosts cannot use service labels or ambiguous numeric spellings.
+    valid_dns(host) && !host.contains('_') && !host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 fn validate_servers(dns: &Mapping) -> Result<()> {
