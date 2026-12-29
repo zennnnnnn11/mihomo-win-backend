@@ -17,6 +17,7 @@ mod theme;
 mod typography;
 #[cfg(all(test, feature = "visual-tests"))]
 mod visual_tests;
+mod workspace;
 
 use bridge::{BackendBridge, Connection};
 use clap::Parser;
@@ -48,6 +49,7 @@ fn launch(cx: &mut App, client: Connection, preview: bool, silent: bool, failed:
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke;
         if key.key == "tab"
+            && !event.context_stack.iter().any(|ctx| ctx.contains("Yaml"))
             && !key.modifiers.control
             && !key.modifiers.alt
             && !key.modifiers.platform

@@ -151,3 +151,99 @@ fn unknown_and_over_quota_are_bounded() {
     });
     assert!((s.fraction() - 1.).abs() < f32::EPSILON);
 }
+
+#[test]
+fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
+    use super::catalog::{Probe, ProfileOp, slug};
+    use mihomo_backend::SubscriptionImportOptions;
+
+    let (bridge, mut client) = BackendBridge::start(Options {
+        preview: true,
+        ..Default::default()
+    })
+    .unwrap();
+    bridge.runtime.block_on(async {
+        let Some(Event::Snapshot(first)) = client.events.recv().await else {
+            panic!("missing preview");
+        };
+        assert_eq!(first.nodes.groups.len(), 4);
+        assert!(first.nodes.groups[0].fixed.is_some());
+        assert_eq!(first.library.len(), 3);
+        let derived = slug("", "Zürich Alpine!", &first.library).unwrap();
+        assert_eq!(derived.as_str(), "z-rich-alpine.yaml");
+        assert!(slug("alpine", "", &first.library).is_err());
+
+        let tx = client.client.clone();
+        // Unfix fixed UrlTest group, then select another node and test delay.
+        assert!(tx.send(Command::Nodes(Probe::Unfix("自动选择".into()))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_ok() && s.nodes.groups[0].fixed.is_none());
+
+        assert!(tx.send(Command::Nodes(Probe::Select(
+            "手动选择".into(),
+            "东京 · Tokyo 01".into()
+        ))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_ok());
+        assert_eq!(
+            s.nodes.groups[1].selected.as_deref(),
+            Some("东京 · Tokyo 01")
+        );
+
+        assert!(tx.send(Command::Nodes(Probe::Group {
+            group: "自动选择".into(),
+            keep_fixed: true,
+        })));
+        let (_, res) = reply(&mut client).await;
+        assert!(res.is_ok());
+
+        // Import subscription masks secret token in URL.
+        let name = slug("my-airport", "", &s.library).unwrap();
+        assert!(tx.send(Command::Profile(Box::new(ProfileOp::Import {
+            name: name.clone(),
+            display: "My Airport".into(),
+            url: "https://sub.example.test/api?token=SUPER_SECRET".into(),
+            options: SubscriptionImportOptions::default(),
+        }))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_ok());
+        let added = s.library.iter().find(|p| p.name == name).unwrap();
+        let masked = &added.remote.as_ref().unwrap().masked_url;
+        assert!(!masked.contains("SUPER_SECRET"));
+
+        // Deleting currently running active profile is rejected; deleting inactive succeeds.
+        assert!(tx.send(Command::Profile(Box::new(ProfileOp::Delete(
+            "alpine.yaml".parse().unwrap(),
+        )))));
+        assert!(reply(&mut client).await.1.is_err());
+
+        assert!(tx.send(Command::Profile(Box::new(ProfileOp::Delete(name.clone())))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_ok() && s.library.iter().all(|p| p.name != name));
+
+        // Partial batch refresh surfaces error while updating healthy subscriptions.
+        assert!(tx.send(Command::Profile(Box::new(ProfileOp::RefreshAll))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_err());
+        assert!(
+            s.library
+                .iter()
+                .find(|p| p.name.as_str() == "pacific.yaml")
+                .and_then(|p| p.remote.as_ref())
+                .is_some_and(|r| r.failed)
+        );
+
+        // Invalid override YAML is rejected without overwriting previous valid override.
+        let before = s.settings.override_yaml.clone();
+        assert!(tx.send(Command::Profile(Box::new(ProfileOp::Override(Some(
+            "mixed-port: [not-a-port".into(),
+        ))))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_err() && s.settings.override_yaml == before);
+
+        assert!(tx.send(Command::Profile(Box::new(ProfileOp::Override(None)))));
+        let (s, res) = reply(&mut client).await;
+        assert!(res.is_ok() && s.settings.override_yaml.is_none());
+    });
+    bridge.shutdown().unwrap();
+}

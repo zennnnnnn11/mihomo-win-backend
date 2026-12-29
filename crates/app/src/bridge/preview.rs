@@ -29,6 +29,7 @@ impl Preview {
             total: 200_000_000_000,
             expire: 0,
         });
+        super::fixtures::seed(&mut s);
         s.startup = Some(AutostartStatus {
             run_entry_matches: false,
             approval: StartupApproval::Unset,
@@ -91,6 +92,7 @@ impl Service for Preview {
 impl Preview {
     fn current(&mut self) -> Snapshot {
         let s = &mut self.0;
+        s.sync_profile();
         s.port = (s.state == State::Running).then_some(s.settings.runtime.mixed_port.get());
         let owned = s.port.is_some() && s.settings.system_proxy_enabled;
         s.proxy = Some(SystemProxyStatus {
@@ -112,6 +114,8 @@ impl Preview {
     fn apply(&mut self, c: Command) -> Outcome {
         let s = &mut self.0;
         match c {
+            Command::Nodes(op) => return Arc::make_mut(&mut s.nodes).preview(op),
+            Command::Profile(op) => return super::fixtures::apply(s, *op),
             Command::StartCore => s.state = State::Running,
             Command::StopCore => s.state = State::Stopped,
             Command::SetRoutingMode(mode) => s.settings.runtime.mode = mode,

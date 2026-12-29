@@ -3222,9 +3222,11 @@ dependencies = [
  "mihomo-backend",
  "mihomo-config",
  "mihomo-platform",
+ "mihomo-subscription",
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "tokio",
  "unicode-segmentation",
 ]

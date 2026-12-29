@@ -31,7 +31,7 @@ fn config(o: &Options) -> mihomo_backend::Result<BackendConfig> {
     }
     Ok(c)
 }
-fn message(e: &Error) -> &'static str {
+pub(super) fn message(e: &Error) -> &'static str {
     match e {
         Error::InvalidBypass => INVALID_BYPASS,
         Error::NoProfile => "请先导入配置，再启动内核",
@@ -42,6 +42,14 @@ fn message(e: &Error) -> &'static str {
         Error::Disconnected | Error::Io(_) => "连接或读写失败，请检查服务与目录权限",
         Error::Service(_) => "服务未接受此操作，请检查运行状态和权限",
         Error::Platform(_) => "Windows 设置已更改或不可用，请刷新后确认",
+        Error::SubscriptionReload(_) => "订阅已保存，重载未完成",
+        Error::Subscription(_) => "订阅未能更新，请检查链接、证书和网络",
+        Error::Config(mihomo_backend::ConfigError::InvalidYaml) => {
+            "YAML 无效，请检查缩进、重复键与顶层映射"
+        }
+        Error::Config(mihomo_backend::ConfigError::Policy(_)) => {
+            "配置包含受保护的字段，请检查覆写策略"
+        }
         Error::Config(_) => "配置未通过检查，请确认参数与配置文件",
         _ => "操作未完成，请检查服务状态后重试",
     }
@@ -62,6 +70,7 @@ struct Live<'a> {
     dir: PathBuf,
     states: watch::Receiver<BackendState>,
     apps: Option<Arc<Vec<Uwp>>>,
+    catalog: super::catalog::Catalog,
 }
 impl Live<'_> {
     async fn status(&self) -> State {
@@ -108,9 +117,23 @@ impl Live<'_> {
         }
         Ok("设置已保存")
     }
+    async fn start_core(&self) -> Result<(), &'static str> {
+        let b = self.backend;
+        let profiles = b.list_profiles().map_err(|e| message(&e))?;
+        let active = b.settings().map_err(|e| message(&e))?.active_profile;
+        let p = profiles
+            .iter()
+            .find(|p| Some(&p.config) == active.as_ref())
+            .or_else(|| profiles.first())
+            .ok_or("请先导入配置，再启动内核")?;
+        b.start_profile(&p.config).await.map_err(|e| message(&e))?;
+        Ok(())
+    }
     async fn perform(&mut self, c: Command) -> Outcome {
         let b = self.backend;
         match c {
+            Command::Nodes(op) => return self.catalog.probe(b, op).await,
+            Command::Profile(op) => return self.catalog.profile(b, *op).await,
             Command::Observe | Command::Refresh => {
                 return if self.status().await == State::Offline {
                     Err("服务未连接，请检查 Windows 服务")
@@ -118,16 +141,7 @@ impl Live<'_> {
                     Ok("状态已刷新")
                 };
             }
-            Command::StartCore => {
-                let profiles = b.list_profiles().map_err(|e| message(&e))?;
-                let active = b.settings().map_err(|e| message(&e))?.active_profile;
-                let p = profiles
-                    .iter()
-                    .find(|p| Some(&p.config) == active.as_ref())
-                    .or_else(|| profiles.first())
-                    .ok_or("请先导入配置，再启动内核")?;
-                b.start_profile(&p.config).await.map_err(|e| message(&e))?;
-            }
+            Command::StartCore => self.start_core().await?,
             Command::StopCore => {
                 b.stop_core().await.map_err(|e| message(&e))?;
             }
@@ -211,7 +225,23 @@ impl Live<'_> {
 }
 impl Service for Live<'_> {
     async fn execute(&mut self, c: Command) -> Outcome {
-        self.perform(c).await
+        use super::catalog::ProfileOp;
+        let reload = matches!(
+            &c,
+            Command::StartCore | Command::RestartCore | Command::ReloadCore | Command::Update(_)
+        ) || matches!(&c,Command::Profile(op) if matches!(**op,ProfileOp::Activate(_)|ProfileOp::Override(_)|ProfileOp::Refresh(_)|ProfileOp::RefreshAll));
+        let result = self.perform(c).await;
+        if reload
+            && self.status().await == State::Running
+            && self
+                .catalog
+                .probe(self.backend, super::catalog::Probe::Load)
+                .await
+                .is_err()
+        {
+            self.catalog.nodes = Arc::default();
+        }
+        result
     }
     async fn changed(&mut self) {
         if self.states.changed().await.is_err() {
@@ -221,24 +251,13 @@ impl Service for Live<'_> {
     async fn snapshot(&mut self) -> Snapshot {
         let b = self.backend;
         let mut s = Snapshot::empty(self.status().await);
-        if let Ok(mut settings) = b.settings() {
-            settings.override_yaml = None;
+        if let Ok(settings) = b.settings() {
             s.settings = settings;
         }
-        if let Ok(list) = b.list_profiles() {
-            s.profiles = Some(list.len());
-            s.profile = list
-                .iter()
-                .find(|p| Some(&p.config) == s.settings.active_profile.as_ref())
-                .map(|p| p.display_name.clone());
+        if s.state != State::Running {
+            self.catalog.nodes = Arc::default();
         }
-        if let Some(name) = &s.settings.active_profile {
-            s.usage = b
-                .list_subscriptions()
-                .ok()
-                .and_then(|list| list.into_iter().find(|sub| &sub.config == name))
-                .and_then(|sub| sub.usage);
-        }
+        self.catalog.project(b, &mut s);
         s.startup = b.autostart_status().ok();
         s.proxy = b.system_proxy_status().ok();
         if s.state == State::Running {
@@ -291,6 +310,7 @@ pub(super) async fn run(
                     dir,
                     states: b.backend_state(),
                     apps: None,
+                    catalog: super::catalog::Catalog::default(),
                 };
                 tokio::select! {
                     () = super::serve(&mut live, session) => {},

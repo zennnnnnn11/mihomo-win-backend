@@ -1,0 +1,313 @@
+use super::Meridian;
+use crate::{
+    bridge::{
+        Command,
+        catalog::{Probe, ProfileOp, slug},
+    },
+    model::{Action, Key, Overlay},
+    motion::Pace,
+    workspace::{Confirm, Desk, Task},
+};
+use gpui::{Context, PathPromptOptions, Window};
+use mihomo_backend::{SubscriptionImportOptions, SubscriptionOptionsPatch};
+use std::path::PathBuf;
+
+impl Meridian {
+    pub(super) fn finish_desk(
+        &mut self,
+        a: Option<Action>,
+        result: Result<&'static str, &'static str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Action::Desk(t)) = a else { return };
+        if let Err(msg) = result {
+            if matches!(t, Task::Submit | Task::SaveYaml | Task::ConfirmClear) {
+                self.model.desk.error = Some(msg);
+            }
+            return;
+        }
+        match t {
+            Task::Single(_) | Task::Test => self.model.refreshed(),
+            Task::Submit => self.close_sheet(w, cx),
+            Task::ConfirmDelete => self.model.desk.confirm = Confirm::None,
+            Task::ConfirmClear => {
+                self.model.desk.confirm = Confirm::None;
+                self.fields
+                    .yaml
+                    .update(cx, |e, cx| e.reset(String::new(), cx));
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.model.overlay = Overlay::Closed;
+        self.model.desk.error = None;
+        self.fields
+            .url
+            .update(cx, |e, cx| e.reset(String::new(), cx));
+        w.blur(cx);
+    }
+    fn open_sheet(&mut self, idx: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        self.model.reset_options();
+        let p = idx.and_then(|i| self.model.snapshot.library.get(i));
+        let r = p.and_then(|p| p.remote.as_ref());
+        let d = &mut self.model.desk;
+        d.edit = p.map(|p| p.name.clone());
+        d.automatic = r.is_none_or(|r| r.auto);
+        d.insecure = r.is_some_and(|r| r.insecure);
+        d.strategy = r
+            .and_then(|r| Desk::STRATEGIES.iter().position(|s| *s == r.strategy))
+            .unwrap_or_default();
+        d.error = None;
+        d.confirm = Confirm::None;
+        self.fields.display.update(cx, |e, cx| {
+            e.reset(p.map_or_default(|p| p.display.clone()), cx);
+        });
+        self.fields.interval.update(cx, |e, cx| {
+            e.reset(
+                r.and_then(|r| r.interval).map_or_default(|v| v.to_string()),
+                cx,
+            );
+        });
+        self.fields
+            .slug
+            .update(cx, |e, cx| e.reset(String::new(), cx));
+        self.model.overlay = Overlay::Profile;
+        let focus = if p.is_some() {
+            &self.fields.display
+        } else {
+            &self.fields.url
+        };
+        focus.read(cx).focus.clone().focus(w, cx);
+    }
+    fn submit(&self, cx: &Context<Self>) -> Result<ProfileOp, &'static str> {
+        let f = &self.fields;
+        let d = &self.model.desk;
+        let display = f.display.read(cx).text().trim().to_owned();
+        if display.contains("://") {
+            return Err("请使用名称，不要在此输入链接");
+        }
+        let value = f.interval.read(cx).text().trim();
+        let interval = if value.is_empty() {
+            None
+        } else {
+            Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|v| *v >= 15)
+                    .ok_or("更新间隔至少为 15 分钟")?,
+            )
+        };
+        let strategy = Desk::STRATEGIES[d.strategy];
+        if let Some(name) = &d.edit {
+            if display.is_empty() {
+                return Err("请输入显示名称");
+            }
+            let p = self
+                .model
+                .snapshot
+                .library
+                .iter()
+                .find(|p| p.name == *name)
+                .ok_or("配置已变化，请重新打开")?;
+            let patch = p.remote.as_ref().map(|_| SubscriptionOptionsPatch {
+                proxy_strategy: Some(strategy),
+                auto_update: Some(d.automatic),
+                update_interval_minutes: Some(interval),
+                accept_invalid_certs: Some(d.insecure),
+                ..Default::default()
+            });
+            return Ok(ProfileOp::Edit {
+                name: name.clone(),
+                display,
+                patch,
+            });
+        }
+        let url = f.url.read(cx).text().trim().to_owned();
+        mihomo_subscription::SubscriptionUrl::parse(&url)
+            .map_err(|_| "请输入有效的 HTTP 或 HTTPS 订阅链接")?;
+        let name = slug(
+            f.slug.read(cx).text(),
+            &display,
+            &self.model.snapshot.library,
+        )?;
+        let display = if display.is_empty() {
+            name.as_str().trim_end_matches(".yaml").into()
+        } else {
+            display
+        };
+        Ok(ProfileOp::Import {
+            name,
+            display,
+            url,
+            options: SubscriptionImportOptions {
+                auto_update: d.automatic,
+                accept_invalid_certs: d.insecure,
+                proxy_strategy: strategy,
+                update_interval_minutes: interval,
+                ..Default::default()
+            },
+        })
+    }
+    fn local(&mut self, cx: &Context<Self>) {
+        if self.model.preview {
+            self.dispatch(
+                Action::Desk(Task::Local),
+                Command::Profile(Box::new(ProfileOp::Local(PathBuf::new()))),
+                cx,
+            );
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("导入 YAML".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop()
+                            && view.model.pending.is_none()
+                        {
+                            view.dispatch(
+                                Action::Desk(Task::Local),
+                                Command::Profile(Box::new(ProfileOp::Local(path))),
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => view.report("无法打开文件选择器", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn probe(&self, t: Task) -> Option<Probe> {
+        if t == Task::Load {
+            return Some(Probe::Load);
+        }
+        let g = self
+            .model
+            .snapshot
+            .nodes
+            .groups
+            .get(self.model.desk.group)?;
+        Some(match t {
+            Task::Pick(i) => Probe::Select(g.name.clone(), g.members.get(i)?.clone()),
+            Task::Single(i) => Probe::Single(g.members.get(i)?.clone()),
+            Task::Test => Probe::Group {
+                group: g.name.clone(),
+                keep_fixed: true,
+            },
+            Task::Unfix => Probe::Unfix(g.name.clone()),
+            _ => return None,
+        })
+    }
+    pub(super) fn desk(&mut self, task: Task, w: &mut Window, cx: &mut Context<Self>) {
+        let action = Action::Desk(task);
+        if let Some(probe) = self.probe(task) {
+            self.dispatch(action, Command::Nodes(probe), cx);
+            return;
+        }
+        let desk = &mut self.model.desk;
+        let name = |i: usize| self.model.snapshot.library.get(i).map(|p| p.name.clone());
+        let op = match task {
+            Task::Group(i) => {
+                desk.group = i;
+                self.model.reorder();
+                return;
+            }
+            Task::Strip(s, i) => {
+                self.model.strip(s, i);
+                w.blur(cx);
+                return;
+            }
+            Task::Import | Task::Edit(_) => {
+                self.open_sheet(
+                    if let Task::Edit(i) = task {
+                        Some(i)
+                    } else {
+                        None
+                    },
+                    w,
+                    cx,
+                );
+                return;
+            }
+            Task::Auto | Task::Insecure => {
+                let (key, value) = if task == Task::Auto {
+                    (Key::Auto, &mut desk.automatic)
+                } else {
+                    (Key::Insecure, &mut desk.insecure)
+                };
+                *value = !*value;
+                let on = *value;
+                self.model
+                    .glide(key, Pace::Control, f32::from(!on), f32::from(on));
+                return;
+            }
+            Task::Cancel => {
+                desk.confirm = Confirm::None;
+                return;
+            }
+            Task::Remove(i) => {
+                desk.confirm = name(i).map_or(Confirm::None, Confirm::Delete);
+                return;
+            }
+            Task::Clear => {
+                desk.confirm = Confirm::ClearYaml;
+                return;
+            }
+            Task::Local => {
+                self.local(cx);
+                return;
+            }
+            Task::ConfirmDelete => match &desk.confirm {
+                Confirm::Delete(name) => Some(ProfileOp::Delete(name.clone())),
+                _ => None,
+            },
+            Task::Submit => {
+                desk.error = None;
+                match self.submit(cx) {
+                    Ok(op) => Some(op),
+                    Err(e) => {
+                        self.model.desk.error = Some(e);
+                        return;
+                    }
+                }
+            }
+            Task::Activate(i) => name(i).map(ProfileOp::Activate),
+            Task::Validate(i) => name(i).map(ProfileOp::Validate),
+            Task::Refresh(i) => name(i).map(ProfileOp::Refresh),
+            Task::RefreshAll => Some(ProfileOp::RefreshAll),
+            Task::SaveYaml | Task::ConfirmClear => {
+                desk.error = None;
+                let value = self.fields.yaml.read(cx).text();
+                let yaml = if task == Task::ConfirmClear || value.trim().is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                if yaml.is_none()
+                    && task == Task::SaveYaml
+                    && self.model.snapshot.settings.override_yaml.is_some()
+                {
+                    desk.confirm = Confirm::ClearYaml;
+                    return;
+                }
+                Some(ProfileOp::Override(yaml))
+            }
+            _ => None,
+        };
+        if let Some(op) = op {
+            self.dispatch(action, Command::Profile(Box::new(op)), cx);
+        }
+    }
+}

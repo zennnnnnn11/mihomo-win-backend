@@ -29,6 +29,9 @@ static SERIF: LazyLock<Font> = LazyLock::new(|| {
 static MONO: LazyLock<Font> =
     LazyLock::new(|| stack("Consolas", &["Cascadia Mono", "Microsoft YaHei UI"]));
 
+pub(crate) fn mono() -> Font {
+    MONO.clone()
+}
 pub(crate) fn ui() -> Font {
     SANS.clone()
 }

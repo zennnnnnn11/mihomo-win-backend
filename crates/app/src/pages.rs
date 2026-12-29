@@ -1,7 +1,16 @@
+mod import;
 mod overview;
 mod preferences;
+mod profiles;
+mod proxies;
 mod uwp;
-pub(crate) use uwp::drawer;
+pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
+    if ui.model.overlay == crate::model::Overlay::Profile {
+        import::render(ui)
+    } else {
+        uwp::drawer(ui)
+    }
+}
 
 use crate::{
     bridge::Snapshot,
@@ -63,10 +72,13 @@ pub(crate) fn sheet(
     small: bool,
 ) -> Stateful<Div> {
     let content = match page {
+        Page::Proxies => proxies::render(ui),
+        Page::Profiles => profiles::render(ui),
         Page::Overview => overview::render(ui, small),
         Page::Preferences => preferences::render(ui),
         _ => placeholder(ui, page),
     };
+    let fixed = matches!(page, Page::Proxies | Page::Profiles);
     column()
         .id(page.title())
         .absolute()
@@ -76,27 +88,26 @@ pub(crate) fn sheet(
         .opacity(opacity)
         .when(page == Page::Preferences, |el| el.track_scroll(ui.scroll))
         .when(!ui.inert || ui.model.drawer(), |el| {
-            el.overflow_y_scroll().occlude()
+            el.when_else(
+                fixed,
+                gpui::Styled::overflow_hidden,
+                gpui::StatefulInteractiveElement::overflow_y_scroll,
+            )
+            .occlude()
         })
         .items_center()
         .px(px(if small { 23. } else { 38. }))
         .pt(ui.fit(31., 16.))
         .pb(ui.fit(32., 15.))
-        .child(content.w_full().max_w(px(990.)).flex_none())
+        .child(content.w_full().max_w(px(990.)).when_else(
+            fixed,
+            |e| e.flex_1().min_h_0().overflow_hidden(),
+            gpui::Styled::flex_none,
+        ))
 }
 
 fn placeholder(ui: &Ui<'_, '_>, page: Page) -> Div {
     let (subtitle, label, caption) = match page {
-        Page::Proxies => (
-            "按策略组查看可用线路与延迟。",
-            "PROXY GROUPS",
-            "节点选择与延迟测试将在后续版本开放。",
-        ),
-        Page::Profiles => (
-            "在本地管理配置、订阅与覆写。",
-            "PROFILES  /  OVERRIDE",
-            "订阅导入、更新与覆写编辑将在后续版本开放。",
-        ),
         Page::Rules => (
             "按匹配顺序查看网络请求的去向。",
             "ROUTING TABLE",
@@ -107,7 +118,7 @@ fn placeholder(ui: &Ui<'_, '_>, page: Page) -> Div {
             "CONNECTIONS  /  LOGS",
             "实时连接与日志视图将在后续版本开放。",
         ),
-        Page::Overview | Page::Preferences => return column(),
+        Page::Proxies | Page::Profiles | Page::Overview | Page::Preferences => return column(),
     };
     column()
         .child(CatalogHeader::render(ui, page, subtitle))

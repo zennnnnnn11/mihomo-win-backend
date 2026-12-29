@@ -8,6 +8,12 @@ use gpui::{App, AppContext, Context, Entity, Window};
 use mihomo_backend::Settings;
 
 pub(crate) struct Fields {
+    pub(crate) filter: Entity<TextField>,
+    pub(crate) yaml: Entity<TextField>,
+    pub(crate) url: Entity<TextField>,
+    pub(crate) display: Entity<TextField>,
+    pub(crate) slug: Entity<TextField>,
+    pub(crate) interval: Entity<TextField>,
     pub(crate) port: Entity<TextField>,
     pub(crate) bypass: Entity<TextField>,
     pub(crate) mtu: Entity<TextField>,
@@ -17,12 +23,34 @@ pub(crate) struct Fields {
 }
 impl Fields {
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Meridian>) -> Self {
+        let yaml = cx.new(|cx| TextField::yaml(w, cx));
+        let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
+        cx.observe(&filter, |view, e, cx| {
+            let text = e.read(cx).text();
+            if text != view.model.desk.filter {
+                text.clone_into(&mut view.model.desk.filter);
+                view.model.reorder();
+            }
+            cx.notify();
+        })
+        .detach();
+        let url = cx.new(|cx| {
+            let mut e = TextField::new("粘贴订阅链接 · 输入已隐藏", w, cx);
+            e.secret();
+            e
+        });
         let mut field = |hint| {
             let e = cx.new(|cx| TextField::new(hint, w, cx));
             cx.observe(&e, |_, _, cx| cx.notify()).detach();
             e
         };
         Self {
+            yaml,
+            filter,
+            url,
+            display: field("显示名称"),
+            slug: field("配置标识 · 留空自动生成"),
+            interval: field("分钟 · 留空跟随提供商"),
             port: field("混合端口"),
             bypass: field("绕过列表"),
             mtu: field("自动"),
@@ -32,6 +60,9 @@ impl Fields {
         }
     }
     pub(crate) fn sync(&self, s: &Settings, cx: &mut App) {
+        self.yaml.update(cx, |f, cx| {
+            f.sync(s.override_yaml.clone().unwrap_or_default(), cx);
+        });
         let r = &s.runtime;
         for (e, value) in [
             (&self.port, r.mixed_port.to_string()),

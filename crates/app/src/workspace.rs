@@ -1,0 +1,218 @@
+use crate::{
+    bridge::catalog::Nodes,
+    model::{AppModel, Key, index},
+    motion::Pace,
+};
+use mihomo_backend::{ConfigName, ProxyStrategy, controller::Proxy};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Strip {
+    Sort,
+    Tab,
+    Strategy,
+}
+impl Strip {
+    pub(crate) fn options(self) -> (&'static [&'static str], f32) {
+        match self {
+            Self::Sort => (&["默认", "延迟"], 46.),
+            Self::Tab => (&["配置文件", "全局覆写"], 92.),
+            Self::Strategy => (&["Auto", "Direct", "Local", "System"], 68.),
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Task {
+    Group(usize),
+    Pick(usize),
+    Single(usize),
+    Unfix,
+    Test,
+    Load,
+    Strip(Strip, usize),
+    Import,
+    Local,
+    RefreshAll,
+    Activate(usize),
+    Validate(usize),
+    Refresh(usize),
+    Edit(usize),
+    Remove(usize),
+    ConfirmDelete,
+    Cancel,
+    Submit,
+    Auto,
+    Insecure,
+    SaveYaml,
+    Clear,
+    ConfirmClear,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum Sort {
+    #[default]
+    Default,
+    Latency,
+}
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum Confirm {
+    #[default]
+    None,
+    Delete(ConfigName),
+    ClearYaml,
+}
+#[derive(Default)]
+pub(crate) struct Desk {
+    pub(crate) group: usize,
+    pub(crate) sort: Sort,
+    pub(crate) order: Arc<Vec<usize>>,
+    pub(crate) filter: String,
+    pub(crate) tab: usize,
+    pub(crate) strategy: usize,
+    pub(crate) automatic: bool,
+    pub(crate) insecure: bool,
+    pub(crate) edit: Option<ConfigName>,
+    pub(crate) confirm: Confirm,
+    pub(crate) error: Option<&'static str>,
+}
+impl Desk {
+    pub(crate) fn selected(&self, s: Strip) -> usize {
+        match s {
+            Strip::Tab => self.tab,
+            Strip::Sort => usize::from(self.sort == Sort::Latency),
+            Strip::Strategy => self.strategy,
+        }
+    }
+    pub(crate) const STRATEGIES: [ProxyStrategy; 4] = [
+        ProxyStrategy::Auto,
+        ProxyStrategy::Direct,
+        ProxyStrategy::LocalCore,
+        ProxyStrategy::System,
+    ];
+}
+impl AppModel {
+    pub(crate) fn strip(&mut self, s: Strip, i: usize) {
+        let old = self.desk.selected(s);
+        match s {
+            Strip::Tab => {
+                self.desk.tab = i;
+                self.desk.confirm = Confirm::None;
+                self.desk.error = None;
+            }
+            Strip::Sort => {
+                self.desk.sort = if i == 1 { Sort::Latency } else { Sort::Default };
+                self.reorder();
+            }
+            Strip::Strategy => self.desk.strategy = i,
+        }
+        self.glide(Key::Strip(s), Pace::Control, index(old), index(i));
+    }
+    pub(crate) fn reorder(&mut self) {
+        let d = &mut self.desk;
+        if d.group >= self.snapshot.nodes.groups.len() {
+            d.group = 0;
+        }
+        d.order = Arc::new(filtered(
+            &self.snapshot.nodes,
+            d.group,
+            &d.filter,
+            d.sort == Sort::Latency,
+        ));
+    }
+}
+pub(crate) fn delay(p: &Proxy) -> String {
+    if p.alive {
+        p.delay_ms.map_or_else(|| "—".into(), |v| format!("{v} ms"))
+    } else {
+        "超时".into()
+    }
+}
+pub(crate) fn filtered(data: &Nodes, group: usize, query: &str, sort: bool) -> Vec<usize> {
+    let Some(g) = data.groups.get(group) else {
+        return Vec::new();
+    };
+    let q = query.trim().to_lowercase();
+    let mut order: Vec<_> = g
+        .members
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            q.is_empty()
+                || n.to_lowercase().contains(&q)
+                || data
+                    .entries
+                    .get(*n)
+                    .is_some_and(|p| p.protocol.to_lowercase().contains(&q))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if sort {
+        order.sort_by_cached_key(|i| {
+            data.entries
+                .get(&g.members[*i])
+                .and_then(|p| p.delay_ms.filter(|_| p.alive))
+                .map_or(u32::MAX, std::num::NonZeroU32::get)
+        });
+    }
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mihomo_backend::controller::{GroupKind, ProxyGroup};
+    use std::{collections::HashMap, num::NonZeroU32};
+
+    fn sample_nodes() -> Nodes {
+        let mut entries = HashMap::new();
+        for (name, protocol, alive, ms) in [
+            ("Tokyo 01", "VLESS", true, Some(48)),
+            ("Paris", "VLESS", false, None),
+            ("HK 01", "HY2", true, Some(22)),
+            ("DIRECT", "DIRECT", true, None),
+        ] {
+            entries.insert(
+                name.into(),
+                Proxy {
+                    name: name.into(),
+                    protocol: protocol.into(),
+                    udp: true,
+                    alive,
+                    delay_ms: ms.and_then(NonZeroU32::new),
+                },
+            );
+        }
+        Nodes {
+            groups: vec![ProxyGroup {
+                name: "Auto".into(),
+                kind: GroupKind::UrlTest,
+                members: vec![
+                    "Tokyo 01".into(),
+                    "Paris".into(),
+                    "HK 01".into(),
+                    "DIRECT".into(),
+                ],
+                selected: Some("HK 01".into()),
+                fixed: None,
+            }],
+            entries,
+        }
+    }
+
+    #[test]
+    fn filtered_matches_name_and_protocol_and_sorts_live_delays_first() {
+        let nodes = sample_nodes();
+        assert_eq!(filtered(&nodes, 0, "", false), vec![0, 1, 2, 3]);
+        assert_eq!(filtered(&nodes, 0, "", true), vec![2, 0, 1, 3]);
+        assert_eq!(filtered(&nodes, 0, "hy2", false), vec![2]);
+        assert_eq!(filtered(&nodes, 0, "vless", true), vec![0, 1]);
+        assert_eq!(filtered(&nodes, 99, "", false), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn delay_formats_live_unmeasured_and_dead_proxies() {
+        let nodes = sample_nodes();
+        assert_eq!(delay(&nodes.entries["HK 01"]), "22 ms");
+        assert_eq!(delay(&nodes.entries["DIRECT"]), "—");
+        assert_eq!(delay(&nodes.entries["Paris"]), "超时");
+    }
+}

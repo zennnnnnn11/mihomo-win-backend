@@ -131,6 +131,7 @@ pub(crate) enum Form {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
+    Desk(crate::workspace::Task),
     Navigate(Page),
     Toggle(Setting),
     Select(Group, usize),
@@ -156,20 +157,26 @@ pub(crate) enum Action {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
+    Strip(crate::workspace::Strip),
+    Delay,
+    Auto,
+    Insecure,
     Navigation,
     Page,
     Segment(Group),
     Quota,
     Switch(Setting),
-    Hover(&'static str),
-    Press(&'static str),
+    Hover(&'static str, usize),
+    Press(&'static str, usize),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Overlay {
     Closed,
     Loopback,
+    Profile,
 }
 pub(crate) struct AppModel {
+    pub(crate) desk: crate::workspace::Desk,
     pub(crate) preview: bool,
     pub(crate) snapshot: Snapshot,
     pub(crate) page: Page,
@@ -188,6 +195,7 @@ impl AppModel {
     pub(crate) fn new(preview: bool, system_motion: bool) -> Self {
         Self {
             preview,
+            desk: crate::workspace::Desk::default(),
             system_motion,
             notice: None,
             pending: None,
@@ -223,7 +231,7 @@ impl AppModel {
         }
     }
     pub(crate) fn drawer(&self) -> bool {
-        self.overlay == Overlay::Loopback
+        self.overlay != Overlay::Closed
     }
     pub(crate) fn reduced(&self) -> bool {
         !self.system_motion || !self.appearance.motion
@@ -260,14 +268,33 @@ impl AppModel {
             self.tracks
                 .retain(|k, _| !matches!(k, Key::Switch(Setting::Uwp(_))));
         }
+        let changed = !std::sync::Arc::ptr_eq(&self.snapshot.nodes, &snapshot.nodes);
+        if changed
+            && let Some(name) = self
+                .snapshot
+                .nodes
+                .groups
+                .get(self.desk.group)
+                .map(|g| &g.name)
+        {
+            self.desk.group = snapshot
+                .nodes
+                .groups
+                .iter()
+                .position(|g| g.name == *name)
+                .unwrap_or_default();
+        }
         self.snapshot = snapshot;
+        if changed {
+            self.reorder();
+        }
         for (s, on) in settings.into_iter().zip(before) {
             if on != self.enabled(s) {
                 self.glide(Key::Switch(s), Pace::Control, f32::from(on), f32::from(!on));
             }
         }
     }
-    fn glide(&mut self, key: Key, pace: Pace, initial: f32, target: f32) {
+    pub(crate) fn glide(&mut self, key: Key, pace: Pace, initial: f32, target: f32) {
         self.tracks
             .entry(key)
             .or_insert_with(|| Track::new(pace, initial))
@@ -280,7 +307,7 @@ impl AppModel {
 
     pub(crate) fn clear_feedback(&mut self) {
         self.tracks
-            .retain(|k, _| !matches!(k, Key::Hover(_) | Key::Press(_)));
+            .retain(|k, _| !matches!(k, Key::Hover(_, _) | Key::Press(_, _)));
     }
 
     pub(crate) fn advance(&mut self, frame: &mut Frame) {
@@ -302,11 +329,26 @@ impl AppModel {
     pub(crate) fn value(&self, key: Key) -> f32 {
         self.values.get(&key).copied().unwrap_or_else(|| match key {
             Key::Segment(g) => index(g.index(&self.snapshot)),
-            Key::Page => 1.,
+            Key::Strip(s) => index(self.desk.selected(s)),
+            Key::Delay | Key::Page => 1.,
+            Key::Auto => f32::from(self.desk.automatic),
+            Key::Insecure => f32::from(self.desk.insecure),
             _ => 0.,
         })
     }
 
+    pub(crate) fn refreshed(&mut self) {
+        self.tracks.remove(&Key::Delay);
+        self.glide(Key::Delay, Pace::Control, 0., 1.);
+    }
+    pub(crate) fn reset_options(&mut self) {
+        self.tracks.retain(|k, _| {
+            !matches!(
+                k,
+                Key::Strip(crate::workspace::Strip::Strategy) | Key::Auto | Key::Insecure
+            )
+        });
+    }
     pub(crate) fn navigate(&mut self, page: Page) {
         if self.page != page {
             self.clear_feedback();

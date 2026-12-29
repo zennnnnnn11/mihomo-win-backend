@@ -12,6 +12,8 @@ workspace = true
 visual-tests = ["gpui_platform/test-support", "image/png"]
 
 [dependencies]
+mihomo-subscription.workspace = true
+time = "0.3"
 clap.workspace = true
 mihomo-config.workspace = true
 serde.workspace = true

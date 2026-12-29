@@ -1,26 +1,34 @@
-//! Single-line GPUI editor. The same shaped line drives hit tests, the IME
+//! Single-line and multiline GPUI editor. The same shaped line drives hit tests, the IME
 //! candidate rectangle, horizontal scrolling and paint.
 mod buffer;
+mod layout;
 use crate::{
     squircle::Surface,
-    theme::{COBALT, INK, LINE, MUTED},
-    typography,
+    theme::{COBALT, LINE},
 };
 use buffer::Buffer;
 use gpui::{
-    Bounds, ClipboardItem, ContentMask, Context, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, Render, ShapedLine, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    KeyDownEvent, MouseButton, Pixels, Point, Render, UTF16Selection, Window, canvas, div, point,
+    prelude::*, px, rgb, rgba,
 };
 use std::ops::Range;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Plain,
+    Secret,
+}
 
 pub(crate) struct TextField {
     pub(crate) focus: FocusHandle,
     hint: &'static str,
     buffer: Buffer,
-    layout: Option<(ShapedLine, Point<Pixels>)>,
+    layout: Vec<layout::Line>,
+    visibility: Visibility,
+    follow: bool,
     dragging: bool,
-    scroll: Pixels,
+    scroll: Point<Pixels>,
     dirty: bool,
 }
 impl TextField {
@@ -29,7 +37,9 @@ impl TextField {
         cx.on_blur(&focus, window, |this, _, cx| {
             this.dragging = false;
             this.buffer.mark = None;
-            this.scroll = px(0.);
+            if !this.buffer.multiline {
+                this.scroll = Point::default();
+            }
             cx.notify();
         })
         .detach();
@@ -38,11 +48,30 @@ impl TextField {
             focus,
             hint,
             buffer: Buffer::default(),
-            layout: None,
+            layout: Vec::new(),
+            visibility: Visibility::Plain,
+            follow: true,
             dragging: false,
-            scroll: px(0.),
+            scroll: Point::default(),
             dirty: false,
         }
+    }
+    pub(crate) fn yaml(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut f = Self::new("# 在此输入全局 YAML 覆写", w, cx);
+        f.buffer.multiline = true;
+        f.buffer.reindex();
+        f
+    }
+    pub(crate) fn secret(&mut self) {
+        self.visibility = Visibility::Secret;
+    }
+    pub(super) fn is_secret(&self) -> bool {
+        self.visibility == Visibility::Secret
+    }
+    pub(crate) fn reset(&mut self, value: String, cx: &mut Context<Self>) {
+        self.dirty = false;
+        self.scroll = Point::default();
+        self.sync(value, cx);
     }
     pub(crate) fn text(&self) -> &str {
         &self.buffer.text
@@ -52,10 +81,13 @@ impl TextField {
             self.dirty = false;
         } else if !self.dirty {
             self.buffer = Buffer {
+                multiline: self.buffer.multiline,
                 text: value,
                 ..Default::default()
             };
-            self.layout = None;
+            self.buffer.reindex();
+            self.layout.clear();
+            self.follow = true;
             cx.notify();
         }
     }
@@ -66,14 +98,9 @@ impl TextField {
     }
     fn edit(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
-        self.layout = None;
+        self.follow = true;
+        self.layout.clear();
         cx.notify();
-    }
-    fn hit(&self, x: Pixels) -> usize {
-        self.layout.as_ref().map_or(0, |(line, origin)| {
-            line.closest_index_for_x(x - origin.x)
-                .min(self.text().len())
-        })
     }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.mark.is_some() || event.keystroke.modifiers.alt {
@@ -88,7 +115,7 @@ impl TextField {
                 b.anchor = 0;
                 b.head = b.text.len();
             }
-            "c" | "x" if ctrl => {
+            "c" | "x" if ctrl && self.visibility == Visibility::Plain => {
                 if !b.selection().is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(b.text[b.selection()].into()));
                     if k.key == "x" {
@@ -103,6 +130,21 @@ impl TextField {
                     self.edit(cx);
                 }
             }
+            "enter" if b.multiline => {
+                b.newline();
+                self.edit(cx);
+            }
+            "tab" if b.multiline => {
+                b.indent(extend);
+                self.edit(cx);
+            }
+            "up" | "down" if b.multiline => b.vertical(k.key == "down", extend),
+            "z" | "y" if ctrl && b.multiline => {
+                b.undo(k.key == "y" || extend);
+                self.edit(cx);
+            }
+            "home" if !ctrl => b.select(b.span(b.line(b.head)).start, extend),
+            "end" if !ctrl => b.select(b.span(b.line(b.head)).end, extend),
             "home" => b.select(0, extend),
             "end" => b.select(b.text.len(), extend),
             "left" | "right" => b.step(k.key == "right", extend, ctrl),
@@ -112,61 +154,14 @@ impl TextField {
             }
             _ => return,
         }
-        if self.layout.is_none() {
+        self.follow = true;
+        if self.layout.is_empty() {
             w.notify_text_input_changed(&self.focus);
         } else {
             w.notify_text_selection_changed(&self.focus);
         }
         cx.stop_propagation();
         cx.notify();
-    }
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.focus.is_focused(window);
-        let b = &self.buffer;
-        let empty = b.text.is_empty();
-        let text = if empty { self.hint } else { &b.text };
-        let run = TextRun {
-            len: text.len(),
-            font: typography::ui(),
-            color: rgb(if empty { MUTED } else { INK }).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window
-            .text_system()
-            .shape_line(text.to_owned().into(), px(13.), &[run], None);
-        let caret = line.x_for_index(b.head);
-        if focus {
-            self.scroll = self
-                .scroll
-                .min(caret)
-                .max(caret - bounds.size.width + px(2.))
-                .max(px(0.));
-        }
-        let origin = bounds.origin - point(self.scroll, px(0.));
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            let rect = |r: Range<usize>, top: f32, h: f32| {
-                let x = line.x_for_index(r.start);
-                Bounds::new(
-                    origin + point(x, px(top)),
-                    size((line.x_for_index(r.end) - x).max(px(1.)), px(h)),
-                )
-            };
-            if focus && !b.selection().is_empty() {
-                window.paint_quad(fill(rect(b.selection(), 0., 20.), rgb(COBALT).alpha(0.15)));
-            }
-            let _ = line.paint(origin, px(20.), TextAlign::Left, None, window, cx);
-            if focus {
-                if let Some(mark) = &b.mark {
-                    window.paint_quad(fill(rect(mark.clone(), 19., 1.), rgb(COBALT)));
-                }
-                if b.selection().is_empty() {
-                    window.paint_quad(fill(rect(b.selection(), 1., 18.), rgb(COBALT)));
-                }
-            }
-        });
-        self.layout = Some((line, origin));
     }
 }
 
@@ -181,6 +176,11 @@ impl Render for TextField {
         };
         div()
             .id("editor")
+            .key_context(if self.buffer.multiline {
+                "Yaml"
+            } else {
+                "Input"
+            })
             .relative()
             .track_focus(&focus)
             .aria_label(self.hint)
@@ -188,7 +188,25 @@ impl Render for TextField {
             .flex()
             .items_center()
             .w_full()
-            .h(px(35.))
+            .when_else(
+                self.buffer.multiline,
+                |el| {
+                    el.h_full().py(px(12.)).on_scroll(cx.listener(
+                        |this, e: &gpui::ScrollEvent, _, cx| {
+                            let d = e.delta.pixel_delta(px(21.));
+                            this.scroll -= if e.modifiers.shift {
+                                point(d.y + d.x, px(0.))
+                            } else {
+                                d
+                            };
+                            this.follow = false;
+                            cx.stop_propagation();
+                            cx.notify();
+                        },
+                    ))
+                },
+                |el| el.h(px(35.)),
+            )
             .px(px(11.))
             .cursor_text()
             .child(
@@ -204,19 +222,19 @@ impl Render for TextField {
                 cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
                     this.focus.focus(w, cx);
                     this.dragging = true;
+                    this.follow = true;
                     if e.click_count >= 2 {
                         this.buffer.anchor = 0;
                         this.buffer.head = this.text().len();
                     } else {
-                        this.buffer
-                            .select(this.hit(e.position.x), e.modifiers.shift);
+                        this.buffer.select(this.hit(e.position), e.modifiers.shift);
                     }
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                 if this.dragging {
-                    this.buffer.select(this.hit(e.position.x), true);
+                    this.buffer.select(this.hit(e.position), true);
                     cx.notify();
                 }
             }))
@@ -241,7 +259,9 @@ impl Render for TextField {
                     },
                 )
                 .w_full()
-                .h(px(20.)),
+                .when_else(self.buffer.multiline, gpui::Styled::h_full, |el| {
+                    el.h(px(21.))
+                }),
             )
     }
 }
@@ -313,18 +333,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let Some((line, origin)) = &self.layout else {
-            return Some(bounds);
-        };
-        let r = self.buffer.bytes(r);
-        let x = line.x_for_index(r.start);
-        Some(Bounds::new(
-            *origin + point(x, px(0.)),
-            size(
-                (line.x_for_index(r.end) - x).max(px(1.)),
-                bounds.size.height,
-            ),
-        ))
+        Some(self.bounds(self.buffer.bytes(r), bounds))
     }
     fn character_index_for_point(
         &mut self,
@@ -332,7 +341,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let i = self.hit(p.x);
+        let i = self.hit(p);
         Some(self.buffer.utf16(i..i).start)
     }
 }

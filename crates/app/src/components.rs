@@ -27,6 +27,7 @@ pub(crate) struct Ui<'a, 'b> {
     pub(crate) cx: &'a Context<'b, Meridian>,
     pub(crate) inert: bool,
     pub(crate) short: bool,
+    pub(crate) wide: bool,
 }
 
 impl Ui<'_, '_> {
@@ -35,7 +36,12 @@ impl Ui<'_, '_> {
     }
 
     pub(crate) fn highlight(&self, id: &'static str) -> f32 {
-        0.45 * self.model.value(Key::Hover(id)) + 0.55 * self.model.value(Key::Press(id))
+        self.highlight_in(id, usize::MAX)
+    }
+
+    pub(crate) fn highlight_in(&self, id: &'static str, scope: usize) -> f32 {
+        0.45 * self.model.value(Key::Hover(id, scope))
+            + 0.55 * self.model.value(Key::Press(id, scope))
     }
 
     pub(crate) fn button(
@@ -44,7 +50,17 @@ impl Ui<'_, '_> {
         label: &'static str,
         action: Action,
     ) -> Stateful<Div> {
-        let control = row().id(id).justify_center();
+        self.button_in(id, usize::MAX, label, action)
+    }
+
+    pub(crate) fn button_in(
+        &self,
+        id: &'static str,
+        scope: usize,
+        label: &'static str,
+        action: Action,
+    ) -> Stateful<Div> {
+        let control = row().id((id, scope)).justify_center();
         if self.inert {
             return control;
         }
@@ -57,23 +73,23 @@ impl Ui<'_, '_> {
             .focus_visible(|s| s.bg(rgba(0x194b_b721)).text_color(rgb(COBALT)))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                this.model.feedback(Key::Hover(id), *over);
+                this.model.feedback(Key::Hover(id, scope), *over);
                 if !over {
-                    this.model.feedback(Key::Press(id), false);
+                    this.model.feedback(Key::Press(id, scope), false);
                 }
                 cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    this.model.feedback(Key::Press(id), true);
+                    this.model.feedback(Key::Press(id, scope), true);
                     cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    this.model.feedback(Key::Press(id), false);
+                    this.model.feedback(Key::Press(id, scope), false);
                     cx.notify();
                 }),
             )
@@ -218,7 +234,35 @@ pub(crate) struct SegmentedControl;
 impl SegmentedControl {
     pub(crate) fn render(ui: &Ui<'_, '_>, g: Group) -> Div {
         let cell = if g == Group::Log { 48. } else { 58. };
-        let x = ui.model.value(Key::Segment(g)) * cell;
+        Self::buttons(
+            ui,
+            g.labels(),
+            cell,
+            ui.model.value(Key::Segment(g)),
+            g.index(&ui.model.snapshot),
+            |i| Action::Select(g, i),
+        )
+    }
+    pub(crate) fn strip(ui: &Ui<'_, '_>, s: crate::workspace::Strip) -> Div {
+        let (titles, cell) = s.options();
+        Self::buttons(
+            ui,
+            titles,
+            cell,
+            ui.model.value(Key::Strip(s)),
+            ui.model.desk.selected(s),
+            |i| Action::Desk(crate::workspace::Task::Strip(s, i)),
+        )
+    }
+    fn buttons(
+        ui: &Ui<'_, '_>,
+        titles: &'static [&'static str],
+        cell: f32,
+        pos: f32,
+        current: usize,
+        action: impl Fn(usize) -> Action,
+    ) -> Div {
+        let x = pos * cell;
         row()
             .relative()
             .flex_none()
@@ -240,9 +284,9 @@ impl SegmentedControl {
                     .w(px(cell))
                     .child(Surface::glass(0.85).layer(9.)),
             )
-            .children(g.labels().iter().enumerate().map(|(i, &title)| {
-                let selected = i == g.index(&ui.model.snapshot);
-                ui.button(title, title, Action::Select(g, i))
+            .children(titles.iter().enumerate().map(|(i, &title)| {
+                let selected = i == current;
+                ui.button(title, title, action(i))
                     .role(Role::RadioButton)
                     .aria_toggled(selected.into())
                     .w(px(cell))
@@ -272,7 +316,17 @@ impl ActionButton {
         title: &'static str,
         action: Action,
     ) -> Stateful<Div> {
-        let hover = ui.highlight(title);
+        self.render_in(ui, usize::MAX, title, action)
+    }
+
+    pub(crate) fn render_in(
+        self,
+        ui: &Ui<'_, '_>,
+        scope: usize,
+        title: &'static str,
+        action: Action,
+    ) -> Stateful<Div> {
+        let hover = ui.highlight_in(title, scope);
         let (surface, color) = match self {
             Self::Primary => (
                 Surface {
@@ -298,7 +352,7 @@ impl ActionButton {
                 RED,
             ),
         };
-        ui.button(title, title, action)
+        ui.button_in(title, scope, title, action)
             .relative()
             .h(px(35.))
             .min_w(px(88.))

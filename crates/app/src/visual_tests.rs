@@ -5,6 +5,7 @@ use crate::{
     model::{Action, Page, Setting},
     shell::Meridian,
     window_options,
+    workspace::{Strip, Task},
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, MouseDownEvent, MouseUpEvent, PlatformInput,
@@ -76,6 +77,22 @@ async fn review(
             }
         })?;
         capture(handle, &format!("{page:?}"), cx)?;
+        if page == Page::Profiles {
+            handle.update(cx, |view, w, cx| {
+                view.activate(Action::Desk(Task::Import), w, cx);
+                assert!(view.model.drawer());
+            })?;
+            capture(handle, "ImportSheet", cx)?;
+            handle.update(cx, |view, w, cx| {
+                view.activate(Action::Drawer(false), w, cx);
+                view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
+                assert_eq!(view.model.desk.tab, 1);
+            })?;
+            capture(handle, "Override", cx)?;
+            handle.update(cx, |view, w, cx| {
+                view.activate(Action::Desk(Task::Strip(Strip::Tab, 0)), w, cx);
+            })?;
+        }
         if page == Page::Preferences {
             raw.update(cx, |_, w, cx| {
                 click(

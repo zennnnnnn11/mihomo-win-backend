@@ -1,5 +1,8 @@
 //! Serial mutations and lossless replies. Only telemetry and its visibility gate
 //! are latest-value channels. No backend or file handles on the GPUI executor.
+pub(crate) mod catalog;
+mod fixtures;
+mod library;
 mod live;
 mod preview;
 mod telemetry;
@@ -92,6 +95,8 @@ impl State {
 }
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub(crate) nodes: Arc<catalog::Nodes>,
+    pub(crate) library: Vec<catalog::Profile>,
     pub(crate) state: State,
     pub(crate) port: Option<u16>,
     pub(crate) version: Option<String>,
@@ -110,6 +115,8 @@ impl Snapshot {
     pub(crate) fn empty(state: State) -> Self {
         Self {
             state,
+            nodes: Arc::default(),
+            library: Vec::new(),
             port: None,
             version: None,
             usage: None,
@@ -184,8 +191,9 @@ impl Edit {
     }
 }
 
-#[derive(Clone, Debug)]
 pub(crate) enum Command {
+    Nodes(catalog::Probe),
+    Profile(Box<catalog::ProfileOp>),
     Observe,
     Refresh,
     StartCore,
