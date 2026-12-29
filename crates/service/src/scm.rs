@@ -103,6 +103,7 @@ fn status(
 fn service_main(args: Vec<OsString>) {
     let name = args.into_iter().next();
     if let Err(e) = registered(name.as_ref().and_then(|s| s.to_str())) {
+        crate::diagnostics::report("service terminated", &e);
         tracing::error!(error=%e,"service terminated");
     }
 }
@@ -167,7 +168,7 @@ fn run(
         loop {
             tokio::select! {
                 done = &mut task => {
-                    done.map_err(|_|ServiceError::Supervisor)??;
+                    done.map_err(crate::diagnostics::failure("join supervisor", ServiceError::Supervisor))??;
                     break;
                 }
                 () = tokio::time::sleep(Duration::from_secs(5)) => {

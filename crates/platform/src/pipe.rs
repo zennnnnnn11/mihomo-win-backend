@@ -5,15 +5,19 @@ pub use auth::{
     ClientIdentity, SessionPolicy, active_console_session_id, authenticate, current_user_sid,
 };
 
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, PipeMode, ServerOptions};
 use windows::{
     Win32::{
+        Foundation::{
+            ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+            ERROR_PIPE_NOT_CONNECTED, WIN32_ERROR,
+        },
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
-            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_MODE, OPEN_EXISTING,
-            SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_DATA,
+            OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
         },
         System::{
             Pipes::GetNamedPipeServerProcessId,
@@ -36,7 +40,26 @@ use crate::{
 pub const SERVICE_PIPE: &str = r"\\.\pipe\mihomo-win-control";
 pub const MAX_INSTANCES: usize = 8;
 pub const MIHOMO_SDDL: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)";
-const CLIENT_ACCESS: u32 = 0x0010_0003;
+const CLIENT_ACCESS: u32 = SYNCHRONIZE.0 | FILE_READ_DATA.0 | FILE_WRITE_DATA.0;
+const MAX_PIPE_NAME_UNITS: usize = 256;
+
+/// Disconnects that can race a pending server accept.
+#[must_use]
+pub fn disconnected(error: &io::Error) -> bool {
+    matches!(
+        error
+            .raw_os_error()
+            .map(|code| WIN32_ERROR(code.cast_unsigned())),
+        Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
+    )
+}
+
+/// Retry only transient opens while the child brings up its controller.
+#[must_use]
+pub fn not_ready(error: &Error) -> bool {
+    matches!(error, Error::Windows(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult()
+        || e.code() == ERROR_PIPE_BUSY.to_hresult())
+}
 
 /// # Errors
 /// Only canonical numeric Windows user SIDs can be interpolated into the DACL.
@@ -59,7 +82,7 @@ pub fn service_sddl(owner_sid: &str) -> Result<String> {
         return Err(Error::Invalid("owner SID length"));
     }
     Ok(format!(
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100003;;;{owner_sid})"
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{CLIENT_ACCESS:08X};;;{owner_sid})"
     ))
 }
 
@@ -67,7 +90,9 @@ fn validate_name(name: &str) -> Result<()> {
     let leaf = name
         .strip_prefix(r"\\.\pipe\")
         .ok_or(Error::Invalid("local pipe path"))?;
-    if leaf.is_empty() || leaf.contains(['\0', '/', '\\', ':']) || name.encode_utf16().count() > 256
+    if leaf.is_empty()
+        || leaf.contains(['\0', '/', '\\', ':'])
+        || name.encode_utf16().count() > MAX_PIPE_NAME_UNITS
     {
         return Err(Error::Invalid("pipe leaf"));
     }
@@ -133,7 +158,7 @@ impl Listener {
         if let Err(e) = pending.connect().await {
             // A client can vanish before ConnectNamedPipe. Keep ownership
             // of the name while resetting this disconnected instance.
-            if matches!(e.raw_os_error(), Some(109 | 232 | 233)) {
+            if disconnected(&e) {
                 let _ = pending.disconnect();
             }
             return Err(e.into());
@@ -162,7 +187,7 @@ pub(crate) fn open(name: &str) -> Result<NamedPipeClient> {
         CreateFileW(
             PCWSTR(name.as_ptr()),
             CLIENT_ACCESS,
-            FILE_SHARE_MODE(0),
+            FILE_SHARE_NONE,
             None,
             OPEN_EXISTING,
             FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
@@ -252,6 +277,25 @@ pub fn connect_child(name: &str, child: &Child) -> Result<NamedPipeClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_retry_the_documented_pipe_failures() {
+        use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+        for code in [ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED] {
+            assert!(disconnected(&io::Error::from_raw_os_error(
+                code.0.cast_signed()
+            )));
+        }
+        for code in [ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_ACCESS_DENIED] {
+            let error = windows::core::Error::from_hresult(code.to_hresult());
+            assert_eq!(not_ready(&error.into()), code != ERROR_ACCESS_DENIED);
+            assert!(!disconnected(&io::Error::from_raw_os_error(
+                code.0.cast_signed()
+            )));
+        }
+        assert!(!disconnected(&io::Error::other("disconnected")));
+        assert!(!not_ready(&Error::Denied("controller PID")));
+    }
 
     #[test]
     fn descriptors_grant_exact_rights() {

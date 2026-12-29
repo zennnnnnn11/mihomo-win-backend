@@ -1,33 +1,36 @@
 //! Only this module launches Mihomo. Configuration generations are immutable
 //! snapshots. Restarts never re-open a previously authorized inbox filename.
+mod assets;
+mod output;
+
 use mihomo_config::{
     ConfigName, ControllerInjection, MAX_CONFIG_BYTES, Policy, compile_for_service, write_atomic,
 };
 use mihomo_contract::lifecycle::CoreFailure as Failure;
-use mihomo_controller::{Client, Connector};
+use mihomo_controller::{Client, Connector, ControllerError};
 use mihomo_platform::{
     job::JobObject,
     paths::{self, ProtectedDirectory},
     pipe,
     process::{self, Child, LaunchOptions},
 };
-use mihomo_updater::{Asset, Sha256Digest, byte_limit};
+use mihomo_updater::Sha256Digest;
 use std::{
-    fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     num::NonZeroU32,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
-use tempfile::NamedTempFile;
 use tokio::{
     net::windows::named_pipe::NamedPipeClient,
     task::spawn_blocking,
     time::{sleep, timeout},
 };
 
-use crate::policy::{Context, filename};
+use crate::{
+    diagnostics::{failure, report},
+    policy::Context,
+};
 
 type Result<T> = std::result::Result<T, Failure>;
 const STOP: Duration = Duration::from_secs(5);
@@ -45,9 +48,7 @@ impl Connector for ChildPipe {
         loop {
             match pipe::connect_child(&self.name, &self.child) {
                 Ok(stream) => return Ok(stream),
-                Err(mihomo_platform::Error::Windows(e))
-                    if matches!(e.code().0 & 0xffff, 2 | 231) =>
-                {
+                Err(e) if pipe::not_ready(&e) => {
                     if self
                         .child
                         .wait(Duration::ZERO)
@@ -73,12 +74,13 @@ pub(crate) struct Candidate {
 impl Candidate {
     pub(crate) fn read(ctx: &Context, name: ConfigName) -> Result<Self> {
         let file = paths::open_inbox(&ctx.policy.inbox_dir, &ctx.policy.owner_sid, &name)
-            .map_err(|_| Failure::InvalidConfig)?;
+            .map_err(failure("open inbox", Failure::InvalidConfig))?;
         let mut bytes = Vec::new();
         file.take(MAX_CONFIG_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| Failure::InvalidConfig)?;
+            .map_err(failure("read inbox", Failure::InvalidConfig))?;
         if bytes.len() > MAX_CONFIG_BYTES {
+            tracing::warn!("inbox candidate exceeds byte limit");
             return Err(Failure::InvalidConfig);
         }
         Ok(Self {
@@ -100,7 +102,10 @@ fn launch(
     pin: Sha256Digest,
     test: bool,
 ) -> Result<Process> {
-    let mut options = LaunchOptions::default();
+    let mut options = LaunchOptions {
+        capture_output: !test,
+        ..LaunchOptions::default()
+    };
     if test {
         options.args.push("-t".into());
     }
@@ -113,118 +118,25 @@ fn launch(
     options
         .environment
         .insert("LISTEN_NAMEDPIPE_SDDL".into(), pipe::MIHOMO_SDDL.into());
-    let job = JobObject::new().map_err(|_| Failure::Spawn)?;
+    let job = JobObject::new().map_err(failure("create core job", Failure::Spawn))?;
     let binary = ctx
         .install
         .verify_binary(pin)
-        .map_err(|_| Failure::IntegrityCheck)?;
-    let child = process::spawn(&job, binary, work, &options).map_err(|_| Failure::Spawn)?;
-    Ok(Process {
+        .map_err(failure("verify core binary", Failure::IntegrityCheck))?;
+    let mut child = process::spawn(&job, binary, work, &options)
+        .map_err(failure("launch core", Failure::Spawn))?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let mut process = Process {
         job,
+        output: output::Readers::default(),
         child: Arc::new(child),
-    })
-}
-
-fn work_dir(path: &Path) -> Result<ProtectedDirectory> {
-    if let Err(e) = fs::create_dir(path)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(Failure::Spawn);
+    };
+    // A partially started pair still needs job termination and a reader join.
+    if !test && let Err(reason) = process.output.start(stdout, stderr) {
+        process.terminate()?;
+        return Err(reason);
     }
-    ProtectedDirectory::pin(path).map_err(|_| Failure::IntegrityCheck)
-}
-
-fn copy_asset(
-    source: File,
-    destination: &ProtectedDirectory,
-    name: &str,
-    limit: u64,
-) -> Result<()> {
-    let mut temp = NamedTempFile::new_in(destination.path()).map_err(|_| Failure::Spawn)?;
-    if io::copy(&mut source.take(limit + 1), &mut temp).map_err(|_| Failure::Spawn)? > limit {
-        return Err(Failure::IntegrityCheck);
-    }
-    temp.flush()
-        .and_then(|()| temp.as_file().sync_all())
-        .map_err(|_| Failure::Spawn)?;
-    temp.persist(destination.path().join(name))
-        .map_err(|_| Failure::Spawn)?;
-    Ok(())
-}
-
-// File providers are provisioned separately from the writable runtime cache.
-// Pin each directory before enumeration, including nested provider groups.
-fn providers(source: &Path, dest: &ProtectedDirectory, depth: usize) -> Result<()> {
-    if depth > 32 || dest.path().starts_with(source) {
-        return Err(Failure::IntegrityCheck);
-    }
-    let dir = ProtectedDirectory::pin(source).map_err(|_| Failure::IntegrityCheck)?;
-    for item in fs::read_dir(dir.path()).map_err(|_| Failure::IntegrityCheck)? {
-        let item = item.map_err(|_| Failure::IntegrityCheck)?;
-        let name = item
-            .file_name()
-            .into_string()
-            .map_err(|_| Failure::IntegrityCheck)?;
-        let kind = item.file_type().map_err(|_| Failure::IntegrityCheck)?;
-        if kind.is_dir() {
-            let child = work_dir(&dest.path().join(name))?;
-            providers(&item.path(), &child, depth + 1)?;
-        } else {
-            let file = dir.open_file(&name).map_err(|_| Failure::IntegrityCheck)?;
-            copy_asset(file, dest, &name, 32 << 20)?;
-        }
-    }
-    Ok(())
-}
-
-// Materialize protected sources in both isolated -t and live -d homes. Never
-// let a child share a cache, a provider write path or an mmap with the catalog.
-fn provision(ctx: &Context, home: &ProtectedDirectory) -> Result<()> {
-    let provider_dir = work_dir(&home.path().join("providers"))?;
-    let source = ctx.assets.path().join("providers");
-    if ctx.policy.allow_file_providers
-        && source.try_exists().map_err(|_| Failure::IntegrityCheck)?
-    {
-        providers(&source, &provider_dir, 0)?;
-    }
-    let _rules = work_dir(&home.path().join("rules"))?;
-    let _proxies = work_dir(&home.path().join("proxies"))?;
-    let geo = [
-        Asset::GeoIp,
-        Asset::GeoSite,
-        Asset::CountryMmdb,
-        Asset::AsnMmdb,
-    ];
-    let mrs = ctx
-        .policy
-        .update_policy
-        .catalog
-        .iter()
-        .map(crate::policy::Entry::asset)
-        .filter(|a| matches!(a, Asset::Mrs { .. }));
-    for asset in geo.iter().chain(mrs) {
-        let leaf = filename(asset);
-        let dest = if matches!(asset, Asset::Mrs { .. }) {
-            &provider_dir
-        } else {
-            home
-        };
-        let target = dest.path().join(&leaf);
-        let source = match ctx.assets.open_file(&leaf) {
-            Ok(file) => file,
-            Err(mihomo_platform::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                if let Err(e) = fs::remove_file(target)
-                    && e.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(Failure::Spawn);
-                }
-                continue;
-            }
-            Err(_) => return Err(Failure::IntegrityCheck),
-        };
-        copy_asset(source, dest, &leaf, byte_limit(asset))?;
-    }
-    Ok(())
+    Ok(process)
 }
 
 pub(crate) enum Source {
@@ -245,7 +157,10 @@ pub(crate) async fn prepare(
         };
         let injection = match reuse {
             Some(active) => active,
-            None => Arc::new(ControllerInjection::named_pipe().map_err(|_| Failure::Spawn)?),
+            None => Arc::new(
+                ControllerInjection::named_pipe()
+                    .map_err(failure("create controller endpoint", Failure::Spawn))?,
+            ),
         };
         let yaml = compile_for_service(
             &candidate.bytes,
@@ -254,14 +169,31 @@ pub(crate) async fn prepare(
                 allow_file_providers: ctx.policy.allow_file_providers,
             },
         )
-        .map_err(|_| Failure::InvalidConfig)?;
-        let temp = tempfile::tempdir_in(ctx.runtime.path()).map_err(|_| Failure::Spawn)?;
-        let check = ProtectedDirectory::pin(temp.path()).map_err(|_| Failure::IntegrityCheck)?;
-        provision(&ctx, &check)?;
-        write_atomic(&check.path().join(ACTIVE), yaml.as_bytes()).map_err(|_| Failure::Spawn)?;
+        .map_err(failure("compile candidate", Failure::InvalidConfig))?;
+        let temp = tempfile::tempdir_in(ctx.runtime.path())
+            .map_err(failure("create preflight directory", Failure::Spawn))?;
+        let check = ProtectedDirectory::pin(temp.path())
+            .map_err(failure("pin preflight directory", Failure::IntegrityCheck))?;
+        assets::preflight(&ctx, &check)?;
+        write_atomic(&check.path().join(ACTIVE), yaml.as_bytes())
+            .map_err(failure("stage preflight config", Failure::Spawn))?;
         let test = launch(&ctx, &check, pin, true)?;
-        let exit = test.child.wait(PREFLIGHT);
-        if !matches!(exit, Ok(Some(0))) || test.job.wait_empty(STOP).is_err() {
+        let valid = match test.child.wait(PREFLIGHT) {
+            Ok(Some(0)) => test
+                .job
+                .wait_empty(STOP)
+                .inspect_err(|e| report("preflight job drain", e))
+                .is_ok(),
+            Ok(exit) => {
+                tracing::warn!(?exit, "preflight failed or timed out");
+                false
+            }
+            Err(e) => {
+                report("wait for preflight", &e);
+                false
+            }
+        };
+        if !valid {
             test.terminate()?;
             return Err(Failure::InvalidConfig);
         }
@@ -272,32 +204,46 @@ pub(crate) async fn prepare(
         })
     })
     .await
-    .map_err(|_| Failure::Spawn)?
+    .map_err(failure("join preflight", Failure::Spawn))?
 }
 
 struct Process {
     job: JobObject,
     child: Arc<Child>,
+    output: output::Readers,
 }
 
 impl Process {
     fn terminate(&self) -> Result<()> {
         let start = Instant::now();
-        if self
+        let termination_requested = self
             .job
             .active_processes()
-            .map_err(|_| Failure::StopTimeout)?
-            != 0
-        {
-            self.job.terminate(0).map_err(|_| Failure::StopTimeout)?;
+            .map_err(failure("query job", Failure::StopTimeout))?
+            != 0;
+        if termination_requested {
+            self.job
+                .terminate(0)
+                .map_err(failure("terminate job", Failure::StopTimeout))?;
         }
-        self.child
-            .wait(STOP)
-            .map_err(|_| Failure::StopTimeout)?
-            .ok_or(Failure::StopTimeout)?;
+        let exit = self
+            .child
+            .wait(STOP.saturating_sub(start.elapsed()))
+            .map_err(failure("wait for core exit", Failure::StopTimeout))?
+            .ok_or_else(|| {
+                tracing::warn!(pid = self.child.id(), "core stop timed out");
+                Failure::StopTimeout
+            })?;
+        tracing::info!(
+            pid = self.child.id(),
+            exit,
+            termination_requested,
+            "core exited"
+        );
         self.job
             .wait_empty(STOP.saturating_sub(start.elapsed()))
-            .map_err(|_| Failure::StopTimeout)
+            .map_err(failure("drain core job", Failure::StopTimeout))?;
+        self.output.finish(self.child.id(), start + STOP)
     }
 }
 
@@ -316,10 +262,9 @@ impl Live {
         active: Prepared,
     ) -> Result<Self> {
         spawn_blocking(move || {
-            let home = work_dir(&ctx.runtime.path().join("live"))?;
-            provision(&ctx, &home)?;
+            let home = assets::live(&ctx)?;
             write_atomic(&home.path().join(ACTIVE), active.yaml.as_bytes())
-                .map_err(|_| Failure::Spawn)?;
+                .map_err(failure("stage live config", Failure::Spawn))?;
             let name = active
                 .injection
                 .pipe_name()
@@ -340,7 +285,7 @@ impl Live {
             })
         })
         .await
-        .map_err(|_| Failure::Spawn)?
+        .map_err(failure("join core launch", Failure::Spawn))?
     }
 
     pub(crate) fn injection(&self) -> Arc<ControllerInjection> {
@@ -348,34 +293,57 @@ impl Live {
     }
 
     pub(crate) fn exited(&self) -> bool {
-        !matches!(self.process.child.wait(Duration::ZERO), Ok(None))
+        match self.process.child.wait(Duration::ZERO) {
+            Ok(exit) => exit.is_some(),
+            Err(e) => {
+                report("check live core exit", &e);
+                true
+            }
+        }
     }
 
     pub(crate) async fn healthy(&self) -> bool {
-        !self.exited() && matches!(timeout(READY, self.client.version()).await, Ok(Ok(_)))
+        self.probe(READY).await
+    }
+
+    pub(crate) async fn probe(&self, deadline: Duration) -> bool {
+        !self.exited() && controller_ok("core health probe", deadline, self.client.version()).await
     }
 
     pub(crate) async fn stop(&self) -> Result<()> {
         let process = self.process.clone();
         spawn_blocking(move || process.terminate())
             .await
-            .map_err(|_| Failure::StopTimeout)?
+            .map_err(failure("join core stop", Failure::StopTimeout))?
     }
 
     pub(crate) async fn reload(&mut self, new: Prepared) -> Result<()> {
         let path = self.home.path().join(ACTIVE);
-        write_atomic(&path, new.yaml.as_bytes()).map_err(|_| Failure::Spawn)?;
-        if !matches!(
-            timeout(READY, self.client.reload_config(&path)).await,
-            Ok(Ok(()))
-        ) || !self.healthy().await
+        write_atomic(&path, new.yaml.as_bytes())
+            .map_err(failure("stage reload", Failure::Spawn))?;
+        if !controller_ok("reload core", READY, self.client.reload_config(&path)).await
+            || !self.healthy().await
         {
             // The caller always restarts from the saved bytes in this case,
             // even if the controller timed out halfway through the PUT.
-            write_atomic(&path, self.active.yaml.as_bytes()).map_err(|_| Failure::HealthCheck)?;
+            write_atomic(&path, self.active.yaml.as_bytes())
+                .map_err(failure("restore active config", Failure::HealthCheck))?;
             return Err(Failure::HealthCheck);
         }
         self.active = new;
         Ok(())
     }
+}
+
+pub(crate) async fn controller_ok<T>(
+    operation: &'static str,
+    deadline: Duration,
+    request: impl Future<Output = std::result::Result<T, ControllerError>>,
+) -> bool {
+    match timeout(deadline, request).await {
+        Ok(Ok(_)) => return true,
+        Ok(Err(e)) => report(operation, &e),
+        Err(e) => report(operation, &e),
+    }
+    false
 }

@@ -10,7 +10,7 @@ use mihomo_updater::{Asset, Origins, Sha256Digest, Source, UpdateManifest, byte_
 use serde::Deserialize;
 use url::Url;
 
-use crate::{Result, ServiceError::Policy};
+use crate::{Result, ServiceError::Policy, diagnostics::failure};
 
 const PIN_FILE: &str = "core-pin.json";
 
@@ -130,10 +130,10 @@ fn bounded(file: File, limit: u64) -> Result<Vec<u8>> {
 
 impl PolicyFile {
     fn parse(data: &[u8]) -> Result<Self> {
-        let p: Self = serde_json::from_slice(data).map_err(|_| Policy)?;
+        let p: Self = serde_json::from_slice(data).map_err(failure("decode policy", Policy))?;
         pipe::service_sddl(&p.owner_sid)?;
         let delay = &p.delay_probe;
-        let url = Url::parse(&delay.url).map_err(|_| Policy)?;
+        let url = Url::parse(&delay.url).map_err(failure("parse delay probe", Policy))?;
         if !matches!(url.scheme(), "http" | "https")
             || !url.has_host()
             || !url.username().is_empty()
@@ -178,6 +178,13 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    pub(crate) fn staging_home(&self, home: &ProtectedDirectory) -> bool {
+        !self.assets.contains(home)
+            && !home.contains(&self.assets)
+            && !home.contains(&self.install)
+            && !home.contains(&self.private)
+    }
+
     pub(crate) fn lease_runtime(&self) -> Result<File> {
         const LEASE: &str = "supervisor.lock";
         match File::create_new(self.runtime.path().join(LEASE)) {
@@ -186,7 +193,9 @@ impl Context {
             Err(e) => return Err(e.into()),
         }
         let guard = self.runtime.open_file(LEASE)?;
-        guard.try_lock().map_err(|_| Policy)?;
+        guard
+            .try_lock()
+            .map_err(failure("acquire runtime lease", Policy))?;
         Ok(guard)
     }
 
@@ -199,8 +208,8 @@ impl Context {
         let mut policy = PolicyFile::parse(&bounded(private.open_file(leaf)?, 1 << 20)?)?;
         match private.open_file(PIN_FILE) {
             Ok(file) => {
-                policy.pinned_core_sha256 =
-                    serde_json::from_slice(&bounded(file, 256)?).map_err(|_| Policy)?;
+                policy.pinned_core_sha256 = serde_json::from_slice(&bounded(file, 256)?)
+                    .map_err(failure("decode binary pin", Policy))?;
             }
             Err(mihomo_platform::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),

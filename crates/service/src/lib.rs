@@ -3,6 +3,7 @@
 
 mod controller;
 mod core;
+mod diagnostics;
 mod ipc_server;
 mod policy;
 pub mod scm;

@@ -30,6 +30,7 @@ fn valid_dns(name: &str) -> bool {
 }
 
 fn map_error(err: &ControllerError) -> Error {
+    crate::diagnostics::report("controller request", err);
     match err {
         ControllerError::InvalidRequest => Error::InvalidRequest,
         ControllerError::TooLarge => Error::ResponseTooLarge,

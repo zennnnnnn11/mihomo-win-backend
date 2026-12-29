@@ -1,4 +1,5 @@
 //! W-023 confines `AppContainer` enumeration to one-shot workers, including during a set.
+use crate::diagnostics::failure;
 use mihomo_contract::{
     ipc::{ErrorCode as Error, MAX_RESPONSE_FRAME_SIZE},
     windows::LoopbackStatus,
@@ -95,7 +96,7 @@ fn read_output(reader: impl Read) -> Result<Vec<u8>, Error> {
     reader
         .take(MAX_RESPONSE_FRAME_SIZE as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| Error::Internal)?;
+        .map_err(failure("read worker output", Error::Internal))?;
     if bytes.len() > MAX_RESPONSE_FRAME_SIZE {
         return Err(Error::ResponseTooLarge);
     }
@@ -108,7 +109,7 @@ fn decode(bytes: &[u8], exit: Option<u32>) -> Result<Reply, Error> {
         Some(0) => {}
         Some(_) => return Err(Error::Internal),
     }
-    match serde_json::from_slice(bytes).map_err(|_| Error::Internal)? {
+    match serde_json::from_slice(bytes).map_err(failure("decode worker output", Error::Internal))? {
         Reply::TooLarge => Err(Error::ResponseTooLarge),
         Reply::Denied => Err(Error::AccessDenied),
         reply => Ok(reply),
@@ -120,7 +121,7 @@ fn collect(mut child: Child, deadline: Instant) -> Result<Reply, Error> {
     let bytes = read_output(child.stdout.take().ok_or(Error::Internal)?)?;
     let exit = child
         .wait(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| Error::Internal)?;
+        .map_err(failure("wait for worker", Error::Internal))?;
     decode(&bytes, exit)
 }
 
@@ -154,7 +155,8 @@ impl Workers {
 
     async fn call(&self, operation: Operation) -> Result<Reply, Error> {
         let slot = self.acquire().await?;
-        let input = serde_json::to_string(&operation).map_err(|_| Error::Internal)?;
+        let input = serde_json::to_string(&operation)
+            .map_err(failure("encode worker request", Error::Internal))?;
         let deadline = Instant::now() + TIMEOUT;
         time::timeout_at(deadline, async move {
             // Keep the slot even if cancellation races a blocking CreateProcessW.
@@ -162,24 +164,25 @@ impl Workers {
                 if Instant::now() >= deadline {
                     return Err(Error::Timeout);
                 }
-                let job = JobObject::new().map_err(|_| Error::Internal)?;
+                let job =
+                    JobObject::new().map_err(failure("create worker job", Error::Internal))?;
                 let env = BTreeMap::from([(INPUT.into(), input)]);
-                let child =
-                    process::spawn_worker(&job, COMMAND, &env).map_err(|_| Error::Internal)?;
+                let child = process::spawn_worker(&job, COMMAND, &env)
+                    .map_err(failure("launch worker", Error::Internal))?;
                 Ok::<_, Error>((slot, job, child))
             })
             .await
-            .map_err(|_| Error::Internal)??;
+            .map_err(failure("join worker launch", Error::Internal))??;
             // The async owner retains the only job handle. Timeout or cancellation
             // kills the writer and unblocks a pending synchronous stdout read.
             let result = spawn_blocking(move || collect(child, deadline))
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(failure("join worker output", Error::Internal))?;
             drop(job);
             result
         })
         .await
-        .map_err(|_| Error::Timeout)?
+        .map_err(failure("worker deadline", Error::Timeout))?
     }
 
     pub(super) async fn list(&self) -> Result<Vec<LoopbackStatus>, Error> {

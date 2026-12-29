@@ -237,6 +237,13 @@ impl ProtectedDirectory {
         &self.0.path
     }
 
+    /// Compare normalized final handle paths, including equality. Both
+    /// directory chains remain pinned throughout the caller's operation.
+    #[must_use]
+    pub fn contains(&self, other: &Self) -> bool {
+        other.0.canonical.starts_with(&self.0.canonical)
+    }
+
     /// Open a protected regular file with the binary's ownership, link, ACL
     /// and sharing checks. The name must be a single literal leaf.
     ///

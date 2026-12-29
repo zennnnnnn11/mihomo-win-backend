@@ -22,7 +22,7 @@ use windows::{
             SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW},
             Threading::{
                 CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-                EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, PROCESS_INFORMATION,
+                EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
                 STARTUPINFOEXW, TerminateProcess, WaitForSingleObject,
             },
         },
@@ -37,6 +37,9 @@ use crate::{
     paths::{ProtectedDirectory, VerifiedBinary},
     pipe::MIHOMO_SDDL,
 };
+
+const COMMAND_LINE_UNITS: usize = 32_767; // CreateProcessW includes the terminator.
+const DIRECTORY_BUFFER_UNITS: usize = 32_768;
 
 /// Service-supplied arguments and variables only. Never deserialize from IPC.
 #[derive(Default)]
@@ -74,7 +77,7 @@ impl Child {
     /// Propagates failed waits and exit-code queries. Returns None on timeout.
     pub fn wait(&self, timeout: Duration) -> Result<Option<u32>> {
         let ms = u32::try_from(timeout.as_millis())?;
-        if ms == u32::MAX {
+        if ms == INFINITE {
             return Err(Error::Invalid("infinite wait"));
         }
         let process = handle(&self.process);
@@ -119,7 +122,7 @@ fn environment(
     let mut block = Vec::new();
     for (key, value) in vars {
         block.extend(key.encode_utf16());
-        block.push(61);
+        block.push(u16::from(b'='));
         block.extend(wide(value)?);
     }
     block.push(0);
@@ -127,7 +130,7 @@ fn environment(
 }
 
 fn system_dir(windows: bool) -> Result<OsString> {
-    let mut path = vec![0; 32768];
+    let mut path = vec![0; DIRECTORY_BUFFER_UNITS];
     let count = if windows {
         // SAFETY: The binding takes the actual writable slice length.
         unsafe { GetWindowsDirectoryW(Some(&mut path)) }
@@ -205,7 +208,7 @@ fn create(
 ) -> Result<Child> {
     let application = wide(exe)?;
     let directory = wide(cwd)?;
-    let mut command = command_line(exe, args, 32_767)?;
+    let mut command = command_line(exe, args, COMMAND_LINE_UNITS)?;
     let env = environment(custom, &system_dir(true)?, &system_dir(false)?)?;
     let handles = pipes.as_ref().map(startup::Capture::handles);
     let jobs = [job.raw()];

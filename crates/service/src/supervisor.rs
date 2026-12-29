@@ -23,6 +23,7 @@ use tokio::{
 use crate::{
     controller::{self, Rpc},
     core::{self, Candidate, ChildPipe, Live, Source},
+    diagnostics::{failure, report},
     policy::{Context, Entry},
 };
 use watchdog::Watchdog;
@@ -60,13 +61,16 @@ impl Handle {
         }
         let (reply, rx) = oneshot::channel();
         if matches!(request, Request::Stop) {
-            self.stops.try_send(reply).map_err(|_| Error::Busy)?;
+            self.stops
+                .try_send(reply)
+                .map_err(failure("enqueue stop", Error::Busy))?;
         } else {
             self.commands
                 .try_send(Command { request, reply })
-                .map_err(|_| Error::Busy)?;
+                .map_err(failure("enqueue command", Error::Busy))?;
         }
-        rx.await.map_err(|_| Error::Internal)?
+        rx.await
+            .map_err(failure("receive supervisor reply", Error::Internal))?
     }
 }
 
@@ -170,6 +174,10 @@ impl Supervisor {
                             }
                         }
                         Some(Ok(Err(reason))) => self.update_failed(reason),
+                        Some(Err(e)) => {
+                            report("join update", &e);
+                            self.update_failed(UpdateFailure::Install);
+                        }
                         _ => self.update_failed(UpdateFailure::Install),
                     }
                 }
@@ -183,9 +191,10 @@ impl Supervisor {
             }
         }
         self.commands.close();
-        self.stop()
-            .await
-            .map_err(|_| crate::ServiceError::Supervisor)
+        self.stop().await.map_err(|reason| {
+            tracing::warn!(?reason, "supervisor shutdown failed");
+            crate::ServiceError::Supervisor
+        })
     }
 
     fn running(&self) -> bool {
@@ -271,7 +280,7 @@ impl Supervisor {
                     controller::dispatch(&live.client, &self.ctx.policy.delay_probe, other),
                 )
                 .await
-                .map_err(|_| Error::Timeout)?;
+                .map_err(failure("controller dispatch", Error::Timeout))?;
             }
         }
         Ok(status(self.state.borrow().clone()))
@@ -288,23 +297,24 @@ impl Supervisor {
                 Some(
                     ctx.install
                         .verify_binary(pin)
-                        .map_err(|_| Error::IntegrityFailure)?,
+                        .map_err(failure("verify firewall binary", Error::IntegrityFailure))?,
                 )
             } else {
                 None
             };
-            let fw = Firewall::open(&ctx.install).map_err(|_| Error::Internal)?;
+            let fw =
+                Firewall::open(&ctx.install).map_err(failure("open firewall", Error::Internal))?;
             let status = match request {
                 Request::GetFirewallStatus => fw.query(),
                 Request::ApplyFirewall => fw.apply(),
                 Request::RemoveFirewall => fw.remove(),
                 _ => return Err(Error::InvalidRequest),
             }
-            .map_err(|_| Error::Internal)?;
+            .map_err(failure("firewall operation", Error::Internal))?;
             Ok(Response::FirewallStatus(status))
         })
         .await
-        .map_err(|_| Error::Internal)?
+        .map_err(failure("join firewall", Error::Internal))?
     }
 
     async fn launch(&mut self, source: Source) -> Result<(), Failure> {
@@ -393,6 +403,7 @@ impl Supervisor {
     }
 
     fn update_failed(&self, reason: UpdateFailure) {
+        tracing::warn!(?reason, "update failed");
         self.progress.send_modify(|p| {
             if let Some(p) = p {
                 p.stage = UpdateStage::Failed { reason };
@@ -479,10 +490,7 @@ impl Supervisor {
             && self.running()
             && let Some(live) = &self.live
         {
-            let ok = matches!(
-                time::timeout(Duration::from_secs(2), live.client.version()).await,
-                Ok(Ok(_))
-            );
+            let ok = live.probe(Duration::from_secs(2)).await;
             self.watchdog.health_sample(Instant::now(), ok);
         }
     }
@@ -490,10 +498,12 @@ impl Supervisor {
     async fn on_recovery_due(&mut self) {
         let Some(live) = &self.live else { return };
         if live.healthy().await
-            && matches!(
-                time::timeout(Duration::from_secs(5), live.client.flush_dns_cache()).await,
-                Ok(Ok(()))
+            && core::controller_ok(
+                "flush DNS",
+                Duration::from_secs(5),
+                live.client.flush_dns_cache(),
             )
+            .await
         {
             return;
         }
@@ -526,7 +536,9 @@ impl InstallHooks for Supervisor {
         self.pin
     }
     fn set_pin(&mut self, digest: Sha256Digest) -> io::Result<()> {
-        self.ctx.save_pin(digest)?;
+        self.ctx
+            .save_pin(digest)
+            .inspect_err(|e| report("save binary pin", e))?;
         self.pin = digest;
         Ok(())
     }

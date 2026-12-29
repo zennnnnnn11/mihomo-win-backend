@@ -361,7 +361,7 @@ pub(crate) async fn serve(
             }
             server = listener.accept_with_capacity(count + 1 < CONNECTIONS), if count < CONNECTIONS => {
                 let mut server = match server {
-                    Err(mihomo_platform::Error::Io(e)) if matches!(e.raw_os_error(), Some(109 | 232 | 233)) => continue,
+                    Err(mihomo_platform::Error::Io(e)) if pipe::disconnected(&e) => continue,
                     result => result?,
                 };
                 let backend = backend.clone();
