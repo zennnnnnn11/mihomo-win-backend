@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Strip {
+    RuleView,
     Rules,
     Activity,
     Level,
@@ -19,6 +20,7 @@ pub(crate) enum Strip {
 impl Strip {
     pub(crate) fn options(self) -> (&'static [&'static str], f32) {
         match self {
+            Self::RuleView => (&["规则明细", "规则集"], 85.),
             Self::Rules => (&["全部", "已启用", "已禁用"], 60.),
             Self::Activity => (&["实时连接", "内核日志"], 93.),
             Self::Level => (&["信息", "警告", "错误", "调试"], 46.),
@@ -75,6 +77,7 @@ pub(crate) struct Desk {
     pub(crate) sort: Sort,
     pub(crate) order: Arc<Vec<usize>>,
     pub(crate) filter: String,
+    pub(crate) rule_view: usize,
     pub(crate) tab: usize,
     pub(crate) strategy: usize,
     pub(crate) automatic: bool,
@@ -86,6 +89,7 @@ pub(crate) struct Desk {
 impl Desk {
     pub(crate) fn selected(&self, s: Strip) -> usize {
         match s {
+            Strip::RuleView => self.rule_view,
             Strip::Rules => self.monitor.status as usize,
             Strip::Activity => self.monitor.tab as usize,
             Strip::Level => LEVELS
@@ -108,6 +112,7 @@ impl AppModel {
     pub(crate) fn strip(&mut self, s: Strip, i: usize) {
         let old = self.desk.selected(s);
         match s {
+            Strip::RuleView => self.desk.rule_view = i,
             Strip::Rules => {
                 self.desk.monitor.status = match i {
                     1 => RuleStatus::Enabled,

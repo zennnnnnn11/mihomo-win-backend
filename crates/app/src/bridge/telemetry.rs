@@ -45,6 +45,7 @@ pub(crate) struct Metrics {
     pub(crate) logs: Arc<Logs>,
     pub(crate) failed: bool,
     preview_log: u64,
+    preview_base: Option<u64>,
     pub(crate) rates: VecDeque<Rate>,
     pub(crate) memory: Option<u64>,
 }
@@ -69,6 +70,17 @@ impl Metrics {
         data.enter(stream, true, true);
         data
     }
+    pub(super) fn collected(&mut self) -> bool {
+        let Some(base) = self.preview_base.as_mut() else {
+            return false;
+        };
+        let next = base.saturating_sub(4_000_000).max(28_000_000);
+        if let Some(memory) = self.memory.as_mut() {
+            *memory = memory.saturating_sub(*base - next);
+        }
+        *base = next;
+        self.memory.is_some()
+    }
     fn enter(&mut self, stream: Stream, running: bool, preview: bool) {
         if !running {
             *self = Self::default();
@@ -79,11 +91,12 @@ impl Metrics {
         self.memory = None;
         self.rates.clear();
         if preview {
+            self.preview_base.get_or_insert(47_200_000);
             match stream {
                 Stream::Overview => {
-                    let data = Self::preview();
-                    self.rates = data.rates;
-                    self.memory = data.memory;
+                    for i in 0..48 {
+                        self.sample(i);
+                    }
                 }
                 Stream::Connections if self.flows.is_none() => {
                     self.flows = Some(Arc::new(samples::connections()));
@@ -113,8 +126,9 @@ impl Metrics {
                 + i.wrapping_mul(962_353) % 1_700_000,
             up: 450_000 + wave(14) * 171_000 + i.wrapping_mul(93_023) % 320_000,
         });
-        self.memory = Some(47_200_000 + wave(32) * 104_000);
+        self.memory = Some(self.preview_base.unwrap_or(47_200_000) + wave(32) * 104_000);
     }
+    #[cfg(test)]
     pub(crate) fn preview() -> Self {
         let mut data = Self::default();
         for i in 0..48 {

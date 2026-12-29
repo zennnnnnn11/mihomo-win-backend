@@ -159,7 +159,11 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             Command::CloseAllConnections => Some(None),
             _ => None,
         };
-        let automatic = matches!(command, Command::LoadRules | Command::RefreshDue);
+        let collect = matches!(command, Command::Collect);
+        let automatic = matches!(
+            command,
+            Command::LoadRules | Command::RefreshDue | Command::LoadProviders(_)
+        );
         let result = if matches!(command, Command::RefreshDue) {
             session.send(Event::Background(Background::RefreshDue));
             let outcome = tokio::select! {
@@ -172,6 +176,9 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
         } else {
             service.execute(command).await
         };
+        if collect && result.is_ok() {
+            session.samples.send_if_modified(super::Metrics::collected);
+        }
         if result.is_ok()
             && let Some(id) = closed
         {

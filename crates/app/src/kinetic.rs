@@ -54,15 +54,28 @@ impl Symbol {
             _ => {}
         }
         match model.pending {
+            Some(Action::Toggle(crate::model::Setting::Sniffer(_)))
+                if model.snapshot.state == State::Running =>
+            {
+                return Self::Breath;
+            }
             Some(
-                Action::Start | Action::Restart | Action::Reload | Action::Desk(Task::Activate(_)),
+                Action::Collect
+                | Action::Start
+                | Action::Restart
+                | Action::Reload
+                | Action::Desk(Task::Activate(_)),
             ) => return Self::Breath,
-            Some(Action::Desk(Task::Single(_) | Task::Test)) => return Self::Sweep,
+            Some(
+                Action::Maintain(crate::bridge::providers::Job::Health(_))
+                | Action::Desk(Task::Single(_) | Task::Test),
+            ) => return Self::Sweep,
             Some(Action::Desk(Task::Validate(_) | Task::SaveYaml | Task::ConfirmClear)) => {
                 return Self::Swap;
             }
             Some(
-                Action::Desk(Task::RefreshAll | Task::Refresh(_))
+                Action::Maintain(crate::bridge::providers::Job::Refresh(..))
+                | Action::Desk(Task::RefreshAll | Task::Refresh(_))
                 | Action::Save(Form::Mrs)
                 | Action::UpdateCore
                 | Action::UpdateGeoIp
@@ -138,6 +151,9 @@ impl Mark {
     }
     pub(crate) fn pulse(&mut self) {
         self.pulse = true;
+    }
+    pub(crate) fn hero(self, hover: f32, diameter: f32) -> Canvas<()> {
+        self.pose.draw(diameter, hover)
     }
     pub(crate) fn logo(self, hover: f32) -> Canvas<()> {
         self.pose.draw(36., hover)

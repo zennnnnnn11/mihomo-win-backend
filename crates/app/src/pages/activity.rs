@@ -252,14 +252,21 @@ fn tools(ui: &Ui<'_, '_>) -> Div {
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let monitor = &ui.model.desk.monitor;
-    let page = column().child(PageHeader::render(
+    if ui.model.snapshot.state != State::Running {
+        return column()
+            .child(PageHeader::render(
+                ui,
+                Page::Activity,
+                "查看实时网络请求与内核运行记录。",
+            ))
+            .child(super::stopped(ui));
+    }
+    let page = column().child(PageHeader::with_actions(
         ui,
         Page::Activity,
-        "查看实时网络请求与内核运行记录。",
+        summary(ui),
+        SegmentedControl::strip(ui, Strip::Activity),
     ));
-    if ui.model.snapshot.state != State::Running {
-        return page.child(super::stopped(ui));
-    }
     let table = match monitor.tab {
         Tab::Connections => super::table(
             ui,
@@ -280,16 +287,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             log_row,
         ),
     };
-    page.child(
-        row()
-            .justify_between()
-            .flex_none()
-            .gap(px(12.))
-            .child(SegmentedControl::strip(ui, Strip::Activity))
-            .child(summary(ui)),
-    )
-    .child(tools(ui).my(ui.fit(17., 11.)))
-    .child(
+    page.child(tools(ui).mb(ui.fit(17., 11.))).child(
         GlassCard::panel()
             .min_h_0()
             .flex_1()

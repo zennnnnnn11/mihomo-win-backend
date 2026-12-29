@@ -4,12 +4,15 @@ mod inspect;
 mod overview;
 mod preferences;
 mod profiles;
+mod providers;
 mod proxies;
 mod rules;
 mod uwp;
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     use crate::model::Overlay;
     let card = match &ui.model.overlay {
+        Overlay::Providers => providers::proxies(ui),
+        Overlay::Probe => providers::probe(ui),
         Overlay::Closed => return div(),
         Overlay::Profile => import::render(ui),
         Overlay::Loopback => uwp::drawer(ui),

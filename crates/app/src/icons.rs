@@ -1,11 +1,7 @@
 //! Original vector marks, drawn on a 20-unit grid.
-use crate::{
-    model::Page,
-    theme::{INK, WHITE},
-};
+use crate::model::Page;
 use gpui::{
-    Bounds, Canvas, PathBuilder, Pixels, Point, Rgba, Styled, WindowControlArea, canvas, fill,
-    point, px, rgb, size,
+    Canvas, PathBuilder, Pixels, Point, Rgba, Styled, WindowControlArea, canvas, point, px,
 };
 
 struct Pen {
@@ -175,48 +171,4 @@ pub(crate) fn caption(area: WindowControlArea, maximized: bool, color: Rgba) -> 
         }
         WindowControlArea::Drag => {}
     })
-}
-
-// An engraved meridian on the overview plate. Decorative, never telemetry.
-pub(crate) fn atlas() -> Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        |bounds, (), window, _| {
-            let center = bounds.center();
-            let r = bounds.size.height * 0.46;
-            let mut path = PathBuilder::stroke(px(0.82));
-            let project = |x: f32, y: f32| {
-                center + point(r * (0.94 * x - 0.342 * y), r * (0.342 * x + 0.94 * y))
-            };
-            for i in -7_i8..=7 {
-                let k = f32::from(i) / 7.;
-                path.move_to(project(0., -1.));
-                path.cubic_bezier_to(
-                    project(k, 0.),
-                    project(k * 0.5523, -1.),
-                    project(k, -0.5523),
-                );
-                path.cubic_bezier_to(project(0., 1.), project(k, 0.5523), project(k * 0.5523, 1.));
-            }
-            for i in -5_i8..=5 {
-                let y = f32::from(i) / 6.;
-                let x = (1. - y * y).sqrt();
-                path.move_to(project(-x, y));
-                path.cubic_bezier_to(
-                    project(x, y),
-                    project(-x * 0.45, y + 0.26 * x),
-                    project(x * 0.45, y + 0.26 * x),
-                );
-            }
-            if let Ok(p) = path.build() {
-                window.paint_path(p, rgb(INK).alpha(0.24));
-            }
-            let anchor = project(0.52, -0.41);
-            for (rad, color) in [(6., WHITE), (3.5, INK)] {
-                let dot = Bounds::centered_at(anchor, size(px(rad * 2.), px(rad * 2.)));
-                window.paint_quad(fill(dot, rgb(color)).corner_radii(px(rad)));
-            }
-        },
-    )
-    .flex_none()
 }

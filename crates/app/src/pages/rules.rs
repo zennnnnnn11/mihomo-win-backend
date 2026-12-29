@@ -116,6 +116,10 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
 
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let model = ui.model;
+    let switch = SegmentedControl::strip(ui, Strip::RuleView);
+    if model.desk.rule_view == 1 {
+        return super::providers::rules(ui, switch);
+    }
     let monitor = &model.desk.monitor;
     let mut actions = row().gap(px(4.));
     if model.snapshot.state == State::Running {
@@ -147,7 +151,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         ui,
         Page::Rules,
         "按顺序匹配流量，批量操作仅对当前筛选结果生效。",
-        actions,
+        row().gap(px(10.)).child(actions).child(switch),
     ));
     if model.snapshot.state != State::Running {
         return page.child(super::stopped(ui));

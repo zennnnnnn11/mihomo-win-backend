@@ -1,5 +1,5 @@
 use crate::{
-    bridge::Snapshot,
+    bridge::{Snapshot, Sniff},
     components::{
         ActionButton, GlassCard, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, field,
         row, section,
@@ -114,6 +114,37 @@ fn network(ui: &Ui<'_, '_>) -> Div {
             form(ui, Form::Mtu),
         ]);
     }
+    rows.push(ToggleSwitch::render(
+        ui,
+        Setting::Sniffer(Sniff::Enable),
+        "域名嗅探",
+        "从 HTTP、TLS 与 QUIC 流量识别域名",
+    ));
+    if ui.model.snapshot.settings.runtime.sniffer.enable {
+        rows.extend(
+            [
+                ToggleSwitch::render(
+                    ui,
+                    Setting::Sniffer(Sniff::Destination),
+                    "覆盖目标地址",
+                    "使用嗅探到的域名重新确定连接目标",
+                ),
+                ToggleSwitch::render(
+                    ui,
+                    Setting::Sniffer(Sniff::Mapping),
+                    "强制 DNS 映射",
+                    "对已有 DNS 映射的连接继续嗅探",
+                ),
+                ToggleSwitch::render(
+                    ui,
+                    Setting::Sniffer(Sniff::PureIp),
+                    "纯 IP 嗅探",
+                    "尝试识别未携带域名的连接",
+                ),
+            ]
+            .map(|row| row.ml(px(18.))),
+        );
+    }
     rows.extend([
         ToggleSwitch::render(ui, Setting::Lan, "局域网共享", "允许同一网络下的设备接入"),
         ToggleSwitch::render(ui, Setting::Ipv6, "IPv6 支持", "允许使用 IPv6 地址连接"),
@@ -182,7 +213,6 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
             count,
             ActionButton::Secondary.render(ui, "管理应用", Action::Drawer(true)),
         ),
-        form(ui, Form::Dns),
         field(
             ui,
             "进程匹配",
@@ -195,6 +225,22 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
             "Log Level",
             SegmentedControl::render(ui, Group::Log),
         ),
+    ])
+}
+fn resolution(ui: &Ui<'_, '_>) -> Div {
+    let probe = &ui.model.snapshot.settings.delay_probe;
+    let timeout = probe
+        .timeout_ms
+        .map_or_else(|| "默认超时".to_owned(), |value| format!("{value} ms"));
+    let address = probe.url.as_deref().unwrap_or("默认地址");
+    GlassCard::group([
+        field(
+            ui,
+            "测速地址与超时",
+            format!("{timeout}  ·  {address}"),
+            ActionButton::Secondary.render(ui, "配置", Action::Probe),
+        ),
+        form(ui, Form::Dns),
         field(
             ui,
             "DNS 解析",
@@ -281,6 +327,7 @@ fn core(ui: &Ui<'_, '_>) -> Div {
             detail,
             row()
                 .child(ActionButton::Ghost.render(ui, "刷新状态", Action::Refresh))
+                .child(ActionButton::Ghost.render(ui, "释放内存", Action::Collect))
                 .child(ActionButton::Secondary.render(ui, "重启内核", Action::Restart)),
         ),
         field(
@@ -322,6 +369,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         .children(
             [
                 ("网络接管", network(ui)),
+                ("测速与解析", resolution(ui)),
                 ("系统集成", windows(ui)),
                 ("外观与体验", appearance(ui)),
                 ("内核与资产", core(ui)),

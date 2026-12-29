@@ -7,6 +7,7 @@ mod library;
 pub(crate) use inspect::Inspection;
 mod live;
 mod preview;
+pub(crate) mod providers;
 pub(crate) mod samples;
 mod telemetry;
 mod worker;
@@ -99,6 +100,7 @@ impl State {
 }
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub(crate) providers: providers::Providers,
     pub(crate) rules: Arc<Vec<Rule>>,
     pub(crate) nodes: Arc<catalog::Nodes>,
     pub(crate) library: Vec<catalog::Profile>,
@@ -129,6 +131,7 @@ impl Snapshot {
         Self {
             state,
             nodes: Arc::default(),
+            providers: providers::Providers::default(),
             rules: Arc::default(),
             library: Vec::new(),
             port: None,
@@ -169,6 +172,7 @@ impl Snapshot {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Edit {
+    Sniffer(Sniff, bool),
     Tun(bool),
     Stack(TunStack),
     AutoRoute(bool),
@@ -184,6 +188,7 @@ pub(crate) enum Edit {
 impl Edit {
     fn apply(self, r: &mut RuntimeSettings, bypass: &mut String) {
         match self {
+            Self::Sniffer(option, v) => *option.value(&mut r.sniffer) = v,
             Self::Tun(v) => r.tun.enable = v,
             Self::Stack(v) => r.tun.stack = v,
             Self::AutoRoute(v) => r.tun.auto_route = v,
@@ -205,7 +210,34 @@ impl Edit {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Sniff {
+    Enable,
+    Destination,
+    Mapping,
+    PureIp,
+}
+impl Sniff {
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Enable, Self::Destination, Self::Mapping, Self::PureIp];
+    pub(crate) fn enabled(self, mut settings: mihomo_backend::config::SnifferSettings) -> bool {
+        *self.value(&mut settings)
+    }
+    fn value(self, s: &mut mihomo_backend::config::SnifferSettings) -> &mut bool {
+        match self {
+            Self::Enable => &mut s.enable,
+            Self::Destination => &mut s.override_destination,
+            Self::Mapping => &mut s.force_dns_mapping,
+            Self::PureIp => &mut s.parse_pure_ip,
+        }
+    }
+}
+
 pub(crate) enum Command {
+    LoadProviders(providers::Kind),
+    Maintain(providers::Job, providers::Providers),
+    Collect,
+    SaveProbe(mihomo_backend::controller::DelayProbeOverride),
     Inspect(Inspection),
     LoadRules,
     RefreshRules,
@@ -239,6 +271,8 @@ pub(crate) enum Command {
     TriggerUpdate(Asset),
     Save(Appearance),
 }
+const RELEASED: &str = "已释放空闲内存";
+const DEBUG_REQUIRED: &str = "需将日志级别设为调试后可用";
 pub(crate) const INVALID_BYPASS: &str = "请用分号分隔地址，检查路径、隐藏字符和列表长度。";
 pub(crate) fn bypass(value: &str) -> Result<String, &'static str> {
     mihomo_platform::proxy::normalize_bypass(value)
@@ -254,6 +288,7 @@ pub(crate) enum Background {
 }
 
 pub(crate) enum Event {
+    ProviderRow(usize),
     Initial(Appearance),
     Background(Background),
     Progress(Option<UpdateProgress>),

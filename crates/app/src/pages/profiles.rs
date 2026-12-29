@@ -20,10 +20,7 @@ fn date(seconds: u64) -> String {
             |v| format!("{:04}.{:02}.{:02}", v.year(), u8::from(v.month()), v.day()),
         )
 }
-fn quota(r: &Remote) -> Div {
-    let Some(u) = r.usage else { return div() };
-    let total = u.total;
-    let used = u.upload.saturating_add(u.download);
+pub(super) fn quota(used: u64, total: u64, expire: u64) -> Div {
     let fraction = u128::from(used.min(total)) * 10000 / u128::from(total.max(1));
     let gb = |n: u64| format!("{}.{}", n / 1_000_000_000, n % 1_000_000_000 / 100_000_000);
     column()
@@ -40,8 +37,8 @@ fn quota(r: &Remote) -> Div {
                     },
                     13.,
                 ))
-                .when(u.expire != 0, |el| {
-                    el.child(number(format!("至 {}", date(u.expire)), 12.))
+                .when(expire != 0, |el| {
+                    el.child(number(format!("至 {}", date(expire)), 12.))
                 }),
         )
         .when(total > 0, |el| {
@@ -86,7 +83,13 @@ fn details(r: &Remote) -> Div {
                 .text_color(rgb(MUTED))
                 .child(r.masked_url.clone()),
         )
-        .when(r.usage.is_some(), |el| el.child(quota(r)))
+        .when_some(r.usage, |el, u| {
+            el.child(quota(
+                u.upload.saturating_add(u.download),
+                u.total,
+                u.expire,
+            ))
+        })
         .child(
             row()
                 .justify_between()
@@ -286,7 +289,7 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let yaml = ui.model.desk.tab == 1;
     column()
-        .child(PageHeader::render(
+        .child(PageHeader::with_actions(
             ui,
             Page::Profiles,
             if yaml {
@@ -294,12 +297,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             } else {
                 "管理本地配置、远程订阅与全局覆写。"
             },
+            SegmentedControl::strip(ui, Strip::Tab),
         ))
-        .child(
-            row()
-                .flex_none()
-                .mb(ui.fit(18., 12.))
-                .child(SegmentedControl::strip(ui, Strip::Tab)),
-        )
         .child(if yaml { editor(ui) } else { profiles(ui) })
 }

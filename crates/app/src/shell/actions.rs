@@ -43,6 +43,11 @@ impl Meridian {
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_read();
         self.model.reset_overlay();
+        self.fields.reset_probe(
+            &mihomo_backend::controller::DelayProbeOverride::default(),
+            cx,
+        );
+        self.scroll.form.reset();
         self.model.desk.edit = None;
         self.fields
             .domain

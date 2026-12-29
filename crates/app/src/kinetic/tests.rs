@@ -113,12 +113,30 @@ fn reduced_motion_cancels_even_an_active_loop_or_click() {
 
 #[test]
 fn telemetry_is_quiet_and_only_live_work_changes_the_mark() {
+    use crate::bridge::{
+        Sniff,
+        providers::{Job, Kind},
+    };
     let mut model = AppModel::new(true, true);
     model.snapshot.state = State::Running;
     model.snapshot.settings.runtime.mode = RoutingMode::Rule;
     assert_eq!(Symbol::for_model(&model), Symbol::Rule);
     for (action, symbol) in [
         (Action::Start, Symbol::Breath),
+        (Action::Collect, Symbol::Breath),
+        (
+            Action::Toggle(crate::model::Setting::Sniffer(Sniff::Mapping)),
+            Symbol::Breath,
+        ),
+        (Action::Maintain(Job::Health(0)), Symbol::Sweep),
+        (
+            Action::Maintain(Job::Refresh(Kind::Rules, None)),
+            Symbol::Orbit,
+        ),
+        (
+            Action::Maintain(Job::Refresh(Kind::Proxies, Some(1))),
+            Symbol::Orbit,
+        ),
         (Action::Desk(Task::Single(2)), Symbol::Sweep),
         (Action::Desk(Task::Test), Symbol::Sweep),
         (Action::Desk(Task::RefreshAll), Symbol::Orbit),

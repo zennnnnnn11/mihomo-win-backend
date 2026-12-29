@@ -1,4 +1,5 @@
 mod automation;
+mod maintenance;
 mod monitor;
 
 use super::*;

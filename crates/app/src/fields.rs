@@ -8,6 +8,8 @@ use gpui::{App, AppContext, Context, Entity, Window};
 use mihomo_backend::Settings;
 
 pub(crate) struct Fields {
+    pub(crate) probe_url: Entity<TextField>,
+    pub(crate) timeout: Entity<TextField>,
     pub(crate) domain: Entity<TextField>,
     pub(crate) viewer_focus: gpui::FocusHandle,
     pub(crate) mrs: Entity<TextField>,
@@ -108,6 +110,8 @@ impl Fields {
             yaml,
             filter,
             url,
+            probe_url: field("留空使用服务默认地址"),
+            timeout: field("500 – 30,000 ms"),
             mrs: field("MRS 规则集 · 输入目录 Key"),
             display: field("显示名称"),
             slug: field("配置标识 · 留空自动生成"),
@@ -119,6 +123,27 @@ impl Fields {
             additional: field("备用 DNS，以逗号分隔"),
             search: field("搜索应用"),
         }
+    }
+    pub(crate) fn reset_probe(
+        &self,
+        probe: &mihomo_backend::controller::DelayProbeOverride,
+        cx: &mut App,
+    ) {
+        self.probe_url.update(cx, |f, cx| {
+            f.reset(probe.url.clone().unwrap_or_default(), cx);
+        });
+        self.timeout.update(cx, |f, cx| {
+            f.reset(
+                probe.timeout_ms.map_or_else(String::new, |v| v.to_string()),
+                cx,
+            );
+        });
+    }
+    pub(crate) fn probe(
+        &self,
+        cx: &App,
+    ) -> Result<mihomo_backend::controller::DelayProbeOverride, &'static str> {
+        probe(self.probe_url.read(cx).text(), self.timeout.read(cx).text())
     }
     pub(crate) fn sync(&self, s: &Settings, cx: &mut App) {
         self.yaml.update(cx, |f, cx| {
@@ -214,10 +239,56 @@ fn mrs_command(value: &str) -> Result<Command, &'static str> {
         key,
     }))
 }
+fn probe(
+    url: &str,
+    timeout: &str,
+) -> Result<mihomo_backend::controller::DelayProbeOverride, &'static str> {
+    use mihomo_backend::controller::{DelayProbeOverride, valid_probe_url};
+    const RANGE: &str = "请输入 500 至 30,000 之间的整数毫秒数";
+    if !url.is_empty() && !valid_probe_url(url) {
+        return Err("请输入完整的 HTTP 或 HTTPS 地址，不含空格或登录信息");
+    }
+    let probe = DelayProbeOverride {
+        url: (!url.is_empty()).then(|| url.to_owned()),
+        timeout_ms: if timeout.is_empty() {
+            None
+        } else {
+            Some(timeout.parse().map_err(|_| RANGE)?)
+        },
+    };
+    probe.is_valid().then_some(probe).ok_or(RANGE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mihomo_backend::update::Asset;
+
+    #[test]
+    fn probe_accepts_independent_defaults_and_enforces_contract_boundaries() {
+        assert!(probe("", "").unwrap().is_empty());
+        for input in [
+            "https://example.org/204",
+            "http://user@example.org",
+            "file:///tmp",
+            "https://",
+            " http://example.org",
+            "https://host/\n",
+        ] {
+            assert_eq!(
+                probe(input, "").is_ok(),
+                mihomo_backend::controller::valid_probe_url(input)
+            );
+        }
+        for ms in ["500", "30000"] {
+            let p = probe("", ms).unwrap();
+            assert!(p.url.is_none());
+            assert_eq!(p.timeout_ms, ms.parse().ok());
+        }
+        for invalid in ["499", "30001", "65536", "1.5", "-1"] {
+            assert!(probe("", invalid).is_err());
+        }
+    }
 
     #[test]
     fn mrs_is_a_catalog_key_not_a_filename() {

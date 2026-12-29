@@ -48,6 +48,14 @@ Use `cargo run -p mihomo-app -- --preview` or `target\release\mihomo-app.exe --p
 - Closing the last window immediately publishes idle, invisible telemetry scope. With a working tray, the foreground task detaches graphics. It keeps the live event receiver, latest snapshot, pending command state, last page and appearance. Window-local editor drafts, drawers, focus and scroll positions are discarded. Show restores graphics, opens a fresh view and requests an updated snapshot. An existing window gets an activation request instead.
 - Explicit tray exit closes the window and quits GPUI. Main then drops and joins the tray guard, drains the bridge via `shutdown(false)` and releases the activation event. The native session monitor remains registered during suspension. A synchronous GPUI quit hook and the monitor share one [session-end recovery](../crates/backend/src/monitor.rs) for confirmed OS shutdown, since Windows GPUI can exit from its own message handler. Ordinary exit detaches this emergency hook first. See G-022 through G-027.
 
+### Core maintenance and diagnostics
+
+The Overview hero, sidebar and endpoint read one [kinetic pose](../crates/app/src/kinetic.rs). The hero requests a status refresh on click. Overview and Preferences share one memory collection command. Only a successful preview collection lowers the simulated memory baseline. Live memory always comes from the existing controller stream.
+
+[Provider catalogues](../crates/app/src/bridge/providers.rs) are separate from subscription profiles. The controller filters out static Compatible wrappers. Entering Proxies loads the external proxy catalogue for the count and drawer. Selecting the provider segment in Rules loads the rule catalogue. [The shell](../crates/app/src/shell/providers.rs) requests fresh data when a visible catalogue becomes invalid after a reload. No timer observes either list. The serial worker publishes catalogue reads without acknowledging a pending edit. Row actions carry a reference to the exact list the user saw. A batch updates one provider at a time, reports the active row and refreshes the catalogue and its dependent nodes or rules once, including after partial failure.
+
+Both probe settings buttons open the same [drawer](../crates/app/src/pages/providers.rs). Empty fields inherit their respective service defaults. The backend reads the saved overrides at the next single or group delay test. Provider health checks use the provider's own configuration. Sniffer options follow the runtime settings save and active reload path. Turning off the GUI switch retains the subordinate options and leaves the original profile and global override layers intact.
+
 ### Rules and activity
 
 | Visible page or tab | Live receivers | Retained state |

@@ -1,6 +1,7 @@
 mod actions;
 mod chrome;
 mod inspect;
+mod providers;
 use crate::workspace::Task as Desk;
 use crate::{
     bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
@@ -139,6 +140,7 @@ impl Meridian {
                 {
                     self.client.send(Command::LoadRules);
                 }
+                self.reload_providers(&s);
                 self.model.receive(*s);
                 if load && self.model.pending.is_none() {
                     self.dispatch(
@@ -148,12 +150,15 @@ impl Meridian {
                     );
                 }
             }
+            Event::ProviderRow(i) => self.model.provider_row = Some(i),
             Event::Progress(progress) => {
                 self.model.snapshot.update = progress;
                 self.model.snapshot.update_known = true;
             }
             Event::Done(result) => {
                 let action = self.model.pending.take();
+                self.model.provider_row = None;
+                self.finish_maintenance(action, result.is_ok(), window, cx);
                 if result.is_ok()
                     && let Some(Action::Save(form)) = action
                 {
@@ -185,7 +190,10 @@ impl Meridian {
             self.resume.busy.set(true);
             self.model.pending = Some(action);
             self.model.notice = Some(match action {
-                Action::Desk(Desk::Test | Desk::Single(_)) => "正在测速…",
+                Action::Desk(Desk::Test | Desk::Single(_))
+                | Action::Maintain(crate::bridge::providers::Job::Health(_)) => "正在测速…",
+                Action::Maintain(_) => "正在更新集合…",
+                Action::Collect => "正在释放内存…",
                 Action::Desk(Desk::Load) => "正在读取线路…",
                 Action::Monitor(crate::monitor::Control::RefreshRules) => "正在读取规则…",
                 Action::Start => "正在启动内核…",
@@ -214,6 +222,7 @@ impl Meridian {
         window.blur(cx);
         self.model.navigate(page);
         self.resume.page.set(page);
+        self.load_visible_providers();
         self.model.desk.confirm = crate::workspace::Confirm::None;
         if page == Page::Rules && self.model.snapshot.state == State::Running {
             self.client.send(Command::LoadRules);
@@ -246,6 +255,8 @@ impl Meridian {
             action,
             Action::Navigate(_)
                 | Action::Drawer(true)
+                | Action::Providers
+                | Action::Probe
                 | Action::Desk(Desk::Import | Desk::Edit(_))
                 | Action::Inspect(Operation::View(_) | Operation::Dns)
         );
@@ -288,15 +299,26 @@ impl Meridian {
             Action::Desk(Desk::Strip(
                 strip @ (crate::workspace::Strip::Activity
                 | crate::workspace::Strip::Level
-                | crate::workspace::Strip::Rules),
+                | crate::workspace::Strip::Rules
+                | crate::workspace::Strip::RuleView),
                 index,
             )) => {
                 self.model.strip(strip, index);
+                if strip == crate::workspace::Strip::RuleView {
+                    self.load_visible_providers();
+                }
                 window.blur(cx);
                 self.scope(window);
             }
             _ if self.model.pending.is_some() => {
                 self.model.notice = Some("请稍候，上一项操作仍在进行");
+            }
+            Action::Hero => {
+                self.model.mark.pulse();
+                self.dispatch(action, Command::Refresh, cx);
+            }
+            Action::Probe | Action::Providers | Action::SaveProbe | Action::ResetProbe => {
+                self.provider_sheet(action, window, cx);
             }
             Action::Inspect(op) => self.inspect(op, window, cx),
             Action::Desk(task) => self.desk(task, window, cx),

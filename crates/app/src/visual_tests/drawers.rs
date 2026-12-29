@@ -212,3 +212,40 @@ pub(super) fn search_input(
     }
     Ok(())
 }
+pub(super) fn providers(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    let raw = AnyWindowHandle::from(handle);
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Providers, w, cx);
+        assert_eq!(view.model.snapshot.providers.proxies.items().len(), 2);
+    })?;
+    capture(handle, "ProxyProviders", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Probe, w, cx);
+        assert!(matches!(view.model.overlay, Overlay::Probe));
+        view.fields.probe_url.update(cx, |field, cx| {
+            field.reset("https://example.org/generate_204".into(), cx);
+        });
+        view.fields
+            .timeout
+            .update(cx, |field, cx| field.reset("3500".into(), cx));
+        w.blur(cx);
+    })?;
+    capture(handle, "ProbeSettings", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.fields
+            .timeout
+            .update(cx, |field, cx| field.reset("499".into(), cx));
+        view.activate(Action::SaveProbe, w, cx);
+        assert!(view.model.pending.is_none());
+    })?;
+    capture(handle, "ProbeInvalid", cx)?;
+    raw.update(cx, |_, w, cx| {
+        click(w, cx, 75., 165.);
+        w.draw(cx).clear(cx);
+    })?;
+    handle.update(cx, |view, _, cx| {
+        assert!(!view.model.drawer());
+        assert!(view.fields.probe(cx).is_ok_and(|p| p.is_empty()));
+    })?;
+    Ok(())
+}

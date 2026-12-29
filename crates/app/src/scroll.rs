@@ -205,6 +205,7 @@ pub(crate) struct Scrolls {
     pub(crate) profiles: Region,
     pub(crate) groups: Region,
     pub(crate) nodes: Region,
+    pub(crate) providers: Region,
     pub(crate) rules: Region,
     pub(crate) connections: Region,
     pub(crate) logs: Region,
@@ -214,13 +215,14 @@ pub(crate) struct Scrolls {
 }
 
 impl Scrolls {
-    fn regions(&self) -> [&Region; 11] {
+    fn regions(&self) -> [&Region; 12] {
         [
             &self.overview,
             &self.preferences,
             &self.profiles,
             &self.groups,
             &self.nodes,
+            &self.providers,
             &self.rules,
             &self.connections,
             &self.logs,

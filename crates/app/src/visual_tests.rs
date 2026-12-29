@@ -83,7 +83,7 @@ async fn review(
         }
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
-            Page::Proxies => {}
+            Page::Proxies => drawers::providers(handle, cx)?,
             Page::Activity => review_activity(handle, cx)?,
             Page::Rules => {
                 review_wheel(handle, page, compact, cx)?;
@@ -115,13 +115,20 @@ async fn review_preferences(
     })?;
     handle.update(cx, |view, _, _| assert!(view.model.advanced))?;
     capture(handle, "Advanced", cx)?;
-    for (name, y) in [
-        ("Listener", 450.),
-        ("Windows", 885.),
-        ("DnsTools", 1140.),
-        ("Appearance", 1400.),
-        ("Core", 2200.),
+    handle.update(cx, |view, _, _| {
+        let mut s = view.model.snapshot.clone();
+        s.settings.runtime.sniffer.enable = true;
+        view.model.receive(s);
+    })?;
+    for (name, wide_y, compact_y) in [
+        ("Sniffer", 630., 550.),
+        ("Listener", 920., 820.),
+        ("DnsTools", 1260., 1105.),
+        ("Windows", 1630., 1420.),
+        ("Appearance", 2070., 1805.),
+        ("Core", 3200., 3200.),
     ] {
+        let y = if compact { compact_y } else { wide_y };
         handle.update(cx, |view, _, cx| {
             assert!(view.scroll.preferences.handle().max_offset().y > px(800.));
             view.scroll
@@ -133,6 +140,12 @@ async fn review_preferences(
         capture(handle, name, cx)?;
         if name == "DnsTools" {
             drawers::dns(handle, cx).await?;
+            handle.update(cx, |view, w, cx| {
+                view.activate(Action::Probe, w, cx);
+                assert!(matches!(view.model.overlay, crate::model::Overlay::Probe));
+                assert!(view.fields.probe(cx).is_ok_and(|p| p.is_empty()));
+                view.activate(Action::Drawer(false), w, cx);
+            })?;
         }
     }
     review_assets(handle, cx)?;
@@ -140,7 +153,7 @@ async fn review_preferences(
         view.scroll
             .preferences
             .handle()
-            .set_offset(point(px(0.), px(-850.)));
+            .set_offset(point(px(0.), px(if compact { -1420. } else { -1630. })));
         view.activate(Action::Drawer(true), w, cx);
         view.model.notice = None;
         assert!(view.model.drawer());
@@ -151,6 +164,7 @@ async fn review_preferences(
     handle.update(cx, |view, w, cx| {
         assert!(!view.model.drawer());
         assert_eq!(view.model.page, Page::Preferences);
+        view.model.snapshot.settings.runtime.sniffer.enable = false;
         view.activate(Action::Advanced, w, cx);
         view.scroll
             .preferences
@@ -227,7 +241,13 @@ fn review_rules(
         assert_eq!(view.model.desk.monitor.rules.len(), 6);
     })?;
     capture(handle, "RulesDisabled", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::RuleView, 1)), w, cx);
+        assert_eq!(view.model.snapshot.providers.rules.items().len(), 4);
+    })?;
+    capture(handle, "RuleProviders", cx)?;
     handle.update(cx, |view, window, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::RuleView, 0)), window, cx);
         view.activate(Action::Desk(Task::Strip(Strip::Rules, 0)), window, cx);
     })?;
     Ok(())

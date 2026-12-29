@@ -3,8 +3,7 @@ use crate::{
     components::{
         ActionButton, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field, row, section,
     },
-    icons,
-    model::{Action, Group, Setting, index},
+    model::{Action, Group, Key, Setting, index},
     theme::{GRAPHITE, INK, MUTED},
     typography::{display, label, number},
 };
@@ -70,7 +69,15 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
                             }),
                     ),
             )
-            .child(icons::atlas().size(ui.fit(146., 116.)).flex_none()),
+            .child(
+                ui.button("hero", "刷新运行状态", Action::Hero)
+                    .size(ui.fit(142., 114.))
+                    .flex_none()
+                    .child(ui.model.mark.hero(
+                        ui.model.value(Key::Hover("hero", usize::MAX)),
+                        if ui.short { 108. } else { 122. },
+                    )),
+            ),
     )
 }
 fn spark(data: &Metrics) -> impl IntoElement {
@@ -199,10 +206,28 @@ fn status(ui: &Ui<'_, '_>) -> Div {
                     .child(format!("代理 · {}", super::proxy_label(s))),
             ),
         )
-        .child(metric(
-            "内存占用",
-            ui.model.metrics.memory.map_or_else(|| "—".into(), bytes),
-        ))
+        .child(
+            row()
+                .justify_between()
+                .child(div().text_color(rgb(MUTED)).child("内存占用"))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(number(
+                            ui.model.metrics.memory.map_or_else(|| "—".into(), bytes),
+                            13.,
+                        ))
+                        .when(s.state == State::Running, |el| {
+                            el.child(
+                                ActionButton::Ghost
+                                    .render(ui, "释放", Action::Collect)
+                                    .h(px(22.))
+                                    .min_w(px(38.))
+                                    .px(px(6.)),
+                            )
+                        }),
+                ),
+        )
         .child(metric(
             "内核版本",
             s.version.clone().unwrap_or_else(|| "—".into()),

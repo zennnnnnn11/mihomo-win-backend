@@ -414,3 +414,11 @@ GPUI 0.3.0 selects primary faces from the custom collection first, but builds Di
 A stored download snapshot can remain nonterminal after leaving Preferences because its progress observer stops. Loop only while that observer is in scope. The due-subscription worker reports its own start and finish independently of manual actions. Closing or hiding the surface must never leave a frame producer running.
 
 The [corner-dots](https://github.com/sentacraft/corner-dots) seam and hub model inspired Meridian's analytic trajectories. Sample the outgoing trajectory until its next low-speed seam, collapse to one hub, then expand toward the latest request. Preserve dot identities during interpolation and sort a copy by projected radius only at paint time. Carry surplus frame time across boundaries. The hidden D3D11 fixture explicitly models presentation when testing active frame requests and checks suppression while hidden and under reduced motion.
+
+### G-039 — Catalogue invalidation and action identity
+
+An empty provider list, an unsuccessful read and an invalidated catalogue need distinct states. Requesting another read on every empty snapshot creates an event loop even without a periodic timer. Load on entry or on an invalidation edge while the corresponding view is active. Compare the originating list identity before resolving row positions. A reload can reuse an index for another name. A background read must never clear an unrelated pending command.
+
+### G-040 — Dismissing a drawer changes the next hit test
+
+In the hidden D3D11 test, the model had already dismissed the probe sheet, but a second simulated click aimed at Profiles still hit the previous frame's scrim. Draw the updated scene after the dismissal before sending the next synthetic click. The same production scrim still consumes the original outside click.

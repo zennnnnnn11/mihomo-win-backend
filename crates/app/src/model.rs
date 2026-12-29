@@ -43,6 +43,7 @@ impl Page {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Setting {
+    Sniffer(crate::bridge::Sniff),
     Mica,
     Motion,
     Proxy,
@@ -126,6 +127,13 @@ pub(crate) enum Action {
     Navigate(Page),
     Toggle(Setting),
     Select(Group, usize),
+    Hero,
+    Collect,
+    Providers,
+    Probe,
+    SaveProbe,
+    ResetProbe,
+    Maintain(crate::bridge::providers::Job),
     Pulse,
     Endpoint,
     Refresh,
@@ -167,6 +175,8 @@ pub(crate) enum Overlay {
     Viewer(crate::diagnostics::Viewer),
     Dns(crate::diagnostics::Lookup),
     Closed,
+    Providers,
+    Probe,
     Loopback,
     Profile,
 }
@@ -180,6 +190,7 @@ pub(crate) struct AppModel {
     pub(crate) appearance: Appearance,
     pub(crate) metrics: Metrics,
     pub(crate) notice: Option<&'static str>,
+    pub(crate) provider_row: Option<usize>,
     pub(crate) pending: Option<Action>,
     pub(crate) advanced: bool,
     pub(crate) overlay: Overlay,
@@ -195,6 +206,7 @@ impl AppModel {
             desk: crate::workspace::Desk::default(),
             system_motion,
             notice: None,
+            provider_row: None,
             pending: None,
             appearance: Appearance::default(),
             snapshot: Snapshot::empty(State::Connecting),
@@ -213,6 +225,7 @@ impl AppModel {
         let snap = &self.snapshot;
         let r = &snap.settings.runtime;
         match s {
+            Setting::Sniffer(option) => option.enabled(r.sniffer),
             Setting::Mica => self.appearance.mica,
             Setting::Motion => self.appearance.motion,
             Setting::Proxy => snap.ownership() == Some(ProxyOwnership::Owned),
@@ -255,6 +268,7 @@ impl AppModel {
             Setting::Lan,
             Setting::Autostart,
         ];
+        settings.extend(crate::bridge::Sniff::ALL.map(Setting::Sniffer));
         if let Some(Action::Toggle(s @ Setting::Uwp(_))) = self.pending {
             settings.push(s);
         }
@@ -392,6 +406,7 @@ impl AppModel {
                         self.glide(Key::Switch(s), Pace::Control, f32::from(!on), f32::from(on));
                         Command::Save(self.appearance)
                     }
+                    Setting::Sniffer(option) => Command::Update(Edit::Sniffer(option, on)),
                     Setting::Tun => Command::Update(Edit::Tun(on)),
                     Setting::AutoRoute => Command::Update(Edit::AutoRoute(on)),
                     Setting::StrictRoute => Command::Update(Edit::StrictRoute(on)),
@@ -403,11 +418,13 @@ impl AppModel {
                 }
             }
             Action::Select(g, i) => g.select(i)?,
+            Action::Collect => Command::Collect,
+            Action::Maintain(job) => Command::Maintain(job, self.snapshot.providers.clone()),
             Action::Start => Command::StartCore,
             Action::Stop => Command::StopCore,
             Action::Restart => Command::RestartCore,
             Action::Reload => Command::ReloadCore,
-            Action::Refresh | Action::Endpoint => Command::Refresh,
+            Action::Refresh | Action::Hero | Action::Endpoint => Command::Refresh,
             Action::Recover => Command::RecoverSystemProxy,
             Action::Firewall(true) => Command::ApplyFirewall,
             Action::Firewall(false) => Command::RemoveFirewall,

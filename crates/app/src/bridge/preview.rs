@@ -13,7 +13,41 @@ use mihomo_backend::{
 };
 use std::sync::Arc;
 
-pub(super) struct Preview(Snapshot);
+pub(super) struct Preview {
+    state: Snapshot,
+    presentation: Option<Presentation>,
+}
+
+struct Presentation {
+    scope: tokio::sync::watch::Receiver<super::TelemetryScope>,
+    events: tokio::sync::mpsc::UnboundedSender<super::Event>,
+}
+impl Presentation {
+    async fn simulate(&self, command: &Command, providers: &super::providers::Providers) {
+        use super::{catalog::Probe, providers::Kind};
+        let rows = match command {
+            Command::Maintain(job, _) if job.index().is_none() => match job.kind() {
+                Kind::Rules => providers.rules.items().len(),
+                Kind::Proxies => providers.proxies.items().len(),
+            },
+            Command::Maintain(..)
+            | Command::Nodes(Probe::Single(_) | Probe::Group { .. })
+            | Command::Collect
+            | Command::Update(super::Edit::Sniffer(..)) => 1,
+            _ => return,
+        };
+        for index in 0..rows {
+            let scope = *self.scope.borrow();
+            if !scope.visible || !scope.animate {
+                break;
+            }
+            if rows > 1 {
+                let _ = self.events.send(super::Event::ProviderRow(index));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(950)).await;
+        }
+    }
+}
 impl Preview {
     pub(super) fn new() -> Self {
         let mut s = Snapshot::empty(State::Running);
@@ -31,6 +65,7 @@ impl Preview {
         });
         s.rules = Arc::new(super::samples::rules());
         super::fixtures::seed(&mut s);
+        s.providers = super::providers::Providers::fixture(&s.nodes);
         s.startup = Some(AutostartStatus {
             run_entry_matches: false,
             approval: StartupApproval::Unset,
@@ -65,7 +100,10 @@ impl Preview {
             .collect(),
         ));
         s.update_known = true;
-        Self(s)
+        Self {
+            state: s,
+            presentation: None,
+        }
     }
 }
 fn firewall(enabled: bool) -> FirewallStatus {
@@ -83,11 +121,14 @@ impl Service for Preview {
     fn snapshot(&mut self) -> impl Future<Output = Snapshot> {
         std::future::ready(self.current())
     }
-    fn execute(&mut self, c: Command) -> impl Future<Output = Outcome> {
-        std::future::ready(self.apply(c))
+    async fn execute(&mut self, c: Command) -> Outcome {
+        if let Some(presentation) = &self.presentation {
+            presentation.simulate(&c, &self.state.providers).await;
+        }
+        self.apply(c)
     }
     fn progress(&mut self) -> impl Future<Output = super::worker::Progress> {
-        if let Some(update) = &mut self.0.update {
+        if let Some(update) = &mut self.state.update {
             update.stage = match update.stage {
                 UpdateStage::Downloading {
                     received_bytes,
@@ -102,7 +143,7 @@ impl Service for Preview {
                 stage => stage,
             };
         }
-        std::future::ready(Ok(self.0.update.clone()))
+        std::future::ready(Ok(self.state.update.clone()))
     }
     async fn changed(&mut self) {
         std::future::pending::<()>().await;
@@ -110,7 +151,7 @@ impl Service for Preview {
 }
 impl Preview {
     fn current(&mut self) -> Snapshot {
-        let s = &mut self.0;
+        let s = &mut self.state;
         s.sync_profile();
         s.port = (s.state == State::Running).then_some(s.settings.runtime.mixed_port.get());
         let owned = s.port.is_some() && s.settings.system_proxy_enabled;
@@ -128,11 +169,42 @@ impl Preview {
                 auto_config_url: None,
             },
         });
-        s.clone()
+        let mut snapshot = s.clone();
+        if s.state != State::Running {
+            snapshot.providers = super::providers::Providers::default();
+        }
+        snapshot
     }
     fn apply(&mut self, c: Command) -> Outcome {
-        let s = &mut self.0;
+        let s = &mut self.state;
         match c {
+            Command::Collect
+            | Command::LoadProviders(_)
+            | Command::Maintain(..)
+            | Command::SetSystemProxy(true)
+            | Command::ReloadCore
+            | Command::RestartCore
+            | Command::FlushDnsCache
+            | Command::FlushFakeipCache
+                if s.state != State::Running =>
+            {
+                return Err("请先启动内核");
+            }
+            Command::Collect => {
+                return if s.settings.runtime.log_level == mihomo_backend::config::LogLevel::Debug {
+                    Ok(super::RELEASED)
+                } else {
+                    Err(super::DEBUG_REQUIRED)
+                };
+            }
+            Command::Maintain(job, source) => return super::providers::preview(s, &source, job),
+            Command::SaveProbe(probe) => {
+                if !probe.is_valid() {
+                    return Err("请检查测速地址与超时");
+                }
+                s.settings.delay_probe = probe;
+                return Ok("测速设置已保存");
+            }
             Command::Inspect(request) => request.preview(s),
             Command::SetRulesDisabled { source, changes } => {
                 s.rules = super::revised_rules(&s.rules, &source, &changes)?;
@@ -175,15 +247,6 @@ impl Preview {
                     },
                 });
             }
-            Command::SetSystemProxy(true)
-            | Command::ReloadCore
-            | Command::RestartCore
-            | Command::FlushDnsCache
-            | Command::FlushFakeipCache
-                if s.state != State::Running =>
-            {
-                return Err("请先启动内核");
-            }
             Command::SetSystemProxy(on) => s.settings.system_proxy_enabled = on,
             _ => {}
         }
@@ -192,6 +255,10 @@ impl Preview {
 }
 pub(super) async fn run(session: &mut Session, feed: Feed) {
     let mut preview = Preview::new();
+    preview.presentation = Some(Presentation {
+        scope: feed.visible.clone(),
+        events: session.events.clone(),
+    });
     tokio::select! {
         () = super::serve(&mut preview, session) => {},
         () = feed.run(None) => {},

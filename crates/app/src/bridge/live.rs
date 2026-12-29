@@ -1,3 +1,4 @@
+mod catalogues;
 use super::{
     AppId, Appearance, Command, Edit, Event, INVALID_BYPASS, Outcome, Service, Session, Snapshot,
     State, Uwp, telemetry::Feed,
@@ -40,6 +41,7 @@ pub(super) fn message(e: &Error) -> &'static str {
         Error::StaleAppContainer => "应用列表已失效，请重新打开列表",
         Error::Ambiguous(_) => "操作结果未确认，请刷新状态后再试",
         Error::Disconnected | Error::Io(_) => "连接或读写失败，请检查服务与目录权限",
+        Error::Service(mihomo_backend::ErrorCode::CoreGcUnavailable) => super::DEBUG_REQUIRED,
         Error::Service(_) => "服务未接受此操作，请检查运行状态和权限",
         Error::Platform(_) => "Windows 设置已更改或不可用，请刷新后确认",
         Error::SubscriptionReload(_) => "订阅已保存，重载未完成",
@@ -72,6 +74,8 @@ struct Live<'a> {
     apps: Option<Arc<Vec<Uwp>>>,
     rules: Arc<Vec<mihomo_backend::controller::Rule>>,
     catalog: super::catalog::Catalog,
+    providers: super::providers::Providers,
+    events: tokio::sync::mpsc::UnboundedSender<Event>,
 }
 impl Live<'_> {
     async fn status(&self) -> State {
@@ -131,50 +135,6 @@ impl Live<'_> {
         b.start_profile(&p.config).await.map_err(|e| message(&e))?;
         Ok(())
     }
-    async fn refresh_catalog(&mut self) {
-        if self
-            .catalog
-            .probe(self.backend, super::catalog::Probe::Load)
-            .await
-            .is_err()
-        {
-            self.catalog.nodes = Arc::default();
-        }
-        if self.load_rules().await.is_err() {
-            self.rules = Arc::default();
-        }
-    }
-    async fn load_rules(&mut self) -> Outcome {
-        self.rules = Arc::new(
-            self.backend
-                .rules()
-                .await
-                .map_err(|error| message(&error))?,
-        );
-        Ok("规则已刷新")
-    }
-    async fn refresh_due(&mut self) -> Outcome {
-        let started = super::worker::unix_ms();
-        let entries = self
-            .backend
-            .refresh_due_subscriptions()
-            .await
-            .map_err(|_| {
-                self.catalog.schedule.retry(started);
-                "暂时无法读取订阅计划"
-            })?;
-        let (reload, failed) = self.catalog.record_batch(&entries);
-        if failed {
-            self.catalog.schedule.retry(started);
-        }
-        if reload {
-            self.refresh_catalog().await;
-        }
-        if failed {
-            return Err("部分订阅未能自动更新，请查看配置订阅");
-        }
-        Ok("订阅已自动更新")
-    }
     async fn disconnect(&self, id: Option<mihomo_backend::controller::ConnectionId>) -> Outcome {
         match id {
             Some(id) => self.backend.close_connection(id).await,
@@ -196,9 +156,60 @@ impl Live<'_> {
         self.rules = revised;
         Ok("规则已更新")
     }
+    async fn set_loopback(&mut self, id: AppId, on: bool) -> Outcome {
+        let b = self.backend;
+
+        let AppId::Live(key) = id else {
+            return Err("应用列表已失效");
+        };
+        if let Err(error) = b.set_uwp_loopback(key, on).await {
+            let _ = self.list().await;
+            return Err(message(&error));
+        }
+        if let Some(app) = self
+            .apps
+            .as_mut()
+            .and_then(|v| Arc::make_mut(v).iter_mut().find(|v| v.id == id))
+        {
+            app.exempt = on;
+        }
+        Ok("操作已完成")
+    }
+    async fn enable_proxy(&self) -> Outcome {
+        let b = self.backend;
+
+        // Acknowledge an external edit without restoring over it before explicit takeover.
+        if b.system_proxy_status().map_err(|e| message(&e))?.ownership
+            == ProxyOwnership::ExternallyChanged
+        {
+            b.recover_system_proxy().map_err(|e| message(&e))?;
+        }
+        b.enable_system_proxy().await.map_err(|e| message(&e))?;
+        Ok("操作已完成")
+    }
     async fn perform(&mut self, c: Command) -> Outcome {
         let b = self.backend;
         match c {
+            Command::Collect => {
+                return b
+                    .run_core_gc()
+                    .await
+                    .map(|()| super::RELEASED)
+                    .map_err(|e| message(&e));
+            }
+            Command::SaveProbe(probe) => {
+                return b
+                    .update_settings_with_probe(|_, _, stored| *stored = probe)
+                    .map(|_| "测速设置已保存")
+                    .map_err(|e| message(&e));
+            }
+            Command::LoadProviders(kind) => {
+                if self.status().await != State::Running {
+                    return Err("请先启动内核");
+                }
+                return self.providers.load(b, kind).await;
+            }
+            Command::Maintain(job, source) => return self.maintain(job, &source).await,
             Command::Inspect(request) => request.live(b).await,
             Command::LoadRules | Command::RefreshRules => return self.load_rules().await,
             Command::RefreshDue => return self.refresh_due().await,
@@ -239,13 +250,7 @@ impl Live<'_> {
             }
             Command::Update(edit) => return self.edit(edit).await,
             Command::SetSystemProxy(true) => {
-                // Acknowledge an external edit without restoring over it before explicit takeover.
-                if b.system_proxy_status().map_err(|e| message(&e))?.ownership
-                    == ProxyOwnership::ExternallyChanged
-                {
-                    b.recover_system_proxy().map_err(|e| message(&e))?;
-                }
-                b.enable_system_proxy().await.map_err(|e| message(&e))?;
+                return self.enable_proxy().await;
             }
             Command::SetSystemProxy(false) => {
                 b.disable_system_proxy().map_err(|e| message(&e))?;
@@ -269,20 +274,7 @@ impl Live<'_> {
             }
             Command::ListUwpLoopback => self.list().await.map_err(|e| message(&e))?,
             Command::SetUwpLoopback(id, on) => {
-                let AppId::Live(key) = id else {
-                    return Err("应用列表已失效");
-                };
-                if let Err(error) = b.set_uwp_loopback(key, on).await {
-                    let _ = self.list().await;
-                    return Err(message(&error));
-                }
-                if let Some(app) = self
-                    .apps
-                    .as_mut()
-                    .and_then(|v| Arc::make_mut(v).iter_mut().find(|v| v.id == id))
-                {
-                    app.exempt = on;
-                }
+                return self.set_loopback(id, on).await;
             }
             Command::FlushDnsCache => b.flush_dns_cache().await.map_err(|e| message(&e))?,
             Command::FlushFakeipCache => b.flush_fakeip_cache().await.map_err(|e| message(&e))?,
@@ -335,9 +327,11 @@ impl Service for Live<'_> {
             s.settings = settings;
         }
         if s.state != State::Running {
+            self.providers = super::providers::Providers::default();
             self.catalog.nodes = Arc::default();
             self.rules = Arc::default();
         }
+        s.providers = self.providers.clone();
         s.rules = self.rules.clone();
         self.catalog.project(b, &mut s);
         s.startup = b.autostart_status().ok();
@@ -395,6 +389,8 @@ pub(super) async fn run(
                     states: b.backend_state(),
                     apps: None,
                     rules: Arc::default(),
+                    events: session.events.clone(),
+                    providers: super::providers::Providers::default(),
                     catalog: super::catalog::Catalog::default(),
                 };
                 tokio::select! {

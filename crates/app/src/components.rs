@@ -135,7 +135,7 @@ impl PageHeader {
     pub(crate) fn with_actions(
         ui: &Ui<'_, '_>,
         page: Page,
-        description: &'static str,
+        description: impl IntoElement,
         actions: Div,
     ) -> Div {
         column()
@@ -201,6 +201,12 @@ impl ToggleSwitch {
         let enabled = ui.model.enabled(setting);
         let t = ui.model.switch_value(setting, enabled);
         let id = match setting {
+            Setting::Sniffer(option) => match option {
+                crate::bridge::Sniff::Enable => "sniff",
+                crate::bridge::Sniff::Destination => "destination",
+                crate::bridge::Sniff::Mapping => "mapping",
+                crate::bridge::Sniff::PureIp => "pure-ip",
+            },
             Setting::Mica => "mica",
             Setting::Motion => "motion",
             Setting::Proxy => "proxy",

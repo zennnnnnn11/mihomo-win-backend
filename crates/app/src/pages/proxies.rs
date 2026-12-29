@@ -224,10 +224,11 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let m = ui.model;
     let s = &m.snapshot;
     let data = &s.nodes;
-    let mut page = column().child(PageHeader::render(
+    let mut page = column().child(PageHeader::with_actions(
         ui,
         Page::Proxies,
         "切换策略组与线路，按需测试连接延迟。",
+        super::providers::actions(ui),
     ));
     let running = s.state == State::Running;
     let Some(g) = data.groups.get(m.desk.group).filter(|_| running) else {
