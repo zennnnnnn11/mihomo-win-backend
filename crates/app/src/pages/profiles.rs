@@ -170,6 +170,9 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
                         .child(p.display.clone()),
                 )
                 .when(active, |el| el.child(badge("当前使用")))
+                .when(p.mode == mihomo_backend::ProfileMode::ExtractNodes, |el| {
+                    el.child(badge("仅提取节点"))
+                })
                 .child(div().flex_1())
                 .child(
                     div()
@@ -277,7 +280,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             ui,
             Page::Profiles,
             if yaml {
-                "优先级：全局覆写 > 界面设置 > 原始配置；留空即清除覆写。"
+                "先应用全局覆写，再应用界面设置。留空可清除覆写。"
             } else {
                 "管理本地配置、远程订阅与全局覆写。"
             },

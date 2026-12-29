@@ -63,6 +63,7 @@ impl Budget {
             return Err(TooLarge);
         }
         let input = std::str::from_utf8(bytes).map_err(|_| InvalidYaml)?;
+        let input = input.strip_prefix('\u{feff}').unwrap_or(input);
         let options = granit_parser::options! {
             disallow_directives: true,
             emit_comments: false,

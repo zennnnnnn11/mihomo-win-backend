@@ -1,10 +1,10 @@
 use std::fmt;
 
 use granit_parser::{Event, Parser};
-use mihomo_config::{ConfigError, compile, parse_mapping};
+use mihomo_config::{ConfigError, ProfileMode, compile_profile, parse_mapping, synthesize_profile};
 use serde::{Deserialize, Serialize};
 
-use crate::{MAX_CONFIG_BYTES, Result, RuntimeSettings, SubscriptionError as Error, synthesize};
+use crate::{MAX_CONFIG_BYTES, Result, RuntimeSettings, SubscriptionError as Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +30,7 @@ impl fmt::Debug for DecodedSubscription {
 impl From<ConfigError> for Error {
     fn from(error: ConfigError) -> Self {
         match error {
+            ConfigError::NoProxies => Self::EmptyNodes,
             ConfigError::TooLarge => Self::TooLarge,
             _ => Self::InvalidProfile,
         }
@@ -58,8 +59,8 @@ fn is_html(text: &str) -> bool {
     })
 }
 
-/// Decode a bounded, decompressed body. Complete profiles retain comments,
-/// whitespace and original line endings. Only the initial UTF-8 BOM is removed.
+/// Decode a bounded, decompressed body. Preserve every byte of YAML input,
+/// including the BOM. Only share links need a generated YAML source.
 /// Compilation validates the candidate without baking settings into storage.
 ///
 /// # Errors
@@ -67,6 +68,14 @@ fn is_html(text: &str) -> bool {
 pub fn decode_subscription(
     bytes: &[u8],
     settings: &RuntimeSettings,
+) -> Result<DecodedSubscription> {
+    decode(bytes, settings, ProfileMode::Preserve)
+}
+
+pub(super) fn decode(
+    bytes: &[u8],
+    settings: &RuntimeSettings,
+    mode: ProfileMode,
 ) -> Result<DecodedSubscription> {
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(Error::TooLarge);
@@ -82,24 +91,40 @@ pub fn decode_subscription(
         if !root.contains_key("proxies") && !root.contains_key("proxy-providers") {
             return Err(Error::EmptyNodes);
         }
-        if ["proxies", "proxy-groups", "rules"]
-            .iter()
-            .any(|&key| root.get(key).is_some_and(|v| !v.is_array()))
+        if mode == ProfileMode::Preserve
+            && ["proxies", "proxy-groups", "rules"].iter().any(|&key| {
+                root.get(key)
+                    .is_some_and(|v| !(v.is_array() || key == "proxies" && v.is_null()))
+            })
         {
             return Err(Error::InvalidProfile);
         }
-        if root.contains_key("proxy-groups") || root.contains_key("rules") {
-            (SourceKind::ClashYaml, raw.as_bytes().to_owned())
+        let kind = if root.contains_key("proxy-groups")
+            || root.contains_key("rules")
+            || root
+                .get("proxy-providers")
+                .is_some_and(|v| v.as_object().is_some_and(|p| !p.is_empty()))
+        {
+            SourceKind::ClashYaml
         } else {
-            (
-                SourceKind::ClashProxiesFragment,
-                synthesize::fragment(root)?,
-            )
-        }
+            SourceKind::ClashProxiesFragment
+        };
+        (kind, bytes.to_owned())
     } else {
         let nodes = mihomo_outbound::parse_subscription(text);
-        (SourceKind::ShareLinks, synthesize::links(nodes)?)
+        let proxies =
+            mihomo_outbound::to_proxies_yaml(&nodes).map_err(|_| Error::InvalidProfile)?;
+        (
+            SourceKind::ShareLinks,
+            synthesize_profile(proxies.as_bytes())?.into_bytes(),
+        )
     };
-    compile(&yaml, settings, None)?;
+    compile_profile(
+        &yaml,
+        mode,
+        kind == SourceKind::ClashProxiesFragment,
+        settings,
+        None,
+    )?;
     Ok(DecodedSubscription { kind, yaml })
 }

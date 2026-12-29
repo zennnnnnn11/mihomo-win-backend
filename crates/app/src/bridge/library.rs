@@ -89,6 +89,7 @@ impl Catalog {
             s.library.push(Profile {
                 name: p.config,
                 display: p.display_name,
+                mode: p.mode,
                 remote,
             });
         }
@@ -205,14 +206,22 @@ impl Catalog {
             ProfileOp::Edit {
                 name,
                 display,
+                mode,
                 patch,
             } => {
+                if let Some(mode) = mode {
+                    b.set_profile_mode(&name, mode)
+                        .await
+                        .map_err(|e| message(&e))?;
+                }
                 if let Some(p) = patch {
                     b.update_subscription_options(&name, p)
                         .map_err(|e| message(&e))?;
                 }
-                b.rename_profile(&name, &display)
-                    .map_err(|_| "重命名失败，请检查显示名称和已保存的订阅选项")?;
+                if let Some(display) = display {
+                    b.rename_profile(&name, &display)
+                        .map_err(|_| "重命名失败，请检查显示名称和已保存的订阅选项")?;
+                }
             }
             ProfileOp::Refresh(name) => {
                 if let Err(e) = b.refresh_subscription(&name).await {

@@ -219,11 +219,15 @@ fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
             name: name.clone(),
             display: "My Airport".into(),
             url: "https://sub.example.test/api?token=SUPER_SECRET".into(),
-            options: SubscriptionImportOptions::default(),
+            options: SubscriptionImportOptions {
+                mode: mihomo_backend::ProfileMode::ExtractNodes,
+                ..SubscriptionImportOptions::default()
+            },
         }))));
         let (s, res) = reply(&mut client).await;
         assert!(res.is_ok());
         let added = s.library.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(added.mode, mihomo_backend::ProfileMode::ExtractNodes);
         let masked = &added.remote.as_ref().unwrap().masked_url;
         assert!(!masked.contains("SUPER_SECRET"));
 
@@ -364,4 +368,34 @@ async fn subscriptions_drop_before_switch_pause_hide_stop_or_disconnect() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn preview_stores_compilation_mode_on_local_and_remote_profiles() {
+    use crate::bridge::{Service, catalog::ProfileOp, preview::Preview};
+    use mihomo_backend::ProfileMode;
+    let mut preview = Preview::new();
+    let before = preview.snapshot().await;
+    for profile in before.library.iter().take(2) {
+        assert_eq!(profile.mode, ProfileMode::Preserve);
+        let op = ProfileOp::Edit {
+            name: profile.name.clone(),
+            display: None,
+            mode: Some(ProfileMode::ExtractNodes),
+            patch: None,
+        };
+        assert!(
+            preview
+                .execute(Command::Profile(Box::new(op)))
+                .await
+                .is_ok()
+        );
+    }
+    let after = preview.snapshot().await;
+    assert!(
+        after
+            .library
+            .iter()
+            .all(|p| p.mode == ProfileMode::ExtractNodes)
+    );
 }

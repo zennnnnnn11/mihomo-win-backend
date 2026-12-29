@@ -49,7 +49,7 @@ fn check_routing(yaml: &[u8], names: &[&str]) -> TestResult {
 }
 
 #[test]
-fn complete_profiles_keep_all_original_bytes_except_bom() -> TestResult {
+fn complete_profiles_keep_all_original_bytes_including_bom() -> TestResult {
     for text in [
         "\r\n# comment\r\nproxies: [{type: direct, name: Test}]\r\nrules: ['MATCH,Test']\r\n  ",
         "proxy-providers: {local: {type: inline, payload: []}}\nproxy-groups: []\n",
@@ -59,7 +59,7 @@ fn complete_profiles_keep_all_original_bytes_except_bom() -> TestResult {
         for bom in ["", "\u{feff}"] {
             let profile = decode_subscription(format!("{bom}{text}").as_bytes(), &settings()?)?;
             assert_eq!(profile.kind, SourceKind::ClashYaml);
-            assert_eq!(profile.yaml, text.as_bytes());
+            assert_eq!(profile.yaml, format!("{bom}{text}").as_bytes());
         }
     }
     Ok(())
@@ -85,9 +85,10 @@ ipv6: true
 "#;
     let profile = decode_subscription(text.as_bytes(), &settings()?)?;
     assert_eq!(profile.kind, SourceKind::ClashProxiesFragment);
+    assert_eq!(profile.yaml, text.as_bytes());
     assert!(!format!("{profile:?}").contains("secret"));
     check_routing(
-        &profile.yaml,
+        mihomo_config::synthesize_profile(&profile.yaml)?.as_bytes(),
         &[
             "DIRECT-1",
             "Auto-2",
@@ -105,7 +106,10 @@ ipv6: true
         br#"{"proxies":[{"type":"direct","name":"one"}]}"#,
         &settings()?,
     )?;
-    check_routing(&flow.yaml, &["one"])?;
+    check_routing(
+        mihomo_config::synthesize_profile(&flow.yaml)?.as_bytes(),
+        &["one"],
+    )?;
     Ok(())
 }
 
@@ -157,7 +161,7 @@ fn plain_and_base64_names_are_stable_and_do_not_steal_existing_suffixes() -> Tes
     ];
     let profile = decode_subscription(links.as_bytes(), &settings()?)?;
     assert_eq!(profile.kind, SourceKind::ShareLinks);
-    assert!(profile.yaml.starts_with(b"proxies: [{\"type\":\"vless\""));
+    assert_eq!(parse_mapping(&profile.yaml)?["proxies"][0]["type"], "vless");
     check_routing(&profile.yaml, &expected)?;
     for payload in [STANDARD.encode(&links), links] {
         let fixture = format!("\u{feff} \r\n{payload}\n ");
@@ -243,5 +247,15 @@ fn reject_html_empty_bad_utf8_and_oversize_inputs() -> TestResult {
             .ok_or("expected failure")?,
         Error::TooLarge
     );
+    Ok(())
+}
+
+#[test]
+fn provider_only_yaml_is_a_complete_preserved_profile() -> TestResult {
+    let raw =
+        b"proxies: null\nproxy-providers: {remote: {type: http, url: 'https://example.org/nodes'}}";
+    let profile = decode_subscription(raw, &settings()?)?;
+    assert_eq!(profile.kind, SourceKind::ClashYaml);
+    assert_eq!(profile.yaml, raw);
     Ok(())
 }

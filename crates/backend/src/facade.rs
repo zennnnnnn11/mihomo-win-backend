@@ -1,6 +1,6 @@
 use crate::{
-    BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, Result, RuntimeSettings,
-    ServiceTransport, Settings, WinInetBackend,
+    BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, ProfileMode, Result,
+    RuntimeSettings, ServiceTransport, Settings, WinInetBackend,
     controller::DelayProbeOverride,
     lifecycle::{BackendState, CoreState},
     monitor::Instance,
@@ -145,8 +145,23 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         display: &str,
         bytes: &[u8],
     ) -> Result<ProfileMetadata> {
+        self.import_profile_with_mode(name, display, bytes, ProfileMode::Preserve)
+    }
+
+    /// # Errors
+    /// Rejects malformed input, unusable node lists and storage failures.
+    pub fn import_profile_with_mode(
+        &self,
+        name: &ConfigName,
+        display: &str,
+        bytes: &[u8],
+        mode: ProfileMode,
+    ) -> Result<ProfileMetadata> {
         let _lock = self.data.subscription_lock()?;
-        Ok(self.data.profiles.import(name, display, bytes)?)
+        Ok(self
+            .data
+            .profiles
+            .import_with_mode(name, display, bytes, mode, false)?)
     }
 
     /// # Errors
@@ -160,6 +175,39 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     pub fn rename_profile(&self, name: &ConfigName, display: &str) -> Result<ProfileMetadata> {
         let _lock = self.data.subscription_lock()?;
         Ok(self.data.profiles.update_display_name(name, display)?)
+    }
+
+    /// Validate the proposed base before committing metadata. A failed live
+    /// reload leaves the selected mode saved, as for subscription refreshes.
+    /// # Errors
+    /// Reports compilation, concurrent activation, storage or reload failures.
+    pub async fn set_profile_mode(
+        &self,
+        name: &ConfigName,
+        mode: ProfileMode,
+    ) -> Result<ProfileMetadata> {
+        let lease = self.data.lease()?;
+        let updated = {
+            let _lock = self.data.subscription_lock()?;
+            let (meta, raw) = self.data.profiles.read(name)?;
+            if meta.mode == mode {
+                return Ok(meta);
+            }
+            let s = self.settings()?;
+            mihomo_config::compile_profile(
+                &raw,
+                mode,
+                meta.proxy_fragment,
+                &s.runtime,
+                s.override_yaml.as_deref().map(str::as_bytes),
+            )?;
+            self.data.profiles.update_mode(name, mode)?
+        };
+        self.session()
+            .reload_current(name, lease)
+            .await
+            .map_err(|e| Error::ProfileReload(Box::new(e)))?;
+        Ok(updated)
     }
 
     /// # Errors
@@ -220,16 +268,11 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         // journal lock. Staging always recompiles the latest settings.
         if let Some(text) = &yaml {
             let s = self.settings()?;
-            let raw = s
-                .active_profile
-                .as_ref()
-                .map(|name| self.data.profiles.read_raw(name))
-                .transpose()?;
-            let preview = mihomo_config::compile(
-                raw.as_deref().unwrap_or(b"{}"),
-                &s.runtime,
-                Some(text.as_bytes()),
-            )?;
+            let patch = Some(text.as_bytes());
+            let preview = match &s.active_profile {
+                Some(name) => self.data.profiles.compile(name, &s.runtime, patch)?,
+                None => mihomo_config::compile(b"{}", &s.runtime, patch)?,
+            };
             mixed_port(&preview)?;
         }
         self.data.edit(|s| {
@@ -377,7 +420,10 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         }
         // Exclude switches between the status check and staging. The download
         // and both storage commits have already completed.
-        let lease = self.data.lease()?;
+        self.reload_current(name, self.data.lease()?).await
+    }
+
+    async fn reload_current(&self, name: &ConfigName, lease: File) -> Result<bool> {
         if self.data.settings()?.active_profile.as_ref() != Some(name)
             || !matches!(self.lifecycle_request(Request::Status).await?.core,
                 Some(CoreState::Running { config, .. }) if config == *name)

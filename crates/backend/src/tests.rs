@@ -350,7 +350,7 @@ async fn profile_staging_cli_handoff_and_atomic_port_change() -> Result<()> {
     assert_eq!(f.inet.history.lock().unwrap().len(), 3);
     b.set_override_yaml(Some("mixed-port: 9191".into()))?;
     b.reload_active().await?;
-    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:9191"));
+    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:8181"));
     b.stop_core().await?;
     assert_eq!(f.inet.current(), initial);
     b.start_profile(&name()).await?;
@@ -693,7 +693,10 @@ async fn invalid_override_preserves_settings_and_active_candidate() -> Result<()
     let f = Fixture::new();
     let b = f.start().await;
     let preview = b.compile_preview(&name())?;
-    assert!(b.set_override_yaml(Some("mixed-port: 0".into())).is_err());
+    assert!(
+        b.set_override_yaml(Some("tun: {file-descriptor: 0}".into()))
+            .is_err()
+    );
     assert!(
         b.set_override_yaml(Some("proxy-groups: [{filter: '['}]".into()))
             .is_err()

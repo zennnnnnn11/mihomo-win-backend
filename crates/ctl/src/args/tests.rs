@@ -387,3 +387,40 @@ fn probe_fields_clear_independently_and_sniffer_switches_are_explicit() {
         assert!(parse(&format!("settings set {invalid}")).is_err());
     }
 }
+
+#[test]
+fn profile_modes_apply_to_both_imports_and_offline_edits() -> TestResult {
+    use mihomo_backend::ProfileMode;
+    assert!(matches!(
+        profile_command("import a.yaml A file.yaml")?,
+        Profile::Import {
+            mode: Compilation::Preserve,
+            ..
+        }
+    ));
+    assert!(matches!(
+        profile_command("import a.yaml A file.yaml --mode extract-nodes")?,
+        Profile::Import {
+            mode: Compilation::ExtractNodes,
+            ..
+        }
+    ));
+    let Profile::ImportUrl { options, .. } =
+        profile_command("import-url a.yaml https://example.org --mode extract-nodes")?
+    else {
+        return Err("expected URL import".into());
+    };
+    assert_eq!(
+        SubscriptionImportOptions::from(options).mode,
+        ProfileMode::ExtractNodes
+    );
+    assert!(matches!(
+        profile_command("set-mode a.yaml preserve")?,
+        Profile::SetMode {
+            mode: Compilation::Preserve,
+            ..
+        }
+    ));
+    assert!(profile_command("set-mode a.yaml global").is_err());
+    Ok(())
+}

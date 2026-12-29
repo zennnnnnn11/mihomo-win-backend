@@ -23,6 +23,7 @@ use crate::{
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SubscriptionImportOptions {
+    pub mode: crate::ProfileMode,
     pub user_agent: Option<String>,
     pub proxy_strategy: ProxyStrategy,
     pub accept_invalid_certs: bool,
@@ -34,6 +35,7 @@ pub struct SubscriptionImportOptions {
 impl Default for SubscriptionImportOptions {
     fn default() -> Self {
         Self {
+            mode: crate::ProfileMode::Preserve,
             user_agent: None,
             proxy_strategy: ProxyStrategy::Auto,
             accept_invalid_certs: false,
@@ -342,10 +344,8 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         if due_at.is_some_and(|now| !record.schedule().is_some_and(|s| s.is_due(now))) {
             return Ok(None);
         }
-        if snap.profile.is_none() {
-            return Err(ConfigError::NotFound.into());
-        }
-        let fetched = match self.data.download(record).await {
+        let mode = snap.profile.as_ref().ok_or(ConfigError::NotFound)?.mode;
+        let fetched = match self.data.download(record, mode).await {
             Ok(fetched) => fetched,
             Err(Error::Subscription(err)) => {
                 self.data.subscriptions()?.failed(record, err)?;
@@ -353,10 +353,10 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
             }
             Err(err) => return Err(err),
         };
-        let summary = self
-            .data
-            .subscriptions()?
-            .finish(&snap, record.clone(), &fetched, None)?;
+        let summary =
+            self.data
+                .subscriptions()?
+                .finish(&snap, record.clone(), &fetched, mode, None)?;
         self.after_save(summary).await.map(Some)
     }
 
@@ -439,18 +439,19 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         display_name: Option<&str>,
         options: SubscriptionImportOptions,
     ) -> Result<SubscriptionSummary> {
+        let mode = options.mode;
         let record = SubscriptionRecord::new(name.clone(), url.parse()?, options)?;
         let snap = self.data.subscriptions()?.snapshot(name)?;
-        let fetched = self.data.download(&record).await?;
+        let fetched = self.data.download(&record, mode).await?;
         let display = display_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or(fetched.metadata.suggested_filename.as_deref())
             .unwrap_or(name.as_str());
-        let summary = self
-            .data
-            .subscriptions()?
-            .finish(&snap, record, &fetched, Some(display))?;
+        let summary =
+            self.data
+                .subscriptions()?
+                .finish(&snap, record, &fetched, mode, Some(display))?;
         self.session()
             .after_save(summary)
             .await

@@ -30,14 +30,38 @@ fn form_body(ui: &Ui<'_, '_>, edit: bool, remote: bool) -> gpui::Stateful<Div> {
         .min_h_0()
         .flex_1()
         .map(|el| ui.scroll.form.panel(ui, el, crate::scroll::Axis::Vertical))
-        .gap(ui.fit(14., 10.));
+        .gap(ui.fit(14., 13.));
     if !edit {
-        body = body.child(f.url.clone());
+        body = body.child(div().flex_none().child(f.url.clone()));
     }
-    body = body.child(f.display.clone());
+    body = body.child(div().flex_none().child(f.display.clone()));
     if !edit {
-        body = body.child(f.slug.clone());
+        body = body.child(div().flex_none().child(f.slug.clone()));
     }
+    body = body.child(
+        column()
+            .flex_none()
+            .gap(px(6.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("配置模式"))
+                    .child(SegmentedControl::strip(ui, Strip::Compilation)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(match d.mode {
+                        mihomo_backend::ProfileMode::Preserve => {
+                            "沿用原配置的分组与规则，可随时切换。"
+                        }
+                        mihomo_backend::ProfileMode::ExtractNodes => {
+                            "仅使用节点，分组、解析与分流由 Meridian 提供。原文件不变。"
+                        }
+                    }),
+            ),
+    );
     if remote {
         body = body
             .child(

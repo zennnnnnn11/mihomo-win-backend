@@ -22,7 +22,8 @@ This contract covers the Windows 11 desktop client, CLI and backend for mihomo v
 
 ## Profiles and subscriptions
 
-- Preserve complete source YAML. Compile from the profile, runtime settings and optional global override in that order. Enforce the final policy after layering, including controller isolation, provider paths, DNS and TUN constraints, regex checks and disabled automatic geo updates and system clock writes.
+- Keep local and downloaded YAML byte for byte, including proxies-only fragments. Store a generated YAML source for share links. Keep the compilation mode in profile metadata. Default old indexes and new imports to Preserve. Extract nodes uses inline outbounds only and fails if none are usable. Changing modes reuses verified bytes and reloads only the active running profile.
+- Compile the chosen base, then global override YAML, then runtime settings. Preserve explicit DNS upstreams and bootstrap lists. A disabled GUI sniffer leaves lower layers intact. Preserve exclusion lists when enabled. Enforce controller isolation, provider path restrictions, DNS and TUN constraints, regex checks and disabled automatic geo updates and system clock writes. The service rechecks the candidate independently, injects private controller credentials and runs kernel preflight.
 - Keep subscription transport and parsing in the user session. Bound redirects, wire bodies and decoded content. Mask URLs in summaries and keep credentials out of diagnostics. Convert proxy fragments and share links into runnable profiles without requiring a GeoIP database.
 - Commit profiles and subscription metadata with recoverable writes. Reject stale refresh results. Keep the last good profile after fetch failure and report a saved profile separately from a failed reload.
 - Use one scheduler per monitored session. Meridian owns the earliest due deadline, including while suspended in the tray. An empty schedule needs no subscription timer.

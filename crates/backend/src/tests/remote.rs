@@ -891,6 +891,16 @@ async fn interrupted_publication_recovers_only_the_matching_committed_profile() 
     let intent =
         json!({"config":name(), "expected":[meta.sha256,meta.display_name],"next":new_index});
     save_index(&f, &old_index)?;
+    for (key, value) in [
+        ("mode", json!("extract_nodes")),
+        ("proxy_fragment", json!(true)),
+    ] {
+        let mut stale = intent.clone();
+        stale[key] = value;
+        mihomo_config::write_atomic(&pending, &serde_json::to_vec(&stale)?)?;
+        assert_eq!(b.get_subscription(&name())?, before);
+        assert!(!pending.exists());
+    }
     mihomo_config::write_atomic(&pending, &serde_json::to_vec(&intent)?)?;
     assert_eq!(f.open().await.get_subscription(&name())?, after);
     assert!(!pending.exists());
@@ -901,5 +911,109 @@ async fn interrupted_publication_recovers_only_the_matching_committed_profile() 
     assert_eq!(b.get_subscription(&name())?, before);
     assert!(!pending.exists());
     assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    Ok(())
+}
+
+const FRAGMENT: &[u8] = b"\xef\xbb\xbf# untouched\r\nproxies: [{name: Edge, type: socks5, server: 192.0.2.1, port: 1080}]\r\n";
+
+#[tokio::test]
+async fn mode_switches_keep_source_and_reload_only_the_running_profile() -> TestResult {
+    use crate::ProfileMode::{ExtractNodes, Preserve};
+    let f = Fixture::new();
+    let panel = Panel::new([
+        Reply::body(FRAGMENT),
+        Reply::body(FRAGMENT),
+        Reply::body(ORIGINAL),
+    ]);
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    let opts = Options {
+        mode: ExtractNodes,
+        ..Options::default()
+    };
+    b.import_subscription(&name(), URL, None, opts).await?;
+    let original = b.list_profiles()?.remove(0);
+    assert_eq!(original.mode, ExtractNodes);
+    assert!(original.proxy_fragment);
+    assert_eq!(b.read_profile(&name())?, FRAGMENT);
+    assert!(b.compile_preview(&name())?.contains("cn-domains"));
+    let reload = Request::Reload { config: name() };
+    let preserved = b.set_profile_mode(&name(), Preserve).await?;
+    assert_eq!(original.sha256, preserved.sha256);
+    assert_eq!(f.service.count(&Request::Status), 0);
+    assert!(b.compile_preview(&name())?.contains("MATCH,Proxy"));
+    b.start_profile(&name()).await?;
+    b.set_profile_mode(&name(), ExtractNodes).await?;
+    b.set_profile_mode(&name(), ExtractNodes).await?;
+    assert_eq!(f.service.count(&reload), 1);
+    assert_eq!(
+        fs::read_to_string(f.config.inbox_dir.join(name()))?,
+        b.compile_preview(&name())?
+    );
+    assert_eq!(panel.take_calls()?.len(), 1);
+    b.refresh_subscription(&name()).await?;
+    assert_eq!(b.list_profiles()?[0].mode, ExtractNodes);
+    assert_eq!(f.service.count(&reload), 2);
+    assert!(matches!(
+        b.refresh_subscription(&name()).await,
+        Err(Error::Subscription(SubscriptionError::EmptyNodes))
+    ));
+    assert_eq!(b.read_profile(&name())?, FRAGMENT);
+    assert_eq!(f.service.count(&reload), 2);
+    f.service.change(CoreState::Stopped);
+    b.set_profile_mode(&name(), Preserve).await?;
+    assert_eq!(f.service.count(&reload), 2);
+    assert_eq!(b.read_profile(&name())?, FRAGMENT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_mode_switch_rejects_empty_nodes_and_preserves_index_on_error() -> TestResult {
+    use crate::ProfileMode::{ExtractNodes, Preserve};
+    let f = Fixture::new();
+    let b = f.open().await;
+    let before = b.import_profile(&name(), "Local", RAW)?;
+    assert!(matches!(
+        b.set_profile_mode(&name(), ExtractNodes).await,
+        Err(Error::Config(ConfigError::NoProxies))
+    ));
+    assert_eq!(b.list_profiles()?, [before]);
+    let local = b.import_profile_with_mode(&name(), "Local", FRAGMENT, ExtractNodes)?;
+    assert!(!local.proxy_fragment);
+    b.set_override_yaml(Some("mixed-port: 9191".into()))?;
+    b.start_profile(&name()).await?;
+    b.set_override_yaml(Some("hosts: {example.org: 127.0.0.1}".into()))?;
+    assert!(b.compile_preview(&name())?.contains("cn-domains"));
+    f.service.reject_reload.store(true, SeqCst);
+    assert!(matches!(
+        b.set_profile_mode(&name(), Preserve).await,
+        Err(Error::ProfileReload(_))
+    ));
+    assert_eq!(b.list_profiles()?[0].mode, Preserve);
+    assert!(!b.compile_preview(&name())?.contains("proxy-groups"));
+    assert_eq!(b.read_profile(&name())?, FRAGMENT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mode_change_during_network_io_invalidates_the_download() -> TestResult {
+    let f = Fixture::new();
+    let (blocked, entered, release) = Reply::body(UPDATED).blocked();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::body(FRAGMENT), blocked]));
+    import(&b).await?;
+    let pending = tokio::spawn(async move { b.refresh_subscription(&name()).await });
+    timeout(WAIT, entered).await??;
+    let writer = f.open().await;
+    writer
+        .set_profile_mode(&name(), crate::ProfileMode::ExtractNodes)
+        .await?;
+    release.send(()).map_err(|()| "refresh cancelled")?;
+    assert!(matches!(
+        timeout(WAIT, pending).await??,
+        Err(Error::StaleSubscription)
+    ));
+    assert_eq!(writer.read_profile(&name())?, FRAGMENT);
     Ok(())
 }

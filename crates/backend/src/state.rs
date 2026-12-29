@@ -205,8 +205,8 @@ impl<B: WinInetBackend + Clone> Data<B> {
 
     pub(crate) fn compile(&self, name: &ConfigName) -> Result<String> {
         let s = self.settings()?;
-        Ok(mihomo_config::compile(
-            &self.profiles.read_raw(name)?,
+        Ok(self.profiles.compile(
+            name,
             &s.runtime,
             s.override_yaml.as_deref().map(str::as_bytes),
         )?)

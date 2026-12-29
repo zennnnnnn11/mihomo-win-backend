@@ -15,6 +15,7 @@ pub(crate) enum Inspection {
 
 fn compile_error(error: &mihomo_backend::ConfigError) -> &'static str {
     match error {
+        mihomo_backend::ConfigError::NoProxies => "没有可提取的代理节点，请切换至原始文件查看。",
         mihomo_backend::ConfigError::InvalidYaml => {
             "YAML 格式有误，请检查缩进和重复键。可切换至原始文件查看。"
         }
@@ -78,9 +79,11 @@ impl Inspection {
 }
 
 fn example(snapshot: &Snapshot, name: &ConfigName, source: Source) -> Result<String, &'static str> {
-    if !snapshot.library.iter().any(|p| p.name == *name) {
-        return Err(READ_ERROR);
-    }
+    let profile = snapshot
+        .library
+        .iter()
+        .find(|p| p.name == *name)
+        .ok_or(READ_ERROR)?;
     let raw = format!(
         r"# Meridian  /  {name}
 mixed-port: 8080
@@ -115,8 +118,10 @@ rules:
         return Ok(raw);
     }
     let settings = &snapshot.settings;
-    mihomo_config::compile(
+    mihomo_config::compile_profile(
         raw.as_bytes(),
+        profile.mode,
+        false,
         &settings.runtime,
         settings.override_yaml.as_deref().map(str::as_bytes),
     )
@@ -174,20 +179,28 @@ mod tests {
     use crate::bridge::{Service, preview::Preview};
 
     #[tokio::test]
-    async fn effective_yaml_applies_settings_then_override_and_failures_leave_raw_accessible() {
+    async fn effective_yaml_applies_override_then_settings_and_failures_leave_raw_accessible() {
         let mut snapshot = Preview::new().snapshot().await;
         let name = snapshot.library[0].name.clone();
         let raw = example(&snapshot, &name, Source::Raw).unwrap();
         assert!(raw.contains("mixed-port: 8080"));
         snapshot.settings.runtime.mixed_port = 9191_u16.try_into().unwrap();
+        snapshot.settings.override_yaml = Some("mixed-port: 7890".into());
         assert_eq!(
             mihomo_config::compiler::mixed_port(
                 &example(&snapshot, &name, Source::Effective).unwrap()
             )
             .unwrap()
             .get(),
-            7890
+            9191
         );
+        snapshot.library[0].mode = mihomo_backend::ProfileMode::ExtractNodes;
+        assert!(
+            example(&snapshot, &name, Source::Effective)
+                .unwrap()
+                .contains("cn-domains")
+        );
+        assert_eq!(example(&snapshot, &name, Source::Raw).unwrap(), raw);
         snapshot.settings.override_yaml = None;
         assert_eq!(
             mihomo_config::compiler::mixed_port(

@@ -67,6 +67,7 @@ impl Meridian {
         let p = idx.and_then(|i| self.model.snapshot.library.get(i));
         let r = p.and_then(|p| p.remote.as_ref());
         let d = &mut self.model.desk;
+        d.mode = p.map_or_default(|p| p.mode);
         d.edit = p.map(|p| p.name.clone());
         d.automatic = r.is_none_or(|r| r.auto);
         d.insecure = r.is_some_and(|r| r.insecure);
@@ -126,16 +127,26 @@ impl Meridian {
                 .iter()
                 .find(|p| p.name == *name)
                 .ok_or("配置已变化，请重新打开")?;
-            let patch = p.remote.as_ref().map(|_| SubscriptionOptionsPatch {
-                proxy_strategy: Some(strategy),
-                auto_update: Some(d.automatic),
-                update_interval_minutes: Some(interval),
-                accept_invalid_certs: Some(d.insecure),
-                ..Default::default()
-            });
+            let patch = p
+                .remote
+                .as_ref()
+                .filter(|r| {
+                    r.strategy != strategy
+                        || r.auto != d.automatic
+                        || r.insecure != d.insecure
+                        || r.interval != interval
+                })
+                .map(|_| SubscriptionOptionsPatch {
+                    proxy_strategy: Some(strategy),
+                    auto_update: Some(d.automatic),
+                    update_interval_minutes: Some(interval),
+                    accept_invalid_certs: Some(d.insecure),
+                    ..Default::default()
+                });
             return Ok(ProfileOp::Edit {
                 name: name.clone(),
-                display,
+                display: (p.display != display).then_some(display),
+                mode: (p.mode != d.mode).then_some(d.mode),
                 patch,
             });
         }
@@ -157,6 +168,7 @@ impl Meridian {
             display,
             url,
             options: SubscriptionImportOptions {
+                mode: d.mode,
                 auto_update: d.automatic,
                 accept_invalid_certs: d.insecure,
                 proxy_strategy: strategy,
@@ -246,7 +258,10 @@ impl Meridian {
             }
             Task::Strip(s, i) => {
                 self.model.strip(s, i);
-                w.blur(cx);
+                // Escape bubbles through the focused drawer control.
+                if !self.model.drawer() {
+                    w.blur(cx);
+                }
                 return;
             }
             Task::Import | Task::Edit(_) => {

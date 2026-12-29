@@ -44,6 +44,11 @@ pub(super) fn message(e: &Error) -> &'static str {
         Error::Service(mihomo_backend::ErrorCode::CoreGcUnavailable) => super::DEBUG_REQUIRED,
         Error::Service(_) => "服务未接受此操作，请检查运行状态和权限",
         Error::Platform(_) => "Windows 设置已更改或不可用，请刷新后确认",
+        Error::ProfileReload(_) => "配置模式已保存，重载未完成，请检查内核状态",
+        Error::Config(mihomo_backend::ConfigError::NoProxies)
+        | Error::Subscription(mihomo_backend::SubscriptionError::EmptyNodes) => {
+            "没有可提取的代理节点，请检查 proxies 列表或保留原配置"
+        }
         Error::SubscriptionReload(_) => "订阅已保存，重载未完成",
         Error::Subscription(_) => "订阅未能更新，请检查链接、证书和网络",
         Error::Config(mihomo_backend::ConfigError::InvalidYaml) => {
@@ -294,7 +299,12 @@ impl Service for Live<'_> {
         let reload = match &c {
             Command::StartCore | Command::RestartCore | Command::ReloadCore => true,
             Command::Profile(operation) => match operation.as_ref() {
-                ProfileOp::Refresh(name) => self
+                ProfileOp::Refresh(name)
+                | ProfileOp::Edit {
+                    name,
+                    mode: Some(_),
+                    ..
+                } => self
                     .backend
                     .settings()
                     .is_ok_and(|settings| settings.active_profile.as_ref() == Some(name)),

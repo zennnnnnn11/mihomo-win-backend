@@ -1,4 +1,4 @@
-//! Layer profile, runtime settings and overrides before applying the same
+//! Layer the profile, overrides and runtime settings before applying the same
 //! mandatory policy to both user candidates and untrusted service input.
 
 use std::num::NonZeroU16;
@@ -6,7 +6,7 @@ use std::num::NonZeroU16;
 use serde_json::{Value, json};
 
 use crate::{
-    ConfigError, Result, RuntimeSettings, policy, regex,
+    ConfigError, ProfileMode, Result, RuntimeSettings, nodes, policy, regex,
     yaml::{self, Mapping},
 };
 
@@ -90,6 +90,26 @@ fn merge(base: &mut Mapping, patch: Mapping) {
     }
 }
 
+fn apply_sniffers(root: &mut Mapping) {
+    // Per-protocol overrides win in parseSniffer. Keep custom ports,
+    // but let the GUI control the destination for every protocol.
+    let Some(sniff) = root["sniffer"]["sniff"].as_object_mut() else {
+        return;
+    };
+    for (protocol, ports) in [
+        ("HTTP", json!([80, "8080-8880"])),
+        ("TLS", json!([443, 8443])),
+        ("QUIC", json!([443, 8443])),
+    ] {
+        if !sniff.keys().any(|k| k.eq_ignore_ascii_case(protocol)) {
+            sniff.insert(protocol.into(), json!({"ports": ports}));
+        }
+    }
+    for options in sniff.values_mut().filter_map(Value::as_object_mut) {
+        options.remove("override-destination");
+    }
+}
+
 fn apply_settings(root: &mut Mapping, settings: &RuntimeSettings) {
     let mut layer = json!({
         "mixed-port": settings.mixed_port,
@@ -113,18 +133,17 @@ fn apply_settings(root: &mut Mapping, settings: &RuntimeSettings) {
     if sniffer.enable {
         layer["sniffer"] = json!({
             "enable": true,
+            "sniff": {},
             "override-destination": sniffer.override_destination,
             "force-dns-mapping": sniffer.force_dns_mapping,
             "parse-pure-ip": sniffer.parse_pure_ip,
-            "sniff": {
-                "HTTP": {"ports": [80, "8080-8880"]},
-                "TLS": {"ports": [443, 8443]},
-                "QUIC": {"ports": [443, 8443]},
-            },
         });
     }
     if let Value::Object(layer) = layer {
         merge(root, layer);
+    }
+    if sniffer.enable {
+        apply_sniffers(root);
     }
 }
 
@@ -156,7 +175,7 @@ pub fn compile(raw: &[u8], settings: &RuntimeSettings, overrides: Option<&[u8]>)
     compile_with_policy(raw, settings, overrides, Policy::default())
 }
 
-/// Read the effective port after applying overrides. Never infer it from raw YAML text.
+/// Read the effective port from the validated candidate. Never infer it from raw YAML text.
 ///
 /// # Errors
 /// Rejects a missing, disabled, or invalid mixed listener.
@@ -177,12 +196,57 @@ pub fn compile_with_policy(
     overrides: Option<&[u8]>,
     policy: Policy,
 ) -> Result<String> {
+    layered(
+        raw,
+        ProfileMode::Preserve,
+        false,
+        settings,
+        overrides,
+        policy,
+    )
+}
+
+/// Compile the stored source for preview or activation. Only remote
+/// proxies-only fragments need synthesized routing in preserve mode.
+///
+/// # Errors
+/// Rejects invalid input, unavailable nodes and unsafe effective settings.
+pub fn compile_profile(
+    raw: &[u8],
+    mode: ProfileMode,
+    proxy_fragment: bool,
+    settings: &RuntimeSettings,
+    overrides: Option<&[u8]>,
+) -> Result<String> {
+    layered(
+        raw,
+        mode,
+        proxy_fragment,
+        settings,
+        overrides,
+        Policy::default(),
+    )
+}
+
+fn layered(
+    raw: &[u8],
+    mode: ProfileMode,
+    proxy_fragment: bool,
+    settings: &RuntimeSettings,
+    overrides: Option<&[u8]>,
+    policy: Policy,
+) -> Result<String> {
     let mut budget = yaml::Budget::default();
     let mut root = budget.parse(raw)?;
-    apply_settings(&mut root, settings);
+    match mode {
+        ProfileMode::ExtractNodes => root = nodes::extract(root)?,
+        ProfileMode::Preserve if proxy_fragment => nodes::complete(&mut root)?,
+        ProfileMode::Preserve => {}
+    }
     if let Some(bytes) = overrides {
         merge(&mut root, budget.parse(bytes)?);
     }
+    apply_settings(&mut root, settings);
     apply_dns_defaults(&mut root, settings);
     finish(root, policy, None)
 }

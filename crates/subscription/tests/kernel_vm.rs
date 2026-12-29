@@ -21,7 +21,7 @@ use flate2::{
     read::{GzEncoder, ZlibEncoder},
 };
 use http_fixture::{Server, reply};
-use mihomo_config::{compile, parse_mapping};
+use mihomo_config::parse_mapping;
 use mihomo_subscription::{
     FetchOptions, FetchedSubscription, ProxyEndpoints, ProxyStrategy, ReqwestTransport, SourceKind,
     SubscriptionUsage, TransportRoute, fetch_with_fallback,
@@ -171,7 +171,7 @@ fn check_profile(fetched: &FetchedSubscription, compiled: &str) -> TestResult {
             &["DIRECT-1", "Edge", "Edge-2", "Proxy-1"]
         }
         SourceKind::ClashYaml => {
-            assert_eq!(fetched.yaml, NATIVE.as_bytes());
+            assert_eq!(fetched.yaml, format!("\u{feff}{NATIVE}").as_bytes());
             assert_eq!(groups[0]["name"], "Provider");
             assert_eq!(root["rules"], json!(["MATCH,Provider"]));
             return Ok(());
@@ -213,16 +213,31 @@ async fn compiled_profiles() -> TestResult<Vec<(SourceKind, String)>> {
         assert_eq!(server.requests().await?.len(), 1);
         assert_eq!(fetched.route, TransportRoute::Direct);
         assert_eq!(fetched.kind, kind);
-        let compiled = compile(&fetched.yaml, &runtime, None)?;
+        let compiled = mihomo_config::compile_profile(
+            &fetched.yaml,
+            mihomo_config::ProfileMode::Preserve,
+            kind == SourceKind::ClashProxiesFragment,
+            &runtime,
+            None,
+        )?;
         check_profile(&fetched, &compiled)?;
         profiles.push((kind, compiled));
+        let extracted = mihomo_config::compile_profile(
+            &fetched.yaml,
+            mihomo_config::ProfileMode::ExtractNodes,
+            kind == SourceKind::ClashProxiesFragment,
+            &runtime,
+            None,
+        )?;
+        assert!(extracted.contains("cn-domains") && extracted.contains("MATCH,GLOBAL"));
+        profiles.push((kind, extracted));
     }
     Ok(profiles)
 }
 
 #[tokio::test]
 async fn loopback_subscriptions_compile_without_kernel() -> TestResult {
-    assert_eq!(compiled_profiles().await?.len(), 3);
+    assert_eq!(compiled_profiles().await?.len(), 6);
     Ok(())
 }
 

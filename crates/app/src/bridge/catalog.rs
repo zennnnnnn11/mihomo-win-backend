@@ -102,6 +102,7 @@ pub(crate) struct Remote {
 pub(crate) struct Profile {
     pub(crate) name: ConfigName,
     pub(crate) display: String,
+    pub(crate) mode: mihomo_backend::ProfileMode,
     pub(crate) remote: Option<Remote>,
 }
 // No Debug implementation: import URLs and overrides may contain credentials.
@@ -119,7 +120,8 @@ pub(crate) enum ProfileOp {
     Validate(ConfigName),
     Edit {
         name: ConfigName,
-        display: String,
+        display: Option<String>,
+        mode: Option<mihomo_backend::ProfileMode>,
         patch: Option<SubscriptionOptionsPatch>,
     },
     Delete(ConfigName),

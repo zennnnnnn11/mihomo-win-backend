@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     MAX_CONFIG_BYTES, Result, RuntimeSettings, SourceKind, SubscriptionError as Error,
-    SubscriptionMetadata, SubscriptionUrl, decode_subscription,
+    SubscriptionMetadata, SubscriptionUrl, decode,
     url::{http_url, valid_target},
 };
 
@@ -35,6 +35,7 @@ pub struct ProxyEndpoints {
 
 #[derive(Clone)]
 pub struct FetchOptions {
+    pub mode: mihomo_config::ProfileMode,
     pub user_agent: Option<String>,
     /// Per HTTP hop, including the response body.
     pub timeout: Duration,
@@ -46,6 +47,7 @@ pub struct FetchOptions {
 impl Default for FetchOptions {
     fn default() -> Self {
         Self {
+            mode: mihomo_config::ProfileMode::Preserve,
             user_agent: None,
             timeout: Duration::from_secs(20),
             accept_invalid_certs: false,
@@ -386,7 +388,7 @@ pub async fn fetch_with_fallback(
     for (route, proxy) in routes(options.strategy, endpoints)? {
         match download(transport, source, options, route, proxy.as_ref()).await {
             Ok((bytes, metadata)) => {
-                let profile = decode_subscription(&bytes, settings)?;
+                let profile = decode::decode(&bytes, settings, options.mode)?;
                 return Ok(FetchedSubscription {
                     route,
                     metadata,

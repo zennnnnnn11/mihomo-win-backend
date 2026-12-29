@@ -409,7 +409,10 @@ impl AppModel {
         self.tracks.retain(|k, _| {
             !matches!(
                 k,
-                Key::Strip(crate::workspace::Strip::Strategy) | Key::Auto | Key::Insecure
+                Key::Strip(
+                    crate::workspace::Strip::Strategy | crate::workspace::Strip::Compilation
+                ) | Key::Auto
+                    | Key::Insecure
             )
         });
     }

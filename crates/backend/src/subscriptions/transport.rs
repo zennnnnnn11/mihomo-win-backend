@@ -80,10 +80,12 @@ impl<B: WinInetBackend + Clone> Data<B> {
     pub(super) async fn download(
         &self,
         record: &SubscriptionRecord,
+        mode: crate::ProfileMode,
     ) -> Result<FetchedSubscription> {
         let settings = self.settings()?;
         let endpoints = self.endpoints(&settings, record.proxy_strategy)?;
         let options = FetchOptions {
+            mode,
             user_agent: record.user_agent.clone(),
             strategy: record.proxy_strategy,
             timeout: Duration::from_secs(record.timeout_secs),

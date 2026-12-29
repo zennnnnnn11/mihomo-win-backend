@@ -119,3 +119,20 @@ fn runtime_requires_a_port_dns_and_explicit_tun_state() {
         assert!(serde_json::from_str::<RuntimeSettings>(json).is_err());
     }
 }
+
+#[test]
+fn old_indexes_preserve_the_source_and_unknown_modes_fail_closed() {
+    use super::{ProfileMetadata, ProfileMode};
+    let mut data = serde_json::json!({
+        "config":"a.yaml", "display_name":"A", "modified_at_unix_ms":1, "sha256":"00".repeat(32)
+    });
+    let old: ProfileMetadata = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(old.mode, ProfileMode::Preserve);
+    assert!(!old.proxy_fragment);
+    data["mode"] = "extract_nodes".into();
+    let new: ProfileMetadata = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(new.mode, ProfileMode::ExtractNodes);
+    assert_eq!(serde_json::to_value(new).unwrap()["mode"], "extract_nodes");
+    data["mode"] = "unknown".into();
+    assert!(serde_json::from_value::<ProfileMetadata>(data).is_err());
+}

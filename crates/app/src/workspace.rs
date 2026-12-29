@@ -4,7 +4,7 @@ use crate::{
     model::{AppModel, Key, index},
     motion::Pace,
 };
-use mihomo_backend::{ConfigName, ProxyStrategy, controller::Proxy};
+use mihomo_backend::{ConfigName, ProfileMode, ProxyStrategy, controller::Proxy};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -16,6 +16,7 @@ pub(crate) enum Strip {
     Sort,
     Tab,
     Strategy,
+    Compilation,
 }
 impl Strip {
     pub(crate) fn options(self) -> (&'static [&'static str], f32) {
@@ -26,6 +27,7 @@ impl Strip {
             Self::Level => (&["信息", "警告", "错误", "调试"], 46.),
             Self::Sort => (&["默认", "延迟"], 46.),
             Self::Tab => (&["配置文件", "全局覆写"], 92.),
+            Self::Compilation => (&["保留原配置", "仅提取节点"], 98.),
             Self::Strategy => (&["Auto", "Direct", "Local", "System"], 68.),
         }
     }
@@ -83,6 +85,7 @@ pub(crate) struct Desk {
     pub(crate) rule_view: usize,
     pub(crate) tab: usize,
     pub(crate) strategy: usize,
+    pub(crate) mode: ProfileMode,
     pub(crate) automatic: bool,
     pub(crate) insecure: bool,
     pub(crate) edit: Option<ConfigName>,
@@ -115,6 +118,7 @@ impl Desk {
                 .unwrap_or_default(),
             Strip::Tab => self.tab,
             Strip::Sort => usize::from(self.sort == Sort::Latency),
+            Strip::Compilation => usize::from(self.mode == ProfileMode::ExtractNodes),
             Strip::Strategy => self.strategy,
         }
     }
@@ -156,6 +160,13 @@ impl AppModel {
             Strip::Sort => {
                 self.desk.sort = if i == 1 { Sort::Latency } else { Sort::Default };
                 self.reorder();
+            }
+            Strip::Compilation => {
+                self.desk.mode = if i == 1 {
+                    ProfileMode::ExtractNodes
+                } else {
+                    ProfileMode::Preserve
+                }
             }
             Strip::Strategy => self.desk.strategy = i,
         }

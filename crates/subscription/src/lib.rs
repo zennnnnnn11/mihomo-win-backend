@@ -10,7 +10,6 @@ mod decode;
 mod fetch;
 mod headers;
 mod schedule;
-mod synthesize;
 mod url;
 
 pub use decode::{DecodedSubscription, SourceKind, decode_subscription};

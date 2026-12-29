@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+mod profiles;
+
 fn settings() -> RuntimeSettings {
     serde_json::from_value(json!({
         "mixed_port":7890, "primary_dns":"1.1.1.1", "additional_dns":["2001:4860:4860::8888"],
@@ -338,11 +340,11 @@ secret: danger
             .any(|k| k.starts_with("external") || k == "secret")
     );
     assert_eq!(map["mixed-port"], 7890);
-    assert_eq!(map["mode"], "global");
+    assert_eq!(map["mode"], "rule");
     assert_eq!(
         map["tun"],
         json!({"enable":true,"auto-route":true,"strict-route":true,"mtu":1400,
-        "device":"test","stack":"mixed","dns-hijack":["any:53"]})
+        "device":"test","stack":"mips","dns-hijack":["any:53"]})
     );
     assert_eq!(
         map["dns"],
@@ -753,6 +755,8 @@ fn untrusted_candidate_and_overrides_cannot_skip_checks() -> Result<()> {
         assert!(call(input).is_err(), "{input}");
     }
     assert!(compile(b"{}", &settings(), Some(b"dns: {nameserver: [system]}")).is_err());
+    assert!(call("tun: {enable: true, stack: gVisor, dns-hijack: ['tcp://any:53']}").is_ok());
+    assert!(call("tun: {enable: true, dns-hijack: ['not-an-address']}").is_err());
     let input = "external-controller-pipe: spoof\nEXTERNAL-UI: spoof\nSECRET: spoof\ntun: {enable: true}\nntp: {write-to-system: true}";
     let staged = call(input)?;
     assert!(!staged.contains("spoof"));
@@ -791,7 +795,7 @@ sniffer:
     let staged = compile_for_service(candidate.as_bytes(), &pipe, Policy::default())?;
     let expected = json!({
         "enable": true, "override-destination": false,
-        "parse-pure-ip": false, "force-dns-mapping": false,
+        "parse-pure-ip": false, "force-dns-mapping": true,
         "skip-domain": ["local"], "force-domain": ["+.example.org"],
         "sniff": {
             "HTTP": {"ports":[80,"8080-8880"]},

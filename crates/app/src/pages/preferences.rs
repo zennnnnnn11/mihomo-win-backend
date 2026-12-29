@@ -19,9 +19,9 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
     let (title, first, second, save) = match kind {
         Form::Mrs => ("MRS 规则集", &f.mrs, None, "更新 MRS"),
         Form::Listener => ("混合端口与绕过列表", &f.port, Some(&f.bypass), "应用端口"),
-        Form::Mtu => ("MTU  ·  留空使用自动值", &f.mtu, None, "应用 MTU"),
+        Form::Mtu => ("MTU  ·  留空沿用配置或内核默认值", &f.mtu, None, "应用 MTU"),
         Form::Dns => (
-            "首选 DNS 与备用地址",
+            "首选与备用 DNS  ·  仅补充缺失的解析设置",
             &f.primary,
             Some(&f.additional),
             "应用 DNS",
@@ -118,7 +118,7 @@ fn network(ui: &Ui<'_, '_>) -> Div {
         ui,
         Setting::Sniffer(Sniff::Enable),
         "域名嗅探",
-        "从 HTTP、TLS 与 QUIC 流量识别域名",
+        "关闭时沿用配置文件的嗅探策略",
     ));
     if ui.model.snapshot.settings.runtime.sniffer.enable {
         rows.extend(

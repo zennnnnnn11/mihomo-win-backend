@@ -1,0 +1,108 @@
+# Runtime settings own the listener, routing mode, IP family and TUN switches.
+tcp-concurrent: true
+unified-delay: true
+profile:
+  store-selected: true
+
+proxy-groups:
+  - name: GLOBAL
+    type: select
+    proxies: [Auto]
+    include-all-proxies: true
+    empty-fallback: REJECT
+  - name: Auto
+    type: url-test
+    include-all-proxies: true
+    empty-fallback: REJECT
+    url: https://www.gstatic.com/generate_204
+    expected-status: '204'
+    interval: 300
+    tolerance: 50
+    lazy: true
+
+tun:
+  auto-detect-interface: true
+  dns-hijack: ['any:53']
+  route-exclude-address: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']
+
+dns:
+  # The executor also requires the top-level IPv6 switch.
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - '+.localhost'
+    - '+.local'
+    - '+.lan'
+    - '+.home.arpa'
+    - '+.msftncsi.com'
+    - '+.msftconnecttest.com'
+    - 'time.windows.com'
+    - '+.pool.ntp.org'
+    - 'ntp.*.*'
+    - 'time.*.*'
+    - 'time.apple.com'
+    - 'stun.*.*'
+    - 'stun.*.*.*'
+    - '+.xboxlive.com'
+    - '+.steamcontent.com'
+    - '+.ts.net'
+    - '+.tailscale.com'
+  default-nameserver: &bootstrap ['https://223.5.5.5/dns-query', 'https://223.6.6.6/dns-query']
+  proxy-server-nameserver: *bootstrap
+  nameserver: ['https://1.1.1.1/dns-query#GLOBAL', 'https://1.0.0.1/dns-query#GLOBAL']
+  nameserver-policy:
+    'rule-set:cn-domains': *bootstrap
+    '+.msftncsi.com,+.msftconnecttest.com,time.windows.com': *bootstrap
+
+sniffer:
+  enable: true
+  override-destination: false
+  force-dns-mapping: true
+  parse-pure-ip: true
+  sniff:
+    HTTP: {ports: [80, '8080-8880']}
+    TLS: {ports: [443, 8443]}
+    QUIC: {ports: [443, 8443]}
+  skip-domain: ['+.local', '+.lan', '+.home.arpa', '+.msftncsi.com', '+.msftconnecttest.com', '+.ts.net', '+.tailscale.com', '+.push.apple.com']
+  skip-dst-address: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '::1/128', 'fc00::/7']
+
+rule-providers:
+  cn-domains:
+    type: http
+    format: mrs
+    behavior: domain
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs
+    proxy: GLOBAL
+    interval: 86400
+    size-limit: 8388608
+  cn-networks:
+    type: http
+    format: mrs
+    behavior: ipcidr
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs
+    proxy: GLOBAL
+    interval: 86400
+    size-limit: 8388608
+
+rules:
+  - DOMAIN-SUFFIX,localhost,DIRECT
+  - DOMAIN-SUFFIX,local,DIRECT
+  - DOMAIN-SUFFIX,lan,DIRECT
+  - DOMAIN-SUFFIX,home.arpa,DIRECT
+  - DOMAIN-SUFFIX,ts.net,DIRECT
+  - DOMAIN-SUFFIX,msftncsi.com,DIRECT
+  - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+  - AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - RULE-SET,cn-domains,DIRECT
+  - RULE-SET,cn-networks,DIRECT,no-resolve
+  - MATCH,GLOBAL

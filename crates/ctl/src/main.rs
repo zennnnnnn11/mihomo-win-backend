@@ -85,7 +85,14 @@ async fn profile(b: &Backend, cmd: Profile, json: bool) -> Result<ExitCode> {
             name,
             display_name,
             file,
-        } => to_value(b.import_profile(&name, &display_name, &read(&file)?)?)?,
+            mode,
+        } => to_value(b.import_profile_with_mode(
+            &name,
+            &display_name,
+            &read(&file)?,
+            mode.into(),
+        )?)?,
+        Profile::SetMode { name, mode } => to_value(b.set_profile_mode(&name, mode.into()).await?)?,
         Profile::ImportUrl {
             name,
             url,

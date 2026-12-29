@@ -12,7 +12,11 @@ cargo run -p mihomo-app -- --preview
 
 Preview uses in-memory fixtures. It skips service discovery, live profile storage, network requests, tray registration and single-instance election. Explore core controls and traffic, proxy groups and providers, profiles and YAML overrides, rules, connections and logs, and Windows preferences. DNS and subscription actions use offline examples.
 
-The subscription engine preserves complete YAML and turns proxy fragments or share links into runnable profiles without a GeoIP database. Meridian refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
+Meridian keeps local and downloaded YAML byte for byte. Profiles default to **Preserve**. Choose **Extract nodes** in the subscription drawer or edit any profile to use its inline proxies with the [desktop base](crates/config/src/desktop.yaml). Switching modes reuses the stored source and reloads the active running profile. Share links generate a YAML source once per download.
+
+The compiler applies global YAML over the chosen base, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
+
+Meridian refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
 
 **Host safety.** Use `--preview` on the development host. Never launch `mihomo.exe`, run ignored tests or exercise live Windows integrations there. Use the isolated Windows 11 guest for those checks.
 
@@ -93,6 +97,14 @@ Run as the enrolled console user from the directory containing `mihomo-ctl.exe` 
 .\mihomo-ctl.exe settings set --clear-tun-mtu
 .\mihomo-ctl.exe core reload
 .\mihomo-ctl.exe core stop
+```
+
+Both `profile import` and `profile import-url` accept `--mode preserve` or `--mode extract-nodes`. The desktop file picker starts in Preserve. Use `profile list` to inspect saved modes. Treat the output of `profile show` and `profile compile` as sensitive.
+
+```powershell
+.\mihomo-ctl.exe profile set-mode work.yaml extract-nodes
+.\mihomo-ctl.exe profile compile work.yaml
+.\mihomo-ctl.exe profile set-mode work.yaml preserve
 ```
 
 ### Remote subscriptions

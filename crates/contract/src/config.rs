@@ -86,11 +86,24 @@ impl AsRef<Path> for ConfigName {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileMode {
+    #[default]
+    Preserve,
+    ExtractNodes,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileMetadata {
     pub config: ConfigName,
     pub display_name: String,
+    #[serde(default)]
+    pub mode: ProfileMode,
+    /// A remote proxies-only document needs routing synthesized in memory.
+    #[serde(default)]
+    pub proxy_fragment: bool,
     pub modified_at_unix_ms: u64,
     pub sha256: Sha256Digest,
 }

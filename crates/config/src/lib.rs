@@ -3,15 +3,16 @@
 #![forbid(unsafe_code)]
 
 pub mod compiler;
+mod nodes;
 mod policy;
 mod regex;
 pub mod store;
 mod yaml;
 
 pub use compiler::{
-    ControllerInjection, Policy, compile, compile_for_service, compile_with_policy,
+    ControllerInjection, Policy, compile, compile_for_service, compile_profile, compile_with_policy,
 };
-pub use mihomo_contract::config::{ConfigName, ProfileMetadata, RuntimeSettings};
+pub use mihomo_contract::config::{ConfigName, ProfileMetadata, ProfileMode, RuntimeSettings};
 pub use store::{ProfileStore, write_atomic};
 use thiserror::Error;
 
@@ -25,6 +26,8 @@ pub enum ConfigError {
     CorruptStore,
     #[error("profile not found")]
     NotFound,
+    #[error("profile has no extractable outbound proxies")]
+    NoProxies,
     #[error("configuration exceeds the byte limit")]
     TooLarge,
     #[error("invalid YAML mapping, alias, merge, duplicate key or expansion limit")]
@@ -46,6 +49,15 @@ pub type Result<T> = std::result::Result<T, ConfigError>;
 /// Rejects invalid mappings and inputs exceeding the compiler's budgets.
 pub fn parse_mapping(raw: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>> {
     yaml::parse(raw)
+}
+
+/// Build an unlayered profile for share links, which have no source YAML.
+/// # Errors
+/// Rejects invalid proxy mappings, empty node lists and oversized output.
+pub fn synthesize_profile(proxies: &[u8]) -> Result<String> {
+    let mut root = yaml::parse(proxies)?;
+    nodes::complete(&mut root)?;
+    yaml::emit(root)
 }
 
 #[cfg(test)]

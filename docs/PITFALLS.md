@@ -78,7 +78,7 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 
 ### P-015 — Small YAML templates can expand beyond the input limit
 - An alias can duplicate a tree or a large scalar many times. Checking input bytes or counting alias tokens alone does not bound allocations. Even a merge that contributes no new fields can consume resources.
-- Register only completed anchors and charge each subtree before copying it. Limit expansion to 200,000 nodes, 8 MiB of scalar and key data, and 32 levels at the destination. Charge discarded entries too. Reject explicit duplicates and unresolved or recursive references. Resolve [merge precedence](https://yaml.org/type/merge.html) once in Rust, strip top-level `x-*` helpers, then validate the materialized fields and emit at most 8 MiB of plain YAML.
+- Register only completed anchors and charge each subtree before copying it. Limit expansion to 200,000 nodes, 8 MiB of scalar and key data, and 32 levels at the destination. Charge discarded entries too. Reject explicit duplicates and unresolved or recursive references. Resolve [merge precedence](https://yaml.org/type/merge.html) once in Rust, strip top-level template helpers, then validate the materialized fields and emit at most 8 MiB of plain YAML.
 
 ### P-016 — YAML tags and Mihomo option maps resolve keys differently
 - The pinned [v1.19.36 YAML wrapper](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/common/yaml/yaml.go) uses [go.yaml.in/yaml/v3 v3.0.5](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/go.mod). The [decoder](https://raw.githubusercontent.com/yaml/go-yaml/v3.0.5/decode.go) rejects duplicate keys and looks up struct tags literally. Unknown fields normally pass unnoticed. For example, `Enable` can coexist with `enable` in the YAML without overriding the [RawTun](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/config/config.go) field.
@@ -97,6 +97,18 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 ### P-019 — Probe duration and transport deadlines are different budgets
 - A 30,000 ms probe can exhaust a 30 s RPC before the core replies. Include catalog authorization and controller overhead in the actor budget, then allow time for dispatch and the response frame. Keep the ordinary frame limits and rate limit probes even when the REST verb is GET.
 - Check URL length, control characters and the raw authority before parsing. A parser can silently remove whitespace or empty user information. The authenticated caller can supply only URL and duration. The expected status remains service-owned.
+
+### P-020 — TUN DNS interception has two separate controls
+
+The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing_tun/server.go#L277-L308) strips the scheme and expands `any`. The [TCP and UDP handlers](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing_tun/dns.go) consult one address list. A wildcard covers both protocols. Preserve custom targets and add `any:53` only when needed. On Windows, the pinned [sing-tun default](https://github.com/MetaCubeX/sing-tun/blob/v0.4.30/tun.go#L141-L149) selects DNS hijacking only with `auto-route`. The [Windows filtering rules](https://github.com/MetaCubeX/sing-tun/blob/v0.4.30/tun_windows.go#L184-L376) also require `strict-route` to restrict DNS across other interfaces.
+
+### P-021 — A global setting can still lose to a nested default
+
+[parseSniffer](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/config/config.go#L1777-L1838) prefers per-protocol `override-destination` and uppercases protocol names. When GUI sniffing is enabled, remove those nested flags and match existing protocol entries case-insensitively. Adding `TLS` next to `tls` creates two candidates for one Go map slot.
+
+### P-022 — The implicit global selector and HTTP fallback
+
+[parseProxies](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/config/config.go#L882-L1001) puts `DIRECT` first in the implicit `GLOBAL` group. Define `GLOBAL` explicitly with `Auto` first when using it for DNS and provider downloads. The [HTTP vehicle](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/resource/vehicle.go#L138-L162) forwards the requested proxy, but the [HTTP transport](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/http/http.go#L77-L86) can fall back to the ordinary dialer if the internal tunnel handoff itself fails. Do not promise a network kill switch.
 
 ---
 
@@ -179,7 +191,7 @@ Every confirmed pitfall (mihomo kernel, Windows OS, Rust ecosystem, or test harn
 
 ### W-019 — The lifetime of a command differs from proxy ownership
 - Dropping a manager after a successful CLI enable would immediately undo the change. Hand the verified transaction to the next journal reader. Serialize journal readers and writers across processes. A running monitor or explicit shutdown still restores the saved snapshot. A one-shot CLI cannot observe a later crash after it exits.
-- A settings edit can precede a reload by hours. Point the proxy only at the confirmed effective port, including YAML overrides. During replacement, journal both possible owned endpoints until read-back succeeds. Restore the original snapshot if the operation fails. Stop managing the connection if another writer changes it.
+- A settings edit can precede a reload by hours. Point the proxy only at the confirmed effective port, even when a new runtime port is already saved. During replacement, journal both possible owned endpoints until read-back succeeds. Restore the original snapshot if the operation fails. Stop managing the connection if another writer changes it.
 
 ### W-020 — Same-directory replacement and inbox ownership
 - Windows may choose Administrators as the owner of a newly created file under an elevated token. A service candidate must belong to the enrolled user. Also, directory create-file access alone cannot replace a previous candidate. Set the owner and a protected DACL on the new file handle before writing, then sync and rename. Grant read and delete on the user's leaf. Keep delete-child forbidden on the directory. The service still opens the single-link candidate without write or delete sharing.
@@ -431,3 +443,7 @@ In the hidden D3D11 test, the model had already dismissed the probe sheet, but a
 ### G-041 — A GPUI drag can leave its original hitbox
 
 In GPUI 0.3.0, `Div::on_mouse_move` in `elements/div.rs` runs only during bubbling while the hitbox is hovered. A field can receive the eventual outside mouse-up without any intervening moves. During selection, register a capture listener with `Window::on_mouse_event` at paint time. Follow the caret on pointer movement and call `notify_text_selection_changed` for application-driven changes. Redrawing alone does not notify native text services.
+
+### G-042 — Escape needs a focused drawer descendant
+
+GPUI 0.3.0 dispatches key events along the focus path. Blurring the window after a segmented selection bypasses the drawer's ancestor key listener. Keep focus when changing a drawer segment. The hidden D3D11 test switches compilation mode and then presses Escape before opening the next profile.

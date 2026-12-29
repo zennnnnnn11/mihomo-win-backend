@@ -12,7 +12,7 @@ mod subscriptions;
 
 pub use facade::Backend;
 pub use mihomo_config::{
-    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, RuntimeSettings,
+    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, RuntimeSettings,
 };
 pub use mihomo_contract::{config, controller, ipc::ErrorCode, lifecycle, update, windows};
 pub use mihomo_platform::{Error as PlatformError, monitor::Event, proxy::WinInetBackend};
@@ -66,6 +66,8 @@ pub enum Error {
     StaleSubscription,
     #[error("subscription saved but active profile reload failed")]
     SubscriptionReload(#[source] Box<Self>),
+    #[error("profile mode saved but active profile reload failed")]
+    ProfileReload(#[source] Box<Self>),
     #[error("running profile has no confirmed mixed listener")]
     NoListener,
     #[error("expected an HTTP(S) probe URL without credentials and a timeout of 500 to 30000 ms")]

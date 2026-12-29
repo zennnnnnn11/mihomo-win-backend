@@ -15,8 +15,8 @@ use sha2::{Digest, Sha256};
 
 use super::{SubscriptionOptionsPatch, SubscriptionRecord, SubscriptionSummary};
 use crate::{
-    ConfigError, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, Result, SubscriptionError,
-    WinInetBackend,
+    ConfigError, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, Result,
+    SubscriptionError, WinInetBackend,
     state::{Data, lock_file},
     update::Sha256Digest,
 };
@@ -78,6 +78,10 @@ fn bounded_json(value: &impl Serialize, cap: usize) -> Result<Vec<u8>> {
 struct Pending {
     config: ConfigName,
     expected: Option<(Sha256Digest, String)>,
+    #[serde(default)]
+    mode: ProfileMode,
+    #[serde(default)]
+    proxy_fragment: bool,
     next: Index,
 }
 
@@ -85,7 +89,10 @@ impl Pending {
     fn matches(&self, meta: Option<&ProfileMetadata>) -> bool {
         match (&self.expected, meta) {
             (Some((sha, display)), Some(meta)) => {
-                *sha == meta.sha256 && *display == meta.display_name
+                *sha == meta.sha256
+                    && *display == meta.display_name
+                    && self.mode == meta.mode
+                    && self.proxy_fragment == meta.proxy_fragment
             }
             (None, None) => true,
             _ => false,
@@ -146,6 +153,13 @@ impl<B: WinInetBackend + Clone> Data<B> {
     }
 }
 
+struct Import<'a> {
+    display: &'a str,
+    raw: &'a [u8],
+    mode: ProfileMode,
+    proxy_fragment: bool,
+}
+
 impl Store<'_> {
     fn save(&self) -> Result<()> {
         Ok(write_atomic(
@@ -154,18 +168,26 @@ impl Store<'_> {
         )?)
     }
 
-    fn commit(self, name: &ConfigName, profile: Option<(&str, &[u8])>) -> Result<()> {
+    fn commit(self, name: &ConfigName, profile: Option<Import<'_>>) -> Result<()> {
         let bytes = bounded_json(&self.index, MAX_CONFIG_BYTES)?;
         let intent = Pending {
             config: name.clone(),
-            expected: profile.map(|(display, raw)| {
-                (Sha256Digest(Sha256::digest(raw).into()), display.to_owned())
+            expected: profile.as_ref().map(|p| {
+                (
+                    Sha256Digest(Sha256::digest(p.raw).into()),
+                    p.display.to_owned(),
+                )
             }),
+            mode: profile.as_ref().map_or_default(|p| p.mode),
+            proxy_fragment: profile.as_ref().is_some_and(|p| p.proxy_fragment),
             next: self.index,
         };
         write_atomic(&self.pending, &bounded_json(&intent, MAX_CONFIG_BYTES * 3)?)?;
         let result = match profile {
-            Some((display, raw)) => self.profiles.import(name, display, raw).map(|_| ()),
+            Some(p) => self
+                .profiles
+                .import_with_mode(name, p.display, p.raw, p.mode, p.proxy_fragment)
+                .map(|_| ()),
             None => self.profiles.delete(name),
         };
         if let Err(error) = result {
@@ -233,13 +255,20 @@ impl Store<'_> {
         snap: &Snapshot,
         mut record: SubscriptionRecord,
         fetched: &FetchedSubscription,
+        mode: ProfileMode,
         import_display: Option<&str>,
     ) -> Result<SubscriptionSummary> {
         let name = record.config.clone();
         let current = self.index.records.get(name.as_str());
         let profile = self.profiles.metadata(&name)?;
         if snap.previous.as_ref().map(identity) != current.map(identity)
-            || snap.profile.as_ref().map(|p| p.sha256) != profile.as_ref().map(|p| p.sha256)
+            || snap
+                .profile
+                .as_ref()
+                .map(|p| (p.sha256, p.mode, p.proxy_fragment))
+                != profile
+                    .as_ref()
+                    .map(|p| (p.sha256, p.mode, p.proxy_fragment))
         {
             return Err(Error::StaleSubscription);
         }
@@ -251,7 +280,15 @@ impl Store<'_> {
         record.success(fetched)?;
         let summary = record.summary(Some(display.to_owned()));
         self.index.records.insert(name.to_string(), record);
-        self.commit(&name, Some((display, &fetched.yaml)))?;
+        self.commit(
+            &name,
+            Some(Import {
+                display,
+                raw: &fetched.yaml,
+                mode,
+                proxy_fragment: fetched.kind == crate::SourceKind::ClashProxiesFragment,
+            }),
+        )?;
         Ok(summary)
     }
 

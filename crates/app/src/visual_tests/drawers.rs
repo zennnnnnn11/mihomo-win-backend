@@ -16,6 +16,7 @@ async fn read(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
 
 pub(super) async fn viewer(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
     for (op, frame) in [
+        (Op::View(2), "ConfigExtracted"),
         (Op::View(0), "ConfigEffective"),
         (Op::Source(Source::Raw), "ConfigRaw"),
     ] {
@@ -164,6 +165,18 @@ pub(super) fn review_profiles(
         assert!(view.model.drawer());
     })?;
     capture(handle, "ImportSheet", cx)?;
+    let scrollable = handle.update(cx, |view, _, cx| {
+        let form = view.scroll.form.handle();
+        if form.max_offset().y <= px(0.) {
+            return false;
+        }
+        form.scroll_to_bottom();
+        cx.notify();
+        true
+    })?;
+    if scrollable {
+        capture(handle, "ImportScrolled", cx)?;
+    }
     raw.update(cx, |_, w, cx| {
         click(w, cx, f32::from(w.viewport_size().width) - 80., 92.);
     })?;
@@ -175,10 +188,26 @@ pub(super) fn review_profiles(
         view.activate(Action::Desk(Task::Edit(0)), w, cx);
     })?;
     capture(handle, "EditSheet", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::Compilation, 1)), w, cx);
+        assert_eq!(
+            view.model.desk.mode,
+            mihomo_backend::ProfileMode::ExtractNodes
+        );
+    })?;
+    capture(handle, "ExtractNodes", cx)?;
     let escape = gpui::Keystroke::parse("escape")?;
-    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
+    raw.update(cx, |_, w, cx| {
+        assert!(w.dispatch_keystroke(escape.clone(), cx));
+    })?;
     handle.update(cx, |view, w, cx| {
         assert!(!view.model.drawer());
+        view.activate(Action::Desk(Task::Edit(1)), w, cx);
+        assert_eq!(view.model.desk.mode, mihomo_backend::ProfileMode::Preserve);
+    })?;
+    capture(handle, "LocalMode", cx)?;
+    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
+    handle.update(cx, |view, w, cx| {
         view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
         assert_eq!(view.model.desk.tab, 1);
     })?;

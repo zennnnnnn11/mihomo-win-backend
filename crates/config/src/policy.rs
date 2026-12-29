@@ -20,27 +20,30 @@ fn section<'a>(root: &'a mut Mapping, key: &'static str) -> Result<&'a mut Mappi
 // Restrict paths to private, provisioned subtrees. No absolute/UNC paths,
 // backslashes, ADS, DOS devices, 8.3 aliases or Win32 trailing-dot folding.
 fn safe_path(path: &str, file: bool) -> bool {
+    if path.len() > 200 {
+        return false;
+    }
+    let path = path.strip_prefix("./").unwrap_or(path);
     let Some((dir, rest)) = path.split_once('/') else {
         return false;
     };
     if dir != "providers" && (file || !matches!(dir, "proxies" | "rules")) {
         return false;
     }
-    path.len() <= 200
-        && rest.split('/').all(|part| {
-            let stem = part.split('.').next().unwrap_or_default();
-            !stem.is_empty()
-                && !part.ends_with('.')
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                && !reserved_device_stem(stem)
-        })
+    rest.split('/').all(|part| {
+        let stem = part.split('.').next().unwrap_or_default();
+        !stem.is_empty()
+            && !part.ends_with('.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-@!".contains(&b))
+            && !reserved_device_stem(stem)
+    })
 }
 
 // Mihomo's structure decoder falls back to Go EqualFold. ASCII keys also
 // match long s and Kelvin sign. Proxy options may use underscores.
-fn field(key: &str) -> Cow<'_, str> {
+pub(super) fn field(key: &str) -> Cow<'_, str> {
     if !key
         .chars()
         .any(|c| c.is_ascii_uppercase() || matches!(c, '_' | '\u{017f}' | '\u{212a}'))
@@ -314,6 +317,33 @@ fn validate_servers(dns: &Mapping) -> Result<()> {
     Ok(())
 }
 
+fn ensure_hijack(tun: &mut Mapping) -> Result<()> {
+    let targets = tun.entry("dns-hijack").or_insert(Value::Null);
+    if targets.is_null() {
+        *targets = json!([]);
+    }
+    let targets = targets.as_array_mut().ok_or(Denied("tun.dns-hijack"))?;
+    let mut wildcard = false;
+    for target in targets.iter() {
+        let value = target.as_str().ok_or(Denied("tun.dns-hijack"))?;
+        // sing_tun strips the scheme and uses one address list for TCP and UDP.
+        let addr = match value.split_once("://") {
+            Some(("tcp" | "udp", addr)) => addr,
+            Some(_) => return Err(Denied("tun.dns-hijack")),
+            None => value,
+        };
+        let socket = addr
+            .replacen("any", "0.0.0.0", 1)
+            .parse::<SocketAddr>()
+            .map_err(|_| Denied("tun.dns-hijack"))?;
+        wildcard |= socket.ip().is_unspecified() && socket.port() == 53;
+    }
+    if !wildcard {
+        targets.push(json!("any:53"));
+    }
+    Ok(())
+}
+
 fn runtime(root: &mut Mapping) -> Result<()> {
     let mode = root
         .entry("find-process-mode")
@@ -327,10 +357,15 @@ fn runtime(root: &mut Mapping) -> Result<()> {
         .or_insert(json!(false))
         .as_bool()
         .ok_or(Denied("tun.enable"))?;
-    if !matches!(
-        tun.entry("stack").or_insert_with(|| json!("mips")).as_str(),
-        Some("mips" | "mixed" | "system" | "gvisor")
-    ) {
+    let stack = tun
+        .entry("stack")
+        .or_insert_with(|| json!("mips"))
+        .as_str()
+        .ok_or(Denied("tun.stack"))?;
+    if !["mips", "mixed", "system", "gvisor"]
+        .iter()
+        .any(|s| stack.eq_ignore_ascii_case(s))
+    {
         return Err(Denied("tun.stack"));
     }
     if let Some(mtu) = tun.get("mtu")
@@ -342,7 +377,7 @@ fn runtime(root: &mut Mapping) -> Result<()> {
         return Err(Denied("tun.file-descriptor"));
     }
     if enabled {
-        tun.insert("dns-hijack".into(), json!(["any:53"]));
+        ensure_hijack(tun)?;
     }
     let dns = section(root, "dns")?;
     validate_servers(dns)?;
@@ -354,7 +389,12 @@ fn runtime(root: &mut Mapping) -> Result<()> {
 
 pub(crate) fn enforce(root: &mut Mapping, policy: Policy) -> Result<()> {
     root.retain(|key, _| {
-        if key.starts_with("x-") {
+        if key.starts_with("x-")
+            || matches!(
+                key.as_str(),
+                "rule-anchor" | "proxy-anchor" | "group-anchor"
+            )
+        {
             return false;
         }
         let key = field(key);

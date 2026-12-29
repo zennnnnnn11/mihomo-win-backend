@@ -13,8 +13,8 @@ use mihomo_contract::update::Sha256Digest;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, Result, RuntimeSettings, compile,
-    yaml,
+    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, Result,
+    RuntimeSettings, compile_profile, yaml,
 };
 
 type Index = BTreeMap<String, ProfileMetadata>;
@@ -119,10 +119,29 @@ impl ProfileStore {
         display_name: &str,
         raw: &[u8],
     ) -> Result<ProfileMetadata> {
-        yaml::parse(raw)?;
+        self.import_with_mode(name, display_name, raw, ProfileMode::Preserve, false)
+    }
+
+    /// Store original bytes and the recipe for compiling them in one index replacement.
+    /// # Errors
+    /// Rejects malformed input, unusable node lists and storage failures.
+    pub fn import_with_mode(
+        &self,
+        name: &ConfigName,
+        display_name: &str,
+        raw: &[u8],
+        mode: ProfileMode,
+        proxy_fragment: bool,
+    ) -> Result<ProfileMetadata> {
+        let root = yaml::parse(raw)?;
+        if mode == ProfileMode::ExtractNodes {
+            crate::nodes::extract(root)?;
+        }
         let (_lock, mut index) = self.lock_index()?;
         let meta = ProfileMetadata {
             config: name.clone(),
+            mode,
+            proxy_fragment,
             display_name: display_name.to_owned(),
             modified_at_unix_ms: now_ms()?,
             sha256: digest(raw),
@@ -136,13 +155,33 @@ impl ProfileStore {
     /// # Errors
     /// Rejects missing, oversized or tampered content and unreadable indexes.
     pub fn read_raw(&self, name: &ConfigName) -> Result<Vec<u8>> {
-        let (_lock, index) = self.lock_index()?;
-        let meta = index.get(name.as_str()).ok_or(ConfigError::NotFound)?;
+        Ok(self.read(name)?.1)
+    }
+
+    /// Read the recipe and its verified content under the same index lock.
+    /// # Errors
+    /// Rejects missing, oversized or tampered content and unreadable indexes.
+    pub fn read(&self, name: &ConfigName) -> Result<(ProfileMetadata, Vec<u8>)> {
+        let (_lock, mut index) = self.lock_index()?;
+        let meta = index.remove(name.as_str()).ok_or(ConfigError::NotFound)?;
         let data = read_bounded(File::open(self.content(meta.sha256))?)?;
         if digest(&data) != meta.sha256 {
             return Err(ConfigError::CorruptStore);
         }
-        Ok(data)
+        Ok((meta, data))
+    }
+
+    /// Compile a consistent profile revision without holding the index lock.
+    /// # Errors
+    /// Propagates profile read and compilation failures.
+    pub fn compile(
+        &self,
+        name: &ConfigName,
+        settings: &RuntimeSettings,
+        overrides: Option<&[u8]>,
+    ) -> Result<String> {
+        let (meta, raw) = self.read(name)?;
+        compile_profile(&raw, meta.mode, meta.proxy_fragment, settings, overrides)
     }
 
     /// Look up a single profile without reading its YAML.
@@ -167,9 +206,24 @@ impl ProfileStore {
         name: &ConfigName,
         display_name: &str,
     ) -> Result<ProfileMetadata> {
+        self.update(name, |meta| display_name.clone_into(&mut meta.display_name))
+    }
+
+    /// Change only the compilation recipe. No content is rewritten.
+    /// # Errors
+    /// Fails on a missing profile or index transaction error.
+    pub fn update_mode(&self, name: &ConfigName, mode: ProfileMode) -> Result<ProfileMetadata> {
+        self.update(name, |meta| meta.mode = mode)
+    }
+
+    fn update(
+        &self,
+        name: &ConfigName,
+        edit: impl FnOnce(&mut ProfileMetadata),
+    ) -> Result<ProfileMetadata> {
         let (_lock, mut index) = self.lock_index()?;
         let meta = index.get_mut(name.as_str()).ok_or(ConfigError::NotFound)?;
-        display_name.clone_into(&mut meta.display_name);
+        edit(meta);
         meta.modified_at_unix_ms = now_ms()?;
         let result = meta.clone();
         self.commit(&index, None)?;
@@ -195,7 +249,7 @@ impl ProfileStore {
         settings: &RuntimeSettings,
         overrides: Option<&[u8]>,
     ) -> Result<()> {
-        let staged = compile(&self.read_raw(name)?, settings, overrides)?;
+        let staged = self.compile(name, settings, overrides)?;
         write_atomic(&inbox.join(name), staged.as_bytes())?;
         Ok(())
     }

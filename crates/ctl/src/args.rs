@@ -82,6 +82,14 @@ pub(crate) enum Profile {
         name: ConfigName,
         display_name: String,
         file: PathBuf,
+        #[arg(long, value_enum, default_value = "preserve")]
+        mode: Compilation,
+    },
+    /// Switch compilation mode without replacing or downloading the source.
+    SetMode {
+        name: ConfigName,
+        #[arg(value_enum)]
+        mode: Compilation,
     },
     /// Fetch a remote profile or share-link subscription in the user session.
     ImportUrl {
@@ -122,6 +130,21 @@ pub(crate) enum Profile {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Compilation {
+    Preserve,
+    ExtractNodes,
+}
+
+impl From<Compilation> for mihomo_backend::ProfileMode {
+    fn from(mode: Compilation) -> Self {
+        match mode {
+            Compilation::Preserve => Self::Preserve,
+            Compilation::ExtractNodes => Self::ExtractNodes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum SubscriptionProxy {
     Auto,
     Direct,
@@ -142,6 +165,8 @@ impl From<SubscriptionProxy> for ProxyStrategy {
 
 #[derive(Args)]
 pub(crate) struct ImportOptions {
+    #[arg(long, value_enum, default_value = "preserve")]
+    mode: Compilation,
     #[arg(long, value_enum, default_value = "auto")]
     proxy: SubscriptionProxy,
     #[arg(long, value_name = "TEXT")]
@@ -161,6 +186,7 @@ pub(crate) struct ImportOptions {
 impl From<ImportOptions> for SubscriptionImportOptions {
     fn from(options: ImportOptions) -> Self {
         Self {
+            mode: options.mode.into(),
             proxy_strategy: options.proxy.into(),
             user_agent: options.user_agent,
             timeout_secs: options.timeout_secs,

@@ -78,7 +78,19 @@ fn remote(masked_url: String, o: &SubscriptionImportOptions) -> Remote {
 }
 pub(super) fn seed(s: &mut Snapshot) {
     s.nodes = Arc::new(nodes());
-    s.settings.override_yaml=Some("# Meridian · 全局覆写\n# 保留原始配置，仅覆盖以下字段\n\nmixed-port: 7890\nallow-lan: false\nipv6: true\n\ndns:\n  enable: true\n  enhanced-mode: fake-ip\n  nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n".into());
+    s.settings.override_yaml = Some(
+        "# Meridian · 全局覆写
+# 界面设置优先，其他选项可在这里调整。
+
+profile:
+  store-selected: true
+
+sniffer:
+  force-domain:
+    - '+.example.org'
+"
+        .into(),
+    );
     for (id, title, url) in [
         (
             "alpine.yaml",
@@ -97,6 +109,7 @@ pub(super) fn seed(s: &mut Snapshot) {
         };
         let mut sub =
             (!url.is_empty()).then(|| remote(url.into(), &SubscriptionImportOptions::default()));
+        let mut mode = mihomo_backend::ProfileMode::Preserve;
         if let Some(r) = &mut sub {
             if s.library.is_empty() {
                 s.settings.active_profile = Some(name.clone());
@@ -105,6 +118,7 @@ pub(super) fn seed(s: &mut Snapshot) {
                     u
                 });
             } else {
+                mode = mihomo_backend::ProfileMode::ExtractNodes;
                 r.kind = Some(SourceKind::ShareLinks);
                 r.failed = true;
             }
@@ -112,6 +126,7 @@ pub(super) fn seed(s: &mut Snapshot) {
         s.library.push(Profile {
             name,
             display: title.into(),
+            mode,
             remote: sub,
         });
     }
@@ -133,6 +148,7 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
             s.library.push(Profile {
                 name,
                 display,
+                mode: options.mode,
                 remote: Some(remote(masked, &options)),
             });
         }
@@ -141,6 +157,7 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
             s.library.push(Profile {
                 name,
                 display: "本地示例 · Local".into(),
+                mode: mihomo_backend::ProfileMode::Preserve,
                 remote: None,
             });
         }
@@ -166,6 +183,7 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
         ProfileOp::Edit {
             name,
             display,
+            mode,
             patch,
         } => {
             let p = s
@@ -173,7 +191,12 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
                 .iter_mut()
                 .find(|p| p.name == name)
                 .ok_or("配置不存在")?;
-            p.display = display;
+            if let Some(display) = display {
+                p.display = display;
+            }
+            if let Some(mode) = mode {
+                p.mode = mode;
+            }
             if let (Some(r), Some(opts)) = (&mut p.remote, patch) {
                 r.auto = opts.auto_update.unwrap_or(r.auto);
                 r.strategy = opts.proxy_strategy.unwrap_or(r.strategy);
@@ -192,21 +215,7 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
             r.failed = false;
             r.updated = Some(1_797_141_600_000);
         }
-        ProfileOp::RefreshAll => {
-            let mut failed = false;
-            for p in &mut s.library {
-                if let Some(r) = &mut p.remote {
-                    r.failed = p.name.as_str() == "pacific.yaml";
-                    failed |= r.failed;
-                    if !r.failed {
-                        r.updated = Some(1_797_141_600_000);
-                    }
-                }
-            }
-            if failed {
-                return Err("部分订阅未完成刷新，请查看标记的配置");
-            }
-        }
+        ProfileOp::RefreshAll => return refresh_all(s),
         ProfileOp::Override(yaml) => {
             if let Some(v) = &yaml {
                 mihomo_config::compile(b"{}", &s.settings.runtime, Some(v.as_bytes()))
@@ -215,5 +224,23 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
             s.settings.override_yaml = yaml;
         }
     }
+    Ok("预览配置已更新")
+}
+
+fn refresh_all(s: &mut Snapshot) -> Outcome {
+    let mut failed = false;
+    for p in &mut s.library {
+        if let Some(r) = &mut p.remote {
+            r.failed = p.name.as_str() == "pacific.yaml";
+            failed |= r.failed;
+            if !r.failed {
+                r.updated = Some(1_797_141_600_000);
+            }
+        }
+    }
+    if failed {
+        return Err("部分订阅未完成刷新，请查看标记的配置");
+    }
+
     Ok("预览配置已更新")
 }
