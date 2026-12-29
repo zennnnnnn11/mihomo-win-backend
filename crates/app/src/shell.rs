@@ -2,7 +2,7 @@ mod actions;
 mod chrome;
 use crate::workspace::Task as Desk;
 use crate::{
-    bridge::{Client, Command, Connection, Event, State, TelemetryScope},
+    bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
     grain::Grain,
@@ -26,34 +26,21 @@ pub(crate) struct Meridian {
     pub(crate) scroll: gpui::ScrollHandle,
     _metrics: Task<()>,
     grain: Entity<Grain>,
-    _subscription: Task<()>,
+    resume: crate::desktop::Resume,
     notice_timer: Option<Task<()>>,
 }
 
 impl Meridian {
     pub(crate) fn new(
-        connection: Connection,
+        client: Client,
+        mut metrics: tokio::sync::watch::Receiver<Metrics>,
+        resume: crate::desktop::Resume,
         preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let model = AppModel::new(preview, mihomo_platform::client_animations_enabled());
+        let model = resume.restore(preview, mihomo_platform::client_animations_enabled());
         cx.set_reduce_motion(model.reduced());
-        let Connection {
-            client,
-            mut events,
-            mut metrics,
-        } = connection;
-        let subscription = cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = events.recv().await {
-                if cx
-                    .update(|window, cx| this.update(cx, |view, cx| view.event(event, window, cx)))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let metric_task = cx.spawn(async move |this, cx| {
             while metrics.changed().await.is_ok() {
                 let data = metrics.borrow_and_update().clone();
@@ -94,7 +81,7 @@ impl Meridian {
             _metrics: metric_task,
             client,
             grain: cx.new(|_| Grain::new()),
-            _subscription: subscription,
+            resume,
             notice_timer: None,
         };
         view.scope(window);
@@ -117,7 +104,7 @@ impl Meridian {
         cx.set_reduce_motion(self.model.reduced());
         self.scope(window);
     }
-    fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Initial(p) => {
                 self.model.appearance = p;
@@ -172,9 +159,10 @@ impl Meridian {
         self.model.notice = Some(msg);
         self.dismiss_later(cx);
     }
-    fn dispatch(&mut self, action: Action, command: Command, cx: &Context<Self>) {
+    pub(crate) fn dispatch(&mut self, action: Action, command: Command, cx: &Context<Self>) {
         if self.client.send(command) {
             self.notice_timer = None;
+            self.resume.busy.set(true);
             self.model.pending = Some(action);
             self.model.notice = Some(match action {
                 Action::Desk(Desk::Test | Desk::Single(_)) => "正在测速…",
@@ -207,6 +195,7 @@ impl Meridian {
             Action::Navigate(page) => {
                 window.blur(cx);
                 self.model.navigate(page);
+                self.resume.page.set(page);
                 self.model.desk.confirm = crate::workspace::Confirm::None;
                 if page == Page::Rules && self.model.snapshot.state == State::Running {
                     self.client.send(Command::LoadRules);
@@ -246,6 +235,7 @@ impl Meridian {
             }
             Action::Toggle(Setting::Mica | Setting::Grain | Setting::Motion) => {
                 if let Some(command) = self.model.command(action) {
+                    self.resume.appearance.set(self.model.appearance);
                     self.appearance(window, cx);
                     if !self.model.preview && !self.client.send(command) {
                         self.report("外观未能保存", cx);

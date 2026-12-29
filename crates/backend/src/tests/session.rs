@@ -15,7 +15,14 @@ async fn confirmed_end_restores_inline_despite_lease_and_queued_recovery() -> Re
 
     // No Tokio progress or RPC is possible on this current-thread runtime
     // while the synchronous session notification is being handled.
+    let gui = b.session_end_handler();
+    let mut cancellation = b.cancel.subscribe();
     b.session_end_handler()();
+    assert!(cancellation.has_changed().unwrap());
+    cancellation.borrow_and_update();
+    gui();
+    assert!(!cancellation.has_changed().unwrap());
+    drop(cancellation);
     assert_eq!(f.inet.current(), previous);
     assert_eq!(b.data.ownership()?, ProxyOwnership::Unowned);
     assert!(b.settings()?.system_proxy_enabled);

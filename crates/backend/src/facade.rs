@@ -31,6 +31,7 @@ pub struct Backend<B: WinInetBackend + Clone = WinInet> {
     pub(crate) refresh: watch::Sender<()>,
     pub(crate) monitor: Option<JoinHandle<Result<()>>>,
     pub(crate) registration: Option<SessionMonitor>,
+    pub(crate) session_end: Arc<std::sync::Once>,
     instance: Option<Instance>,
 }
 
@@ -99,6 +100,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             refresh: watch::channel(()).0,
             monitor: None,
             registration: None,
+            session_end: Arc::default(),
             instance,
         };
         let ownership = client.data.ownership()?;

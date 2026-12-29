@@ -43,3 +43,87 @@ impl Drop for SingleInstance {
         }
     }
 }
+
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use windows::Win32::{
+    System::Threading::{CreateEventW, SetEvent},
+    UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId},
+};
+
+/// Session-local GUI election and coalescing wake signal. Independent of the
+/// backend's thread-affine mutex, so a secondary never needs to open a backend.
+pub struct Activation {
+    pub(crate) event: OwnedHandle,
+    pub(crate) class: Vec<u16>,
+}
+
+impl Activation {
+    /// Return the primary's guard, or signal the existing primary and return None.
+    /// Silent secondary launches do not signal or transfer foreground rights.
+    ///
+    /// # Errors
+    /// Invalid names and kernel event failures are returned to the caller.
+    pub fn claim(name: &str, silent: bool) -> Result<Option<Self>> {
+        if name.is_empty() || name.contains('\\') || name.encode_utf16().count() > 200 {
+            return Err(Error::Invalid("activation name"));
+        }
+        let class = wide(format!("{name}.Tray"))?;
+        let name = wide(format!(r"Local\{name}.Activate"))?;
+        // SAFETY: Terminated name, default security, auto-reset, initially clear.
+        let raw = unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr()))? };
+        // SAFETY: No intervening Windows call since event creation.
+        let existing = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        // SAFETY: Success always returns an owned handle, including on collision.
+        let event = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+        if !existing {
+            return Ok(Some(Self { event, class }));
+        }
+        if !silent {
+            grant_foreground(PCWSTR(class.as_ptr()));
+            // SAFETY: event owns raw until this call returns. The signal stays
+            // latched even if the primary hasn't started its message pump yet.
+            unsafe { SetEvent(raw)? };
+        }
+        Ok(None)
+    }
+}
+
+fn grant_foreground(class: PCWSTR) {
+    // SAFETY: The caller's terminated class name is live for this synchronous lookup.
+    let Ok(hwnd) = (unsafe { FindWindowW(class, None) }) else {
+        return;
+    };
+    let mut pid = 0;
+    // SAFETY: A stale HWND fails the query. The PID output is writable.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    if pid != 0 && pid != u32::MAX {
+        // SAFETY: Only request a grant for the discovered owner. Windows may
+        // decline it, which must not prevent delivery of the wake signal.
+        let _ = unsafe { AllowSetForegroundWindow(pid) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::WaitForSingleObject,
+    };
+    #[test]
+    fn isolated_wake_is_auto_reset_and_silent_launch_is_quiet() {
+        let name = format!("Meridian.Test.{}", std::process::id());
+        let primary = Activation::claim(&name, false).unwrap().unwrap();
+        let read = || {
+            // SAFETY: Test owns this isolated event for the entire zero-time wait.
+            unsafe { WaitForSingleObject(crate::native::handle(&primary.event), 0) }
+        };
+        assert!(Activation::claim(&name, true).unwrap().is_none());
+        assert_eq!(read(), WAIT_TIMEOUT);
+        assert!(Activation::claim(&name, false).unwrap().is_none());
+        assert_eq!(read(), WAIT_OBJECT_0);
+        assert_eq!(read(), WAIT_TIMEOUT);
+        drop(primary);
+        assert!(Activation::claim(&name, true).unwrap().is_some());
+    }
+}

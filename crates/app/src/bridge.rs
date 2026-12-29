@@ -317,6 +317,13 @@ pub(crate) struct Client {
     samples: watch::Sender<Metrics>,
 }
 impl Client {
+    pub(crate) fn suspend(&self) {
+        self.scope(TelemetryScope::default());
+    }
+    #[cfg(test)]
+    pub(crate) fn current_scope(&self) -> TelemetryScope {
+        *self.scope.borrow()
+    }
     pub(crate) fn clear_logs(&self) {
         self.samples.send_modify(|data| data.logs = Arc::default());
     }
@@ -331,7 +338,9 @@ impl Client {
         });
     }
 }
+type Recovery = Box<dyn FnOnce() + Send>;
 pub(crate) struct Connection {
+    pub(crate) recovery: Option<tokio::sync::oneshot::Receiver<Recovery>>,
     pub(crate) client: Client,
     pub(crate) events: mpsc::UnboundedReceiver<Event>,
     pub(crate) metrics: watch::Receiver<Metrics>,
@@ -364,12 +373,13 @@ impl BackendBridge {
             active,
             samples: samples.clone(),
         };
+        let (register, recovery) = tokio::sync::oneshot::channel();
         let worker = runtime.spawn(async move {
             if options.preview {
                 preview::run(&mut session, feed).await;
                 Ok(())
             } else {
-                live::run(&mut session, feed, options).await
+                live::run(&mut session, feed, options, register).await
             }
         });
         let client = Client {
@@ -384,6 +394,7 @@ impl BackendBridge {
                 worker,
             },
             Connection {
+                recovery: Some(recovery),
                 client,
                 events,
                 metrics,

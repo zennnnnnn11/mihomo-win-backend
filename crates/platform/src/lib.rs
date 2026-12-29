@@ -15,6 +15,7 @@ pub mod pipe;
 pub mod process;
 pub mod proxy;
 pub mod single_instance;
+pub mod tray;
 
 #[cfg(test)]
 mod vm;

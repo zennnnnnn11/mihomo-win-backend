@@ -2,14 +2,14 @@
 //! Set `MERIDIAN_FRAME_DIR` to an existing directory to retain PNGs for review.
 use crate::{
     BackendBridge,
+    desktop::Desktop,
     model::{Action, Page, Setting},
     shell::Meridian,
-    window_options,
     workspace::{Strip, Task},
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, MouseDownEvent, MouseUpEvent, PlatformInput,
-    Window, WindowHandle, point, px, size,
+    AnyWindowHandle, App, AsyncApp, MouseDownEvent, MouseUpEvent, PlatformInput, Window,
+    WindowHandle, point, px, size,
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
@@ -245,6 +245,44 @@ fn capture(
     Ok(())
 }
 
+async fn cycle(
+    desktop: &mut Desktop,
+    cx: &mut AsyncApp,
+) -> Result<WindowHandle<Meridian>, Box<dyn std::error::Error>> {
+    let mut reference = None;
+    for pass in 0..3 {
+        let handle = desktop.show(cx, true).await?;
+        handle.update(cx, |view, window, cx| {
+            if pass == 0 {
+                view.activate(Action::Navigate(Page::Rules), window, cx);
+            }
+            assert_eq!(view.model.page, Page::Rules);
+            window.resize(size(px(1080.), px(710.)));
+        })?;
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(120))
+            .await;
+        let raw = AnyWindowHandle::from(handle);
+        let image = raw.update(cx, |_, window, cx| {
+            window.bounds_changed(cx);
+            window.draw(cx).clear(cx);
+            window.render_to_image()
+        })??;
+        if let Some(previous) = &reference {
+            assert!(previous == &image, "reopened D3D11 pixels differ");
+        } else {
+            reference = Some(image);
+        }
+        if pass == 2 {
+            return Ok(handle);
+        }
+        raw.update(cx, |_, window, _| window.remove_window())?;
+        desktop.verify_closed(cx).await?;
+        assert!(handle.update(cx, |_, _, _| ()).is_err());
+    }
+    Err("missing window".into())
+}
+
 #[test]
 fn preview_frames() {
     let complete = Rc::new(Cell::new(false));
@@ -254,60 +292,51 @@ fn preview_frames() {
         ..Default::default()
     })
     .unwrap();
-    gpui_platform::application().run(move |cx| {
-        cx.spawn(async move |cx| {
-            let mut options = cx.update(|cx| window_options(cx, true));
-            options.show = false;
-            options.focus = false;
-            let handle = cx
-                .update(|cx| {
-                    cx.open_window(options, move |window, cx| {
-                        cx.new(|cx| {
-                            let mut view = Meridian::new(client, true, window, cx);
-                            view.model.appearance.motion = false;
-                            view
-                        })
+    gpui_platform::application()
+        .with_windowing(gpui::WindowingRequest::Headless)
+        .run(move |cx| {
+            let mut desktop = Desktop::new(cx, client, None, true);
+            cx.spawn(async move |cx| {
+                desktop.seed(cx).await.unwrap();
+                let handle = cycle(&mut desktop, cx).await.unwrap();
+                let _events = cx.spawn(async move |cx| desktop.forward_events(cx).await);
+                review(handle, false, cx).await.unwrap();
+                review(handle, true, cx).await.unwrap();
+                // Drive the real render path with synthetic timing preferences only
+                // inside this hidden fixture. Neither setting touches Windows.
+                let raw = AnyWindowHandle::from(handle);
+                raw.update(cx, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                })
+                .unwrap();
+                handle
+                    .update(cx, |view, window, cx| {
+                        view.model.system_motion = true;
+                        view.model.appearance.motion = true;
+                        view.activate(Action::Navigate(Page::Overview), window, cx);
                     })
-                })
-                .await
-                .unwrap();
-            review(handle, false, cx).await.unwrap();
-            review(handle, true, cx).await.unwrap();
-            // Drive the real render path with synthetic timing preferences only
-            // inside this hidden fixture. Neither setting touches Windows.
-            let raw = AnyWindowHandle::from(handle);
-            raw.update(cx, |_, window, cx| {
-                window.simulate_next_frame(cx);
-            })
-            .unwrap();
-            handle
-                .update(cx, |view, window, cx| {
-                    view.model.system_motion = true;
-                    view.model.appearance.motion = true;
-                    view.activate(Action::Navigate(Page::Overview), window, cx);
+                    .unwrap();
+                raw.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.simulate_next_frame(cx), 1);
                 })
                 .unwrap();
-            raw.update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                assert_eq!(window.simulate_next_frame(cx), 1);
-            })
-            .unwrap();
-            handle
-                .update(cx, |view, _, cx| {
-                    view.model.appearance.motion = false;
-                    cx.notify();
+                handle
+                    .update(cx, |view, _, cx| {
+                        view.model.appearance.motion = false;
+                        cx.notify();
+                    })
+                    .unwrap();
+                raw.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.simulate_next_frame(cx), 0);
                 })
                 .unwrap();
-            raw.update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                assert_eq!(window.simulate_next_frame(cx), 0);
+                finished.set(true);
+                cx.update(|cx| cx.quit());
             })
-            .unwrap();
-            finished.set(true);
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+            .detach();
+        });
     bridge.shutdown().unwrap();
     assert!(complete.get());
 }

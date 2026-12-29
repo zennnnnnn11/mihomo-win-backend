@@ -326,3 +326,31 @@ Checking visibility inside a receive loop leaves a quiet pipe open until the nex
 ### G-021 — Bound the history before notifying GPUI
 
 A latest-value watch channel can coalesce many log updates into one notification. Append each received entry to a 500-entry deque on the worker, evicting the oldest first, and publish shared snapshots. Apply the selected severity threshold to retained history as well as to new subscriptions. Clearing logs and removing confirmed closed connections update that same snapshot even while paused. Hidden visual-test windows have no active subscriptions, so seed the readback directly from the deterministic preview fixtures.
+
+### G-022 — Closing the last Windows window leaves a choice of two lifetimes
+
+In GPUI 0.3.0, `App::update_window_erased` removes the window, calls the close observers and then checks `QuitMode`. Windows defaults to quitting on last close. Choose `Explicit` before opening a window and let the desktop task decide whether the close means suspension or exit. In `gpui_platform_windows/src/events.rs`, `WM_CLOSE` runs GPUI's close path. `WindowsWindow::drop` destroys the HWND. Keep the bridge receiver outside the window or the first close disconnects the tray from live snapshots.
+
+### G-023 — Empty window list still wakes on vsync
+
+In `platform.rs`, `begin_vsync_thread` waits for the next refresh and checks the graphics device before iterating HWNDs. Closing the last window alone leaves that thread alive. With zero windows, request `WindowingRequest::Headless`. Windows detaches the graphics session and signals its vsync thread to stop at the next refresh. The thread is deliberately not joined because it can be sending a synchronous message to the UI thread.
+
+Start silent mode with `application().with_windowing(WindowingRequest::Headless)`. The separate `gpui_platform::headless()` constructor installs a no-op text system and refuses later windowing requests. The ordinary platform keeps its dispatcher and DirectWrite system alive. A channel receive in `App::spawn` can wake it without a timer. Await `Windowed(GraphicalEnvironment::detect())` before opening the next window. Hidden D3D11 tests check two zero-window transitions, invalidated old handles and byte-identical Rules images. Readback excludes DWM's wallpaper composition.
+
+### G-024 — Explorer owns the tray registration
+
+A hidden top-level window receives the [TaskbarCreated broadcast](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) after Explorer rebuilds the taskbar. A message-only window misses it. Repeat both [NIM_ADD and NIM_SETVERSION](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) on recovery. [Version 4](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw) needs `NIF_SHOWTIP` for the standard tooltip. Reserve the final UTF-16 unit for NUL, including at a surrogate boundary. Decode the event from the low word of lParam. Handle keyboard activation and signed screen coordinates, with legacy right-button release handled separately from the version 4 context menu.
+
+The tray uses a top-down [32-bit DIB](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection) with premultiplied color and a WORD-aligned monochrome mask. [CreateIconIndirect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createiconindirect) copies the bitmaps. Release both, delete the Shell registration before destroying the window and [destroy the private icon](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-destroyicon).
+
+### G-025 — Popup menus run a nested message loop
+
+Set the notification owner foreground before [TrackPopupMenuEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenuex), then post [WM_NULL](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenu) even on dismissal. This lets outside clicks dismiss the menu and avoids immediate dismissal on the next invocation. With `TPM_RETURNCMD`, preserve the integer inside the windows 0.62.2 BOOL return value. Converting to bool loses every item ID. Clone menu state before entering User32, never hold the summary lock across the menu, and post cancellation before joining a worker that may still be inside it.
+
+### G-026 — Wake and foreground permission are independent
+
+A [session-local](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces) named [auto-reset event](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw) retains a wake request even before the owner starts its wait. Multiple launches can coalesce. The secondary attempts [AllowSetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow) only for the tray window's PID. The grant can expire on user input and Windows can [deny foreground activation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow). Still send the event. GPUI's Windows application-level activate method is empty. Window activation in `window.rs` restores an iconic HWND, sets focus and currently simulates Alt before requesting foreground. Hidden tests skip activation.
+
+### G-027 — Session end can bypass Rust drops
+
+On confirmed `WM_ENDSESSION`, Windows GPUI's `handle_end_session` can call `process::exit(0)` immediately after synchronous app shutdown. The backend's session window may receive its broadcast later. Install a synchronous `on_app_quit` fallback before yielding to GPUI. Both paths share a backend completion barrier and the existing bounded proxy recovery logic. Detach this fallback before ordinary quit so accepted commands drain and the monitor can shut down normally. No service-managed core stop is requested.

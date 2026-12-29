@@ -94,16 +94,23 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         Ok(())
     }
 
-    pub(crate) fn session_end_handler(&self) -> impl FnOnce() + Send + 'static + use<B> {
+    /// Synchronous recovery for a GUI framework that can exit directly from
+    /// a confirmed Windows session-end callback. The native session monitor
+    /// and any additional callbacks share a single completion barrier.
+    /// Use shutdown(false) instead for an ordinary application exit.
+    pub fn session_end_handler(&self) -> impl FnOnce() + Send + 'static + use<B> {
         let data = self.data.clone();
         let cancel = self.cancel.clone();
+        let once = self.session_end.clone();
         move || {
-            data.shutting_down
-                .store(true, std::sync::atomic::Ordering::Release);
-            cancel.send_replace(());
-            if let Err(error) = data.restore_on_session_end() {
-                tracing::error!(%error, "session-end proxy recovery required on next startup");
-            }
+            once.call_once(|| {
+                data.shutting_down
+                    .store(true, std::sync::atomic::Ordering::Release);
+                cancel.send_replace(());
+                if let Err(error) = data.restore_on_session_end() {
+                    tracing::error!(%error, "session-end proxy recovery required on next startup");
+                }
+            });
         }
     }
 

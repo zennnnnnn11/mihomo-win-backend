@@ -345,6 +345,7 @@ pub(super) async fn run(
     session: &mut Session,
     feed: Feed,
     o: Options,
+    register: tokio::sync::oneshot::Sender<super::Recovery>,
 ) -> mihomo_backend::Result<()> {
     let mut loaded = false;
     loop {
@@ -357,6 +358,7 @@ pub(super) async fn run(
         }
         match open(&o).await {
             Ok((b, dir)) => {
+                let _ = register.send(Box::new(b.session_end_handler()));
                 let mut live = Live {
                     backend: &b,
                     dir,

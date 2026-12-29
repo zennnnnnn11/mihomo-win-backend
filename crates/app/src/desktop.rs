@@ -1,0 +1,422 @@
+//! The application owns the backend event queue. A window is a disposable
+//! projection, so silent startup needs no hidden GPUI entity or swapchain.
+#[cfg(test)]
+use crate::bridge::TelemetryScope;
+use crate::{
+    bridge::{Appearance, Command, Connection, Edit, Event, Snapshot},
+    model::{Action, AppModel, Page},
+    motion::Frame,
+    shell::Meridian,
+    window_options,
+};
+use gpui::{
+    App, AppContext, AsyncApp, GraphicalEnvironment, QuitMode, WindowBackgroundAppearance,
+    WindowHandle, WindowingRequest,
+};
+use mihomo_backend::windows::ProxyOwnership;
+use mihomo_platform::tray::{Action as TrayAction, Summary, Updater};
+use std::{cell::Cell, rc::Rc};
+use tokio::sync::mpsc;
+
+#[derive(Clone)]
+pub(crate) struct Resume {
+    pub(crate) page: Rc<Cell<Page>>,
+    pub(crate) appearance: Rc<Cell<Appearance>>,
+    pub(crate) busy: Rc<Cell<bool>>,
+}
+impl Default for Resume {
+    fn default() -> Self {
+        Self {
+            page: Rc::new(Cell::new(Page::Overview)),
+            appearance: Rc::default(),
+            busy: Rc::default(),
+        }
+    }
+}
+impl Resume {
+    pub(crate) fn restore(&self, preview: bool, animations: bool) -> AppModel {
+        let mut model = AppModel::new(preview, animations);
+        model.appearance = self.appearance.get();
+        model.navigate(self.page.get());
+        model.advance(&mut Frame::new(true));
+        // An outstanding reply belongs to the previous view. Block another
+        // mutation until it arrives, without accepting any discarded drafts.
+        model.pending = self.busy.get().then_some(Action::Refresh);
+        model
+    }
+}
+
+fn summary(snapshot: &Snapshot) -> Summary {
+    let title = snapshot.state.title();
+    let tooltip = match snapshot.endpoint() {
+        Some(address) => format!("Meridian · {title} ({address})"),
+        None => format!("Meridian · {title}"),
+    };
+    Summary {
+        tooltip,
+        proxy: snapshot.ownership() == Some(ProxyOwnership::Owned),
+        tun: snapshot.settings.runtime.tun.enable,
+        mode: snapshot.settings.runtime.mode,
+    }
+}
+
+pub(crate) struct Desktop {
+    connection: Connection,
+    pub(crate) resume: Resume,
+    snapshot: Option<Snapshot>,
+    window: Option<WindowHandle<Meridian>>,
+    updater: Option<Updater>,
+    closed: mpsc::UnboundedReceiver<()>,
+    preview: bool,
+    warning: Option<&'static str>,
+}
+
+impl Desktop {
+    pub(crate) fn new(
+        cx: &mut App,
+        connection: Connection,
+        updater: Option<Updater>,
+        preview: bool,
+    ) -> Self {
+        cx.set_quit_mode(QuitMode::Explicit);
+        let (notify, closed) = mpsc::unbounded_channel();
+        let client = connection.client.clone();
+        cx.on_window_closed(move |cx, _| {
+            if cx.windows().is_empty() {
+                client.suspend();
+                let _ = notify.send(());
+            }
+        })
+        .detach();
+        Self {
+            connection,
+            updater,
+            closed,
+            preview,
+            window: None,
+            snapshot: None,
+            resume: Resume::default(),
+            warning: None,
+        }
+    }
+
+    pub(crate) async fn suspend(&mut self, cx: &mut AsyncApp) -> Result<(), String> {
+        self.window = None;
+        cx.update(|cx| cx.request_windowing(WindowingRequest::Headless))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn show(
+        &mut self,
+        cx: &mut AsyncApp,
+        hidden: bool,
+    ) -> Result<WindowHandle<Meridian>, String> {
+        if let Some(handle) = self.window {
+            if !hidden {
+                let _ = handle.update(cx, |_, window, _| {
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                });
+            }
+            return Ok(handle);
+        }
+        if cx.update(|cx| cx.graphical_environment().is_none()) {
+            let request = WindowingRequest::Windowed(GraphicalEnvironment::detect());
+            cx.update(|cx| cx.request_windowing(request))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let preview = self.preview;
+        let mut options = cx.update(|cx| window_options(cx, preview));
+        options.show = !hidden;
+        options.focus = !hidden;
+        if !self.resume.appearance.get().mica {
+            options.window_background = WindowBackgroundAppearance::Opaque;
+        }
+        let client = self.connection.client.clone();
+        let metrics = self.connection.metrics.clone();
+        let resume = self.resume.clone();
+        let handle = cx
+            .update(|cx| {
+                cx.open_window(options, move |window, cx| {
+                    cx.new(|cx| Meridian::new(client, metrics, resume, preview, window, cx))
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        self.window = Some(handle);
+        handle
+            .update(cx, |view, window, cx| {
+                if let Some(snapshot) = &self.snapshot {
+                    view.event(Event::Snapshot(Box::new(snapshot.clone())), window, cx);
+                }
+                if let Some(message) = self.warning.take() {
+                    view.event(Event::Warning(message), window, cx);
+                }
+                if !hidden && !preview && !window.is_window_active() {
+                    window.activate_window();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if !preview {
+            self.connection.client.send(Command::Observe);
+        }
+        Ok(handle)
+    }
+
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) async fn seed(&mut self, cx: &mut AsyncApp) -> Result<(), String> {
+        let first = self
+            .connection
+            .events
+            .recv()
+            .await
+            .ok_or("missing fixture")?;
+        assert!(matches!(first, Event::Snapshot(_)));
+        self.receive(first, cx);
+        self.resume.appearance.set(Appearance {
+            motion: false,
+            ..Default::default()
+        });
+        Ok(())
+    }
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) async fn verify_closed(&mut self, cx: &mut AsyncApp) -> Result<(), String> {
+        use mihomo_backend::config::RoutingMode;
+        self.closed.try_recv().map_err(|e| e.to_string())?;
+        assert_eq!(
+            self.connection.client.current_scope(),
+            TelemetryScope::default()
+        );
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        self.suspend(cx).await?;
+        assert!(cx.update(|cx| cx.graphical_environment().is_none()));
+        // Exercise the real foreground wake path without Shell or a live backend.
+        let initial = summary(self.snapshot.as_ref().ok_or("missing snapshot")?);
+        for action in [
+            TrayAction::Tun(!initial.tun),
+            TrayAction::Tun(initial.tun),
+            TrayAction::Proxy(!initial.proxy),
+            TrayAction::Proxy(initial.proxy),
+            TrayAction::Route(RoutingMode::Direct),
+            TrayAction::Route(initial.mode),
+        ] {
+            self.apply(action, cx);
+            assert!(self.resume.busy.get());
+            while self.resume.busy.get() {
+                let event = self
+                    .connection
+                    .events
+                    .recv()
+                    .await
+                    .ok_or("missing tray response")?;
+                assert!(!matches!(event, Event::Done(Err(_))));
+                self.receive(event, cx);
+            }
+            let updated = summary(self.snapshot.as_ref().ok_or("missing tray snapshot")?);
+            match action {
+                TrayAction::Tun(value) => assert_eq!(updated.tun, value),
+                TrayAction::Proxy(value) => assert_eq!(updated.proxy, value),
+                TrayAction::Route(mode) => assert_eq!(updated.mode, mode),
+                _ => return Err("unexpected tray action".into()),
+            }
+        }
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) async fn forward_events(mut self, cx: &mut AsyncApp) {
+        while let Some(event) = self.connection.events.recv().await {
+            self.receive(event, cx);
+        }
+    }
+
+    fn receive(&mut self, event: Event, cx: &mut AsyncApp) {
+        match &event {
+            Event::Snapshot(snapshot) => {
+                if let Some(updater) = &self.updater {
+                    updater.update(summary(snapshot));
+                }
+                self.snapshot = Some((**snapshot).clone());
+            }
+            Event::Initial(prefs) => self.resume.appearance.set(*prefs),
+            Event::Done(_) => self.resume.busy.set(false),
+            _ => {}
+        }
+        if let Some(handle) = self.window {
+            let _ = handle.update(cx, |view, window, cx| view.event(event, window, cx));
+        } else if let Event::Warning(error) | Event::Done(Err(error)) | Event::Saved(Err(error)) =
+            event
+        {
+            self.warning = Some(error);
+        }
+    }
+
+    fn apply(&self, action: TrayAction, cx: &mut AsyncApp) {
+        if self.resume.busy.get() {
+            return;
+        }
+        let command = match action {
+            TrayAction::Proxy(enabled) => Command::SetSystemProxy(enabled),
+            TrayAction::Tun(enabled) => Command::Update(Edit::Tun(enabled)),
+            TrayAction::Route(mode) => Command::SetRoutingMode(mode),
+            TrayAction::Show | TrayAction::Exit | TrayAction::Registered(_) => return,
+        };
+        if let Some(handle) = self.window {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch(Action::Refresh, command, cx);
+                cx.notify();
+            });
+        } else if self.connection.client.send(command) {
+            self.resume.busy.set(true);
+        }
+    }
+
+    async fn run(
+        &mut self,
+        mut actions: mpsc::UnboundedReceiver<TrayAction>,
+        silent: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        if !silent {
+            self.show(cx, false).await?;
+        }
+        let mut resident = self.updater.is_some();
+        let mut deferred = std::collections::VecDeque::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.closed.recv() => {
+                    if !resident { break; }
+                    self.suspend(cx).await?;
+                }
+                action = actions.recv(), if self.updater.is_some() => match action {
+                    Some(TrayAction::Exit) => break,
+                    Some(TrayAction::Registered(true)) => resident = true,
+                    Some(TrayAction::Registered(false)) | None => {
+                        // Never strand an invisible instance without a working icon.
+                        resident = false;
+                        if action.is_none() { self.updater = None; }
+                        self.show(cx, false).await?;
+                        self.receive(Event::Warning("托盘不可用，关闭窗口将退出 Meridian"), cx);
+                    }
+                    Some(TrayAction::Show) => { self.show(cx, false).await?; }
+                    Some(change) if self.resume.busy.get() => deferred.push_back(change),
+                    Some(change) => self.apply(change, cx),
+
+                },
+                event = self.connection.events.recv() => {
+                    let event = event.ok_or("backend event channel closed")?;
+                    self.receive(event, cx);
+                    if !self.resume.busy.get() && let Some(change) = deferred.pop_front() {
+                        self.apply(change, cx);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn launch(
+    cx: &mut App,
+    mut connection: Connection,
+    updater: Option<Updater>,
+    actions: mpsc::UnboundedReceiver<TrayAction>,
+    silent: bool,
+    failed: Rc<Cell<bool>>,
+) {
+    let preview = updater.is_none();
+    let mut recovery = connection.recovery.take();
+    let mut desktop = Desktop::new(cx, connection, updater, preview);
+    // WindowsPlatform may exit the process inside WM_ENDSESSION. Run this
+    // synchronously before returning the future, even with no open window.
+    let emergency = cx.on_app_quit(move |_| {
+        if let Some(recover) = recovery.as_mut().and_then(|rx| rx.try_recv().ok()) {
+            recover();
+        }
+        std::future::ready(())
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = desktop.run(actions, silent, cx).await {
+            failed.set(true);
+            eprintln!("Meridian: {error}");
+        }
+        drop(emergency);
+        desktop.connection.client.suspend();
+        if let Some(handle) = desktop.window {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Options,
+        bridge::{BackendBridge, State, Stream},
+    };
+    use clap::Parser;
+    use mihomo_backend::config::RoutingMode;
+
+    #[test]
+    fn startup_arguments_keep_preview_independent() {
+        let opts = Options::try_parse_from(["app", "--silent"]).unwrap();
+        assert!(opts.silent && !opts.preview);
+        assert!(
+            Options::try_parse_from(["app", "--preview"])
+                .unwrap()
+                .preview
+        );
+        assert!(Options::try_parse_from(["app", "--preview", "--silent"]).is_err());
+    }
+
+    #[test]
+    fn confirmed_state_drives_the_menu_and_endpoint() {
+        let mut snapshot = Snapshot::empty(State::Stopped);
+        assert_eq!(summary(&snapshot).tooltip, "Meridian · 内核已停止");
+        snapshot.state = State::Running;
+        snapshot.port = Some(7890);
+        snapshot.settings.runtime.tun.enable = true;
+        snapshot.settings.runtime.mode = RoutingMode::Global;
+        snapshot.settings.system_proxy_enabled = true;
+        let projected = summary(&snapshot);
+        assert_eq!(projected.tooltip, "Meridian · 已连接 (127.0.0.1:7890)");
+        assert!(!projected.proxy && projected.tun);
+        assert_eq!(projected.mode, RoutingMode::Global);
+    }
+
+    #[test]
+    fn suspension_discards_transient_ui_but_keeps_navigation_and_appearance() {
+        let (bridge, connection) = BackendBridge::start(Options {
+            preview: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let memory = Resume::default();
+        memory.page.set(Page::Rules);
+        memory.appearance.set(Appearance {
+            mica: false,
+            grain: false,
+            motion: true,
+        });
+        connection.client.scope(TelemetryScope {
+            stream: Stream::Connections,
+            visible: true,
+            ..Default::default()
+        });
+        connection.client.suspend();
+        assert_eq!(connection.client.current_scope(), TelemetryScope::default());
+        let restored = memory.restore(true, true);
+        assert_eq!(restored.page, Page::Rules);
+        assert_eq!(restored.appearance, memory.appearance.get());
+        assert!(restored.outgoing.is_none());
+        bridge.shutdown().unwrap();
+    }
+}
