@@ -9,7 +9,10 @@ pub(super) struct Buffer {
     pub(super) head: usize,
     pub(super) multiline: bool,
     pub(super) lines: Vec<usize>,
-    pub(super) history: History,
+    history: History,
+    preedit: Option<Change>,
+    pub(super) dirty: bool,
+    pub(super) revision: u64,
     pub(super) preferred: Option<usize>,
     pub(super) mark: Option<Range<usize>>,
 }
@@ -21,38 +24,50 @@ struct Change {
     selection: (usize, usize),
 }
 #[derive(Default)]
-pub(super) struct History {
+struct History {
     undo: std::collections::VecDeque<Change>,
     redo: Vec<Change>,
+    bytes: usize,
 }
 impl History {
     fn record(&mut self, c: Change) {
         self.redo.clear();
+        self.bytes += c.old.len() + c.new.len();
         self.undo.push_back(c);
         while self.undo.len() > 256
-            || self.undo.len() > 1
-                && self
-                    .undo
-                    .iter()
-                    .map(|c| c.old.len() + c.new.len())
-                    .sum::<usize>()
-                    > mihomo_backend::MAX_CONFIG_BYTES
+            || self.undo.len() > 1 && self.bytes > mihomo_backend::MAX_CONFIG_BYTES
         {
-            self.undo.pop_front();
+            if let Some(first) = self.undo.pop_front() {
+                self.bytes -= first.old.len() + first.new.len();
+            }
         }
     }
 }
-fn offset(text: &str, units: usize) -> usize {
+fn offset(text: &str, units: usize) -> (usize, usize) {
     let mut n = 0;
     for (i, c) in text.char_indices() {
         if n >= units {
-            return i;
+            return (i, n);
         }
         n += c.len_utf16();
     }
-    text.len()
+    (text.len(), n)
 }
 impl Buffer {
+    pub(super) fn new(text: String, multiline: bool) -> Self {
+        let mut buffer = Self {
+            text,
+            multiline,
+            ..Default::default()
+        };
+        buffer.reindex();
+        buffer
+    }
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.reindex();
+    }
+
     pub(super) fn reindex(&mut self) {
         self.preferred = None;
         if self.multiline {
@@ -110,57 +125,70 @@ impl Buffer {
         let end = self
             .span(self.line(r.end.saturating_sub(usize::from(!r.is_empty()))))
             .end;
-        let adjusted = self.text[start..end]
-            .split('\n')
-            .map(|line| {
-                if out {
+        let mut adjusted = String::with_capacity(end - start);
+        for (i, line) in self.text[start..end].split('\n').enumerate() {
+            if i > 0 {
+                adjusted.push('\n');
+            }
+            if out {
+                adjusted.push_str(
                     line.strip_prefix("  ")
                         .or_else(|| line.strip_prefix(' '))
-                        .unwrap_or(line)
-                        .to_owned()
-                } else {
-                    format!("  {line}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.replace(Some(self.utf16(start..end)), &adjusted, false, None);
+                        .unwrap_or(line),
+                );
+            } else {
+                adjusted.push_str("  ");
+                adjusted.push_str(line);
+            }
+        }
+        if self.text[start..end] == adjusted {
+            return;
+        }
+        let removed = (end - start).saturating_sub(adjusted.len());
+        self.splice(start..end, adjusted, false, None);
         if r.is_empty() {
-            self.select(
-                r.start
-                    .saturating_sub((end - start).saturating_sub(adjusted.len()))
-                    .max(start),
-                false,
-            );
+            self.select(r.start.saturating_sub(removed).max(start), false);
         } else {
             self.anchor = start;
         }
     }
     pub(super) fn undo(&mut self, redo: bool) {
         if redo {
-            if let Some(c) = self.history.redo.pop() {
-                self.text
-                    .replace_range(c.start..c.start + c.old.len(), &c.new);
-                self.select(c.start + c.new.len(), false);
-                self.history.undo.push_back(c);
-            }
-        } else if let Some(c) = self.history.undo.pop_back() {
+            let Some(c) = self.history.redo.pop() else {
+                return;
+            };
+            self.text
+                .replace_range(c.start..c.start + c.old.len(), &c.new);
+            self.select(c.start + c.new.len(), false);
+            self.history.bytes += c.old.len() + c.new.len();
+            self.history.undo.push_back(c);
+        } else {
+            let Some(c) = self.history.undo.pop_back() else {
+                return;
+            };
             self.text
                 .replace_range(c.start..c.start + c.new.len(), &c.old);
             (self.anchor, self.head) = c.selection;
+            self.history.bytes -= c.old.len() + c.new.len();
             self.history.redo.push(c);
         }
-        self.mark = None;
-        self.reindex();
+        self.dirty = true;
+        self.changed();
     }
     pub(super) fn selection(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
     pub(super) fn bytes(&self, r: Range<usize>) -> Range<usize> {
-        offset(&self.text, r.start)..offset(&self.text, r.end.max(r.start))
+        self.resolve(r).0
+    }
+    pub(super) fn resolve(&self, r: Range<usize>) -> (Range<usize>, Range<usize>) {
+        let (start, units) = offset(&self.text, r.start);
+        let (len, count) = offset(&self.text[start..], r.end.saturating_sub(units));
+        (start..start + len, units..units + count)
     }
     pub(super) fn utf16(&self, r: Range<usize>) -> Range<usize> {
-        self.text[..r.start].encode_utf16().count()..self.text[..r.end].encode_utf16().count()
+        let start = self.text[..r.start].encode_utf16().count();
+        start..start + self.text[r].encode_utf16().count()
     }
     pub(super) fn select(&mut self, index: usize, extend: bool) {
         self.preferred = None;
@@ -178,39 +206,81 @@ impl Buffer {
         composing: bool,
         within: Option<Range<usize>>,
     ) {
-        let range_missing = range.is_none();
+        // Windows may finish composition with an empty result or preedit.
+        // A click may already have committed the mark and selected other text.
+        if range.is_none() && text.is_empty() && self.mark.is_none() {
+            return;
+        }
         let r = range
             .map(|r| self.bytes(r))
             .or_else(|| self.mark.clone())
             .unwrap_or_else(|| self.selection());
-        let start = r.start;
         let value = if self.multiline {
             text.replace("\r\n", "\n").replace('\r', "\n")
         } else {
             text.replace(['\n', '\r', '\t'], " ")
         };
-        if self.multiline {
-            if self.mark.is_some()
-                && range_missing
-                && let Some(last) = self.history.undo.back_mut()
-            {
-                last.new.clone_from(&value);
-            } else {
-                self.history.record(Change {
-                    start,
-                    old: self.text[r.clone()].to_string(),
-                    new: value.clone(),
-                    selection: (self.anchor, self.head),
-                });
+        self.splice(r, value, composing, within);
+    }
+
+    // Preedit is one tentative change. Only a commit can discard redo.
+    pub(super) fn unmark(&mut self) {
+        self.mark = None;
+        if let Some(change) = self.preedit.take()
+            && change.old != change.new
+        {
+            self.dirty = true;
+            if self.multiline {
+                self.history.record(change);
             }
         }
+    }
+
+    fn splice(
+        &mut self,
+        r: Range<usize>,
+        value: String,
+        composing: bool,
+        within: Option<Range<usize>>,
+    ) {
+        if self.mark.as_ref() != Some(&r) {
+            self.unmark();
+        }
+        let start = r.start;
+        if value.is_empty()
+            && let Some(change) = self.preedit.take()
+        {
+            self.mark = None;
+            self.text.replace_range(r, &change.old);
+            (self.anchor, self.head) = change.selection;
+            self.changed();
+            return;
+        }
         let end = start + value.len();
-        self.text.replace_range(r, &value);
-        self.reindex();
-        self.mark = (composing && !value.is_empty()).then_some(start..end);
+        let changed = self.text[r.clone()] != value;
+        if changed || composing {
+            let change = self.preedit.get_or_insert_with(|| Change {
+                start,
+                old: self.text[r.clone()].to_owned(),
+                new: String::new(),
+                selection: (self.anchor, self.head),
+            });
+            change.new = value;
+            if changed {
+                self.text.replace_range(r, &change.new);
+                self.changed();
+            }
+        }
+        if composing && start != end {
+            self.mark = Some(start..end);
+        } else {
+            self.unmark();
+        }
         if let Some(pos) = within {
-            self.anchor = start + offset(&value, pos.start);
-            self.head = start + offset(&value, pos.end);
+            let inserted = &self.text[start..end];
+            let (anchor, units) = offset(inserted, pos.start);
+            self.anchor = start + anchor;
+            self.head = self.anchor + offset(&inserted[anchor..], pos.end.saturating_sub(units)).0;
         } else {
             self.select(end, false);
         }
@@ -246,10 +316,15 @@ impl Buffer {
         self.select(pos, extend);
     }
     pub(super) fn delete(&mut self, right: bool, word: bool) {
+        let head = self.head;
         if self.selection().is_empty() {
             self.step(right, true, word);
         }
-        self.replace(None, "", false, None);
+        let range = self.selection();
+        self.head = head;
+        if !range.is_empty() {
+            self.splice(range, String::new(), false, None);
+        }
     }
 }
 #[cfg(test)]
@@ -289,8 +364,57 @@ mod tests {
         b.replace(Some(0..1), "😀", true, Some(99..99));
         assert_eq!(b.head, 4);
         b.replace(None, "", true, None);
-        assert_eq!(b.text, "子");
+        assert_eq!(b.text, "例子");
         assert_eq!(b.mark, None);
+        b.select(3, false);
+        b.select(6, true);
+        b.replace(None, "", true, None);
+        b.replace(None, "", false, None);
+        assert_eq!(&b.text[b.selection()], "子");
+    }
+    #[test]
+    fn no_ops_and_canceled_preedit_preserve_redo_and_sync() {
+        let mut b = Buffer::new("abc".into(), true);
+        b.undo(false);
+        b.undo(true);
+        b.indent(true);
+        b.delete(false, false);
+        b.select(3, false);
+        b.delete(true, false);
+        assert!(!b.dirty);
+        assert!(b.history.undo.is_empty());
+        b.replace(None, "d", false, None);
+        b.undo(false);
+        b.dirty = false;
+        b.replace(None, "zh", true, None);
+        b.replace(None, "中", true, None);
+        b.replace(None, "", false, None);
+        assert_eq!(b.text, "abc");
+        assert!(!b.dirty);
+        b.undo(true);
+        assert_eq!(b.text, "abcd");
+    }
+    #[test]
+    fn undo_delete_restores_a_caret_and_not_a_synthetic_selection() {
+        let mut b = Buffer::new("a😀b".into(), true);
+        b.select(5, false);
+        b.delete(false, false);
+        assert_eq!(b.text, "ab");
+        b.undo(false);
+        assert_eq!(b.selection(), 5..5);
+        assert_eq!(b.resolve(2..99), (5..6, 3..4));
+    }
+    #[test]
+    fn unmark_commits_once_and_keeps_utf16_offsets_aligned() {
+        let mut b = Buffer::new("😀".into(), true);
+        assert_eq!(b.bytes(1..2), 4..4);
+        b.replace(Some(2..2), "n", true, None);
+        b.replace(None, "你", true, None);
+        b.unmark();
+        assert!(b.mark.is_none() && b.dirty);
+        b.undo(false);
+        assert_eq!(b.text, "😀");
+        assert!(b.history.undo.is_empty());
     }
     #[test]
     fn multiline_auto_indent_tab_vertical_and_undo_redo() {

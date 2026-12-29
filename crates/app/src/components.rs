@@ -10,12 +10,35 @@ use gpui::{
     point, prelude::*, px, rgb, rgba, size,
 };
 
+pub(crate) fn focus_ring(
+    radius: f32,
+) -> impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement {
+    move |style| {
+        style.rounded(px(radius)).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), rgb(INK).alpha(0.36).into()).spread_radius(px(1.5)),
+        ])
+    }
+}
+
 pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
 pub(crate) fn column() -> Div {
     div().flex().flex_col()
 }
+pub(crate) fn badge(text: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .rounded_full()
+        .px(px(10.))
+        .py(px(2.))
+        .flex_none()
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .bg(rgb(INK).alpha(0.06))
+        .text_color(rgb(INK))
+        .child(text.into())
+}
+
 pub(crate) fn divider() -> Div {
     div().h(px(1.)).w_full().flex_none().bg(rgba(LINE))
 }
@@ -70,12 +93,7 @@ impl Ui<'_, '_> {
             .role(Role::Button)
             .aria_label(label)
             .accessibility_id(id)
-            .focus_visible(|s| {
-                s.rounded(px(9.)).shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgb(INK).alpha(0.36).into())
-                        .spread_radius(px(1.5)),
-                ])
-            })
+            .focus_visible(focus_ring(9.))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.model.feedback(Key::Hover(id, scope), *over);
@@ -235,7 +253,9 @@ impl ToggleSwitch {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                let color = mix(0xd1_d1d6, INK, t).blend(rgb(INK).alpha(hover * 0.13));
+                let color = mix(crate::theme::SWITCH_OFF, INK, t)
+                    .blend(rgb(INK).alpha(hover * 0.13 * (1. - t)))
+                    .blend(rgb(WHITE).alpha(hover * 0.13 * t));
                 window.paint_quad(fill(bounds, color).corner_radii(px(14.)));
                 let thumb = Bounds::new(
                     bounds.origin + point(px(3. + 19. * t), px(3.)),
@@ -244,8 +264,10 @@ impl ToggleSwitch {
                 window.paint_drop_shadows(
                     thumb,
                     Corners::all(px(11.)),
-                    &[BoxShadow::new(px(0.), px(1.), rgba(0x0000_0033).into())
-                        .blur_radius(px(2.5))],
+                    &[
+                        BoxShadow::new(px(0.), px(1.), rgba(crate::theme::THUMB_SHADOW).into())
+                            .blur_radius(px(2.5)),
+                    ],
                 );
                 window.paint_quad(fill(thumb, rgb(WHITE)).corner_radii(px(11.)));
             },
@@ -358,13 +380,17 @@ impl ActionButton {
             Self::Primary => (
                 Surface {
                     elevation: 0.5,
-                    ..Surface::flat(mix(INK, 0x32_3236, (hover / 0.45).min(1.)))
+                    ..Surface::flat(mix(
+                        INK,
+                        crate::theme::PRIMARY_HOVER,
+                        (hover / 0.45).min(1.),
+                    ))
                 },
                 WHITE,
             ),
             Self::Secondary => (
                 Surface {
-                    fill: mix(WHITE, 0xea_eaec, (hover / 0.45).min(1.)).into(),
+                    fill: mix(WHITE, crate::theme::SECONDARY_HOVER, (hover / 0.45).min(1.)).into(),
                     ..Surface::glass(0.38)
                 },
                 GRAPHITE,

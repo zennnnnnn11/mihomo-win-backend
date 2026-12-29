@@ -1,5 +1,5 @@
 //! Opt in on a graphical Windows session. Render only our hidden D3D target.
-//! Set `MERIDIAN_FRAME_DIR` to an existing directory to retain PNGs for review.
+//! Set `MERIDIAN_FRAME_DIR` to an output directory to retain PNGs for review.
 mod drawers;
 mod marks;
 use crate::{
@@ -357,6 +357,9 @@ async fn cycle(
 
 #[test]
 fn preview_frames() {
+    if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
+        std::fs::create_dir_all(dir).unwrap();
+    }
     let complete = Rc::new(Cell::new(false));
     let finished = complete.clone();
     let (bridge, client) = BackendBridge::start(crate::Options {

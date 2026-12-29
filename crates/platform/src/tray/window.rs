@@ -5,18 +5,23 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            HiDpi::{
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
+                SetThreadDpiAwarenessContext,
+            },
             Shell::NIN_SELECT,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, EndMenu, RegisterClassW,
                 RegisterWindowMessageW, UnregisterClassW, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-                WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
-                WS_POPUP,
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE,
+                WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
     core::{PCWSTR, w},
 };
 
+pub(super) const ICON_ID: u16 = 1;
 pub(super) const CALLBACK: u32 = WM_APP + 1;
 pub(super) const CANCEL: u32 = WM_APP + 2;
 const KEY_SELECT: u32 = NIN_SELECT | 1;
@@ -24,9 +29,10 @@ const KEY_SELECT: u32 = NIN_SELECT | 1;
 // One top-level window per worker. No application pointer crosses the ABI.
 // Defer Shell and menu work until after DispatchMessage, including reentrant sends.
 thread_local! {
-    static RESTART:Cell<u32>=const {Cell::new(0)};
-    static RESET:Cell<bool>=const {Cell::new(false)};
-    static CLICK:Cell<Option<Click>>=const {Cell::new(None)};
+    static RESTART: Cell<u32> = const { Cell::new(0) };
+    static RESET: Cell<bool> = const { Cell::new(false) };
+    static RESCALE: Cell<bool> = const { Cell::new(false) };
+    static CLICK: Cell<Option<Click>> = const { Cell::new(None) };
 }
 
 pub(super) enum Click {
@@ -40,13 +46,19 @@ pub(super) fn restarted() -> bool {
     RESET.take()
 }
 
+pub(super) fn rescale() -> bool {
+    RESCALE.take()
+}
+
 fn clicked(wparam: WPARAM, lparam: LPARAM) {
     let [lo, hi, id_low, id_high, ..] = lparam.0.to_le_bytes();
     let msg = u32::from(u16::from_le_bytes([lo, hi]));
     let icon_id = u16::from_le_bytes([id_low, id_high]);
-    match msg {
-        NIN_SELECT | KEY_SELECT | WM_LBUTTONUP | WM_LBUTTONDBLCLK => CLICK.set(Some(Click::Open)),
-        WM_CONTEXTMENU => {
+    // V4 can report both button-up and selection for one gesture. Legacy
+    // callbacks put the icon ID in wParam and have no high word in lParam.
+    match (icon_id, msg) {
+        (ICON_ID, NIN_SELECT | KEY_SELECT) => CLICK.set(Some(Click::Open)),
+        (ICON_ID, WM_CONTEXTMENU) => {
             let [x_low, x_high, y_low, y_high, ..] = wparam.0.to_le_bytes();
             let x = i32::from(i16::from_le_bytes([x_low, x_high]));
             let y = i32::from(i16::from_le_bytes([y_low, y_high]));
@@ -54,11 +66,8 @@ fn clicked(wparam: WPARAM, lparam: LPARAM) {
                 ((x, y) != (-1, -1)).then_some(POINT { x, y }),
             )));
         }
-        // Legacy callback layout has only the event in lParam. Version 4 also
-        // puts the icon ID in HIWORD and supplies WM_CONTEXTMENU separately.
-        WM_RBUTTONUP if icon_id == 0 => {
-            CLICK.set(Some(Click::Menu(None)));
-        }
+        (0, WM_LBUTTONUP) if wparam.0 == usize::from(ICON_ID) => CLICK.set(Some(Click::Open)),
+        (0, WM_RBUTTONUP) if wparam.0 == usize::from(ICON_ID) => CLICK.set(Some(Click::Menu(None))),
         _ => {}
     }
 }
@@ -69,6 +78,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             CANCEL => {
                 // SAFETY: Cancels only this thread's current modal menu.
                 let _ = unsafe { EndMenu() };
+            }
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                RESCALE.set(true);
+                // SAFETY: Forward the original broadcast without retaining its pointers.
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             }
             CALLBACK => clicked(wp, lp),
             value if value != 0 && value == RESTART.get() => RESET.set(true),
@@ -101,9 +115,23 @@ pub(super) struct Window {
     _class: Class,
 }
 impl Window {
+    pub(super) fn dpi(&self) -> u32 {
+        // SAFETY: Owned, live per-monitor-aware window on the primary display.
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        if dpi == 0 { 96 } else { dpi }
+    }
+
     pub(super) fn new(name: Vec<u16>) -> Result<Self> {
         if name.last() != Some(&0) {
             return Err(crate::Error::Invalid("tray window class"));
+        }
+        // SAFETY: Dedicated owner thread, before creating any HWND. The context
+        // lasts for this thread's lifetime and does not change GPUI's awareness.
+        if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+            .0
+            .is_null()
+        {
+            return Err(std::io::Error::last_os_error().into());
         }
         // SAFETY: Static terminated literal names Explorer's registered broadcast.
         let restart = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -166,7 +194,9 @@ mod tests {
             clicked(WPARAM(0x0014_fff6), LPARAM(packed));
             take_click()
         };
-        for event in [WM_LBUTTONUP, WM_LBUTTONDBLCLK, NIN_SELECT, KEY_SELECT] {
+        assert!(notify(WM_LBUTTONUP).is_none());
+        assert!(notify(windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDBLCLK).is_none());
+        for event in [NIN_SELECT, KEY_SELECT] {
             assert!(matches!(notify(event), Some(Click::Open)));
         }
         assert!(matches!(
@@ -174,6 +204,8 @@ mod tests {
             Some(Click::Menu(Some(POINT { x: -10, y: 20 })))
         ));
         assert!(notify(WM_RBUTTONUP).is_none());
+        clicked(WPARAM(1), LPARAM(isize::try_from(WM_LBUTTONUP).unwrap()));
+        assert!(matches!(take_click(), Some(Click::Open)));
         clicked(WPARAM(1), LPARAM(isize::try_from(WM_RBUTTONUP).unwrap()));
         assert!(matches!(take_click(), Some(Click::Menu(None))));
     }

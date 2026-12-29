@@ -309,6 +309,13 @@ impl Service for Live<'_> {
         }
         result
     }
+    fn catalogues(&self) -> Option<super::Catalogues> {
+        Some(super::Catalogues {
+            providers: self.providers.clone(),
+            nodes: self.catalog.nodes.clone(),
+            rules: self.rules.clone(),
+        })
+    }
     fn next_due(&self) -> Option<u64> {
         self.catalog.schedule.next
     }

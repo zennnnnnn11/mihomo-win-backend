@@ -1,0 +1,104 @@
+//! Decimal network units and local desktop time.
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+fn amount(bytes: u64) -> (u128, &'static str) {
+    let mut divisor = 1;
+    let mut units = ["B", "KB", "MB", "GB", "TB", "PB"].into_iter();
+    loop {
+        let tenths = (u128::from(bytes) * 10 + divisor / 2) / divisor;
+        let Some(unit) = units.next() else {
+            return (tenths, "EB");
+        };
+        if tenths < 10_000 {
+            return (tenths, unit);
+        }
+        divisor *= 1000;
+    }
+}
+
+fn quantity(tenths: u128, unit: &str) -> String {
+    if unit == "B" {
+        format!("{} B", tenths / 10)
+    } else {
+        format!("{}.{} {unit}", tenths / 10, tenths % 10)
+    }
+}
+
+pub(crate) fn bytes(value: u64) -> String {
+    let (tenths, unit) = amount(value);
+    quantity(tenths, unit)
+}
+
+pub(crate) fn quota(used: u64, total: u64) -> (String, String) {
+    let (n, unit) = amount(used);
+    let (limit, scale) = amount(total);
+    let left = if unit != scale || total == 0 {
+        quantity(n, unit)
+    } else if unit == "B" {
+        (n / 10).to_string()
+    } else {
+        format!("{}.{}", n / 10, n % 10)
+    };
+    let right = if total == 0 {
+        "—".into()
+    } else if limit % 10 == 0 {
+        format!("{} {scale}", limit / 10)
+    } else {
+        quantity(limit, scale)
+    };
+    (left, right)
+}
+
+fn local(value: OffsetDateTime) -> Option<OffsetDateTime> {
+    let utc = value.checked_to_offset(UtcOffset::UTC)?;
+    utc.checked_to_offset(UtcOffset::local_offset_at(utc).unwrap_or(UtcOffset::UTC))
+}
+fn unix(seconds: u64) -> Option<OffsetDateTime> {
+    local(OffsetDateTime::from_unix_timestamp(seconds.try_into().ok()?).ok()?)
+}
+fn day(t: OffsetDateTime) -> String {
+    format!("{:04}.{:02}.{:02}", t.year(), u8::from(t.month()), t.day())
+}
+pub(crate) fn date(seconds: u64) -> String {
+    unix(seconds).map_or_else(|| "—".into(), day)
+}
+pub(crate) fn timestamp(ms: u64) -> String {
+    unix(ms / 1000).map_or_else(
+        || "—".into(),
+        |t| format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second()),
+    )
+}
+pub(crate) fn updated(timestamp: Option<&str>) -> String {
+    timestamp
+        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+        .and_then(local)
+        .map_or_else(
+            || "暂无更新时间".into(),
+            |t| format!("更新于 {}  {:02}:{:02}", day(t), t.hour(), t.minute()),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn decimal_units_roll_after_rounding() {
+        assert_eq!(bytes(999), "999 B");
+        assert_eq!(bytes(999_949), "999.9 KB");
+        assert_eq!(bytes(999_950), "1.0 MB");
+        assert_eq!(bytes(999_999_999), "1.0 GB");
+        assert_eq!(bytes(u64::MAX), "18.4 EB");
+        assert_eq!(
+            quota(12_300_000, 1_000_000_000),
+            ("12.3 MB".into(), "1 GB".into())
+        );
+        assert_eq!(quota(765, 0), ("765 B".into(), "—".into()));
+    }
+    #[test]
+    fn equivalent_instants_share_a_desktop_date() {
+        let text = updated(Some("2024-01-01T00:30:00+08:00"));
+        assert_eq!(text, updated(Some("2023-12-31T16:30:00Z")));
+        assert!(text.contains(&date(1_704_040_200)));
+        assert_eq!(date(u64::MAX), "—");
+    }
+}

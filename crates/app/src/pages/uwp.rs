@@ -1,62 +1,55 @@
 use crate::{
-    components::{ToggleSwitch, Ui, column, row},
+    components::{ToggleSwitch, Ui, row},
     model::{Action, Setting},
-    theme::{LINE, MUTED},
+    theme::LINE,
 };
-use gpui::{Div, Role, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, Role, div, prelude::*, px, rgba};
+fn app_row(ui: &Ui<'_, '_>, position: usize) -> Div {
+    let model = ui.model;
+    let Some(&index) = model.desk.apps.get(position) else {
+        return div();
+    };
+    let Some(app) = model
+        .snapshot
+        .apps
+        .as_ref()
+        .and_then(|apps| apps.get(index))
+    else {
+        return div();
+    };
+    let setting = Setting::Uwp(app.id);
+    row().border_b_1().border_color(rgba(LINE)).child(
+        ui.button_in("uwp", index, "回环豁免", Action::Toggle(setting))
+            .role(Role::Switch)
+            .aria_label(app.name.clone())
+            .aria_toggled(app.exempt.into())
+            .w_full()
+            .h(px(51.))
+            .px(px(2.))
+            .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
+            .child(ToggleSwitch::track(
+                model.switch_value(setting, app.exempt),
+                ui.highlight_in("uwp", index),
+            )),
+    )
+}
+
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
-    let query = ui.fields.search.read(ui.cx).text().trim().to_lowercase();
-    let id = gpui::SharedString::from(format!("uwp-list-{query}"));
-    ui.scroll.uwp.identify(&id);
-    let mut list = column()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .map(|el| ui.scroll.uwp.panel(ui, el, crate::scroll::Axis::Vertical));
-    let mut count = 0;
-    if let Some(apps) = &ui.model.snapshot.apps {
-        for (i, app) in apps
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.name.to_lowercase().contains(&query))
-        {
-            count += 1;
-            let setting = Setting::Uwp(app.id);
-            list = list.child(
-                row()
-                    .id(("uwp", i))
-                    .tab_index(0)
-                    .role(Role::Switch)
-                    .aria_label(app.name.clone())
-                    .aria_toggled(app.exempt.into())
-                    .cursor_pointer()
-                    .h(px(52.))
-                    .flex_none()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(rgba(LINE))
-                    .focus_visible(|s| s.bg(rgba(crate::theme::LINE)))
-                    .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
-                    .child(ToggleSwitch::track(
-                        ui.model.switch_value(setting, app.exempt),
-                        0.,
-                    ))
-                    .on_click(ui.cx.listener(move |this, _, w, cx| {
-                        this.activate(Action::Toggle(setting), w, cx);
-                    })),
-            );
-        }
-    }
-    if count == 0 {
-        list = list.child(div().mt(px(18.)).text_color(rgb(MUTED)).child(
-            if ui.model.pending.is_some() {
-                "正在读取应用…"
-            } else {
-                "没有可显示的应用"
-            },
-        ));
-    }
+    let desk = &ui.model.desk;
+    let empty = if ui.model.pending == Some(Action::Drawer(true)) {
+        "正在读取应用…"
+    } else {
+        "没有可显示的应用"
+    };
     super::panel(ui, 430., "回环豁免")
         .child(ui.fields.search.clone())
-        .child(list)
+        .child(super::table(
+            ui,
+            &ui.scroll.uwp,
+            format!("uwp-{}", desk.app_query),
+            desk.apps.len(),
+            52.,
+            empty,
+            app_row,
+        ))
 }

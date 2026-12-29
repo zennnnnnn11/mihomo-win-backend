@@ -115,9 +115,14 @@ impl Surface {
     }
 
     pub(crate) fn paint(self, bounds: Bounds<Pixels>, requested: f32, window: &mut Window) {
+        if bounds.is_empty()
+            || (self.fill.is_transparent() && self.edge.a == 0. && self.elevation == 0.)
+        {
+            return;
+        }
         let r = radius(bounds, requested);
         if r <= 0. {
-            if !bounds.is_empty() {
+            if !self.fill.is_transparent() {
                 window.paint_quad(fill(bounds, self.fill));
             }
             return;
@@ -138,13 +143,15 @@ impl Surface {
                 &[shadow(6., 12., -3., 0.09), shadow(1.5, 3., -0.5, 0.065)],
             );
         }
-        let mut path = PathBuilder::fill();
-        trace(&mut path, bounds, r);
-        let Ok(outline) = path.build() else {
-            window.paint_quad(fill(bounds, self.fill));
-            return;
-        };
-        window.paint_path(outline, self.fill);
+        if !self.fill.is_transparent() {
+            let mut path = PathBuilder::fill();
+            trace(&mut path, bounds, r);
+            if let Ok(outline) = path.build() {
+                window.paint_path(outline, self.fill);
+            } else {
+                window.paint_quad(fill(bounds, self.fill));
+            }
+        }
         let hair = 1. / window.scale_factor();
         let inset = 0.5 * hair;
         if self.edge.a > 0. && r > inset {

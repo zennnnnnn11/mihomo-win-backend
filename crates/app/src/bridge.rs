@@ -287,7 +287,24 @@ pub(crate) enum Background {
     RefreshDue,
 }
 
+// Controller-only commands replace these shared indexes without reading or
+// cloning profile documents, registry settings or the firewall snapshot.
+#[derive(Clone)]
+pub(crate) struct Catalogues {
+    pub(crate) providers: providers::Providers,
+    pub(crate) nodes: Arc<catalog::Nodes>,
+    pub(crate) rules: Arc<Vec<Rule>>,
+}
+impl Catalogues {
+    pub(crate) fn apply(self, snapshot: &mut Snapshot) {
+        snapshot.nodes = self.nodes;
+        snapshot.rules = self.rules;
+        snapshot.providers = self.providers;
+    }
+}
+
 pub(crate) enum Event {
+    Catalogues(Catalogues),
     ProviderRow(usize),
     Initial(Appearance),
     Background(Background),

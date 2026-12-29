@@ -208,6 +208,14 @@ pub(super) fn search_input(
         }
         handle.update(cx, |view, _, cx| {
             assert_eq!(view.fields.search.read(cx).text(), expected);
+            let desk = &view.model.desk;
+            assert_eq!(desk.app_query, expected);
+            if expected.is_empty() {
+                assert_eq!(desk.apps.len(), 16);
+            } else {
+                assert_eq!(desk.apps, [7]);
+            }
+            assert_eq!(desk.exempt, 3);
         })?;
     }
     Ok(())

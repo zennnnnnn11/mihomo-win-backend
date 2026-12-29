@@ -4,9 +4,9 @@ use windows::Win32::{
         BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
         HBITMAP,
     },
+    UI::HiDpi::GetSystemMetricsForDpi,
     UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
-        SM_CYSMICON,
+        CreateIconIndirect, DestroyIcon, HICON, ICONINFO, SM_CXSMICON, SM_CYSMICON,
     },
 };
 
@@ -45,10 +45,10 @@ impl Drop for Bitmap {
 
 pub(super) struct Icon(pub(super) HICON);
 impl Icon {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new(dpi: u32) -> Result<Self> {
         let dimension = |metric| -> Result<u16> {
             // SAFETY: Read-only lookup of a small icon dimension.
-            let value = unsafe { GetSystemMetrics(metric) };
+            let value = unsafe { GetSystemMetricsForDpi(metric, dpi) };
             if !(1..=512).contains(&value) {
                 return Err(Error::Invalid("small icon size"));
             }

@@ -2,6 +2,7 @@
 use crate::{
     bridge::{Metrics, Stream},
     model::{AppModel, Page},
+    search::Search,
 };
 use mihomo_backend::{
     config::LogLevel,
@@ -68,28 +69,20 @@ pub(crate) fn includes(level: LogLevel, severity: LogSeverity) -> bool {
         LogLevel::Silent => false,
     }
 }
-fn contains(value: &str, query: &str) -> bool {
-    value.to_lowercase().contains(query)
-}
-fn matches_connection(flow: &Connection, query: &str) -> bool {
-    query.is_empty()
-        || flow
-            .host
-            .as_deref()
-            .is_some_and(|host| contains(host, query))
-        || flow
-            .process
-            .as_deref()
-            .is_some_and(|process| contains(process, query))
-        || flow
-            .destination_ip
-            .is_some_and(|ip| ip.to_string().contains(query))
-        || flow
-            .source
-            .is_some_and(|address| address.to_string().contains(query))
-        || contains(&flow.rule, query)
-        || contains(&flow.rule_payload, query)
-        || flow.chains.iter().any(|name| contains(name, query))
+fn matches_connection(flow: &Connection, query: &mut Search, address: bool) -> bool {
+    query.empty()
+        || flow.host.as_deref().is_some_and(|s| query.matches(s))
+        || flow.process.as_deref().is_some_and(|s| query.matches(s))
+        || query.matches(&flow.rule)
+        || query.matches(&flow.rule_payload)
+        || flow.chains.iter().any(|name| query.matches(name))
+        || address
+            && (flow
+                .destination_ip
+                .is_some_and(|ip| query.formatted(format_args!("{ip}")))
+                || flow
+                    .source
+                    .is_some_and(|addr| query.formatted(format_args!("{addr}"))))
 }
 impl Monitor {
     pub(crate) fn paused(&self) -> bool {
@@ -106,7 +99,8 @@ impl Monitor {
         }
     }
     pub(crate) fn filter_rules(&mut self, rules: &[Rule]) {
-        let query = self.query.trim().to_lowercase();
+        let mut query = Search::new(&self.query);
+        let numeric = query.numeric();
         self.rules.clear();
         self.disabled = 0;
         self.matched_disabled = 0;
@@ -118,11 +112,11 @@ impl Monitor {
             ) {
                 continue;
             }
-            if query.is_empty()
-                || contains(&rule.payload, &query)
-                || contains(&rule.kind, &query)
-                || contains(&rule.target, &query)
-                || format!("#{:04}", rule.index).contains(&query)
+            if query.empty()
+                || query.matches(&rule.payload)
+                || query.matches(&rule.kind)
+                || query.matches(&rule.target)
+                || numeric && query.formatted(format_args!("#{:04}", rule.index))
             {
                 self.matched_disabled += usize::from(rule.disabled);
                 self.rules.push(position);
@@ -155,21 +149,22 @@ impl Monitor {
     }
     pub(crate) fn filter_connections(&mut self, data: &Metrics) {
         self.connections.clear();
-        let query = self.connection_query.trim().to_lowercase();
+        let mut query = Search::new(&self.connection_query);
+        let address = query.address();
         if let Some(flows) = &data.flows {
             self.connections.extend(
                 flows
                     .connections
                     .iter()
                     .enumerate()
-                    .filter(|(_, flow)| matches_connection(flow, &query))
+                    .filter(|(_, flow)| matches_connection(flow, &mut query, address))
                     .map(|(i, _)| i),
             );
         }
     }
     pub(crate) fn filter_logs(&mut self, data: &Metrics) {
         self.logs.clear();
-        let query = self.log_query.trim().to_lowercase();
+        let mut query = Search::new(&self.log_query);
         self.logs.extend(
             data.logs
                 .iter()
@@ -177,7 +172,7 @@ impl Monitor {
                 .rev()
                 .filter(|(_, entry)| {
                     includes(self.level, entry.severity)
-                        && (query.is_empty() || contains(&entry.payload, &query))
+                        && (query.empty() || query.matches(&entry.payload))
                 })
                 .map(|(i, _)| i),
         );

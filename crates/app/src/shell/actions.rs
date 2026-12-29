@@ -165,6 +165,18 @@ impl Meridian {
             },
         })
     }
+    pub(super) fn import_local(&mut self, path: PathBuf, cx: &Context<Self>) {
+        if self.model.pending.is_some() {
+            self.local_file = Some(path);
+            self.report("当前操作完成后将导入所选配置", cx);
+        } else {
+            self.dispatch(
+                Action::Desk(Task::Local),
+                Command::Profile(Box::new(ProfileOp::Local(path))),
+                cx,
+            );
+        }
+    }
     fn local(&mut self, cx: &Context<Self>) {
         if self.model.preview {
             self.dispatch(
@@ -185,14 +197,8 @@ impl Meridian {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(Ok(Some(mut paths))) => {
-                        if let Some(path) = paths.pop()
-                            && view.model.pending.is_none()
-                        {
-                            view.dispatch(
-                                Action::Desk(Task::Local),
-                                Command::Profile(Box::new(ProfileOp::Local(path))),
-                                cx,
-                            );
+                        if let Some(path) = paths.pop() {
+                            view.import_local(path, cx);
                         }
                     }
                     Ok(Ok(None)) => {}

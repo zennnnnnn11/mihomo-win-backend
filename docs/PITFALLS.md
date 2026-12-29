@@ -354,6 +354,8 @@ Start silent mode with `application().with_windowing(WindowingRequest::Headless)
 
 A hidden top-level window receives the [TaskbarCreated broadcast](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar) after Explorer rebuilds the taskbar. A message-only window misses it. Repeat both [NIM_ADD and NIM_SETVERSION](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) on recovery. [Version 4](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw) needs `NIF_SHOWTIP` for the standard tooltip. Reserve the final UTF-16 unit for NUL, including at a surrogate boundary. Decode the event from the low word of lParam. Handle keyboard activation and signed screen coordinates, with legacy right-button release handled separately from the version 4 context menu.
 
+Treat version 4 selection and raw button messages as overlapping signals. Use NIN_SELECT and NIN_KEYSELECT for activation as in the [Microsoft notification icon sample](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/Win7Samples/winui/shell/appshellintegration/NotificationIcon/NotificationIcon.cpp). Reserve button-up handling for the legacy callback layout. The tray thread creates its own per-monitor-aware owner because [GetDpiForWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow) depends on that window's awareness. Recheck the small-icon metrics on DPI changes without polling or changing the GPUI thread's context.
+
 The tray uses a top-down [32-bit DIB](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection) with premultiplied color and a WORD-aligned monochrome mask. [CreateIconIndirect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createiconindirect) copies the bitmaps. Release both, delete the Shell registration before destroying the window and [destroy the private icon](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-destroyicon).
 
 ### G-025 — Popup menus run a nested message loop
@@ -423,3 +425,7 @@ An empty provider list, an unsuccessful read and an invalidated catalogue need d
 ### G-040 — Dismissing a drawer changes the next hit test
 
 In the hidden D3D11 test, the model had already dismissed the probe sheet, but a second simulated click aimed at Profiles still hit the previous frame's scrim. Draw the updated scene after the dismissal before sending the next synthetic click. The same production scrim still consumes the original outside click.
+
+### G-041 — A GPUI drag can leave its original hitbox
+
+In GPUI 0.3.0, `Div::on_mouse_move` in `elements/div.rs` runs only during bubbling while the hitbox is hovered. A field can receive the eventual outside mouse-up without any intervening moves. During selection, register a capture listener with `Window::on_mouse_event` at paint time. Follow the caret on pointer movement and call `notify_text_selection_changed` for application-driven changes. Redrawing alone does not notify native text services.

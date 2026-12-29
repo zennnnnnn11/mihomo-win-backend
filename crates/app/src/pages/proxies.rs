@@ -1,6 +1,8 @@
 use crate::{
     bridge::{State, catalog::Nodes},
-    components::{ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, row},
+    components::{
+        ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, focus_ring, row,
+    },
     model::{Action, Key, Page},
     shell::Meridian,
     squircle::Surface,
@@ -10,6 +12,14 @@ use crate::{
 };
 use gpui::{Div, MouseButton, Role, WeakEntity, div, prelude::*, px, rgb, rgba, uniform_list};
 use mihomo_backend::controller::{GroupKind, Proxy, ProxyGroup};
+
+fn hover_edge(radius: f32) -> impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement {
+    move |style| {
+        style.rounded(px(radius)).shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(0.), rgb(INK).alpha(0.16).into()).spread_radius(px(1.)),
+        ])
+    }
+}
 
 fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
     let data = &ui.model.snapshot.nodes;
@@ -48,6 +58,8 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                     el.tab_index(0)
                         .role(Role::Button)
                         .aria_label(g.name.clone())
+                        .hover(hover_edge(14.))
+                        .focus_visible(focus_ring(14.))
                         .cursor_pointer()
                         .on_click(
                             ui.cx
@@ -110,7 +122,7 @@ fn latency(p: &Proxy) -> u32 {
     if p.alive {
         match p.delay_ms.map(std::num::NonZeroU32::get) {
             None => MUTED,
-            Some(0..=99) => crate::theme::GREEN,
+            Some(1..=99) => crate::theme::GREEN,
             Some(_) => GRAPHITE,
         }
     } else {
@@ -161,7 +173,8 @@ impl Grid {
                     .role(Role::Button)
                     .aria_label("测试延迟")
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(INK).alpha(0.06)))
+                    .hover(|s| s.rounded(px(8.)).bg(rgb(INK).alpha(0.06)))
+                    .focus_visible(focus_ring(8.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();
@@ -187,8 +200,8 @@ impl Grid {
                         .role(Role::Button)
                         .aria_label(p.name.clone())
                         .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(INK)))
-                        .focus_visible(|s| s.text_color(rgb(INK)))
+                        .hover(hover_edge(16.))
+                        .focus_visible(focus_ring(16.))
                         .on_click(move |_, w, cx| {
                             let _ = view
                                 .update(cx, |v, cx| v.activate(Action::Desk(Task::Pick(i)), w, cx));

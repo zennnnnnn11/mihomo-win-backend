@@ -23,8 +23,8 @@ use windows::Win32::{
     UI::{
         Shell::{
             NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-            NIM_SETVERSION, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-            NOTIFYICONDATAW_0, Shell_NotifyIconW,
+            NIM_SETVERSION, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4,
+            NOTIFYICONDATAW, NOTIFYICONDATAW_0, Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
             DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
@@ -66,19 +66,16 @@ fn tip(text: &str) -> [u16; 128] {
 struct Registration {
     window: Window,
     icon: Icon,
+    dpi: u32,
     tip: [u16; 128],
 }
 impl Registration {
-    fn notify(&self, operation: NOTIFY_ICON_MESSAGE) -> Result<()> {
+    fn notify(&self, operation: NOTIFY_ICON_MESSAGE, flags: NOTIFY_ICON_DATA_FLAGS) -> Result<()> {
         let data = NOTIFYICONDATAW {
             cbSize: native::bytes::<NOTIFYICONDATAW>()?,
             hWnd: self.window.hwnd,
-            uID: 1,
-            uFlags: if operation == NIM_MODIFY {
-                NIF_TIP | NIF_SHOWTIP
-            } else {
-                NIF_TIP | NIF_SHOWTIP | NIF_ICON | NIF_MESSAGE
-            },
+            uID: window::ICON_ID.into(),
+            uFlags: flags | NIF_SHOWTIP,
             uCallbackMessage: window::CALLBACK,
             hIcon: self.icon.0,
             szTip: self.tip,
@@ -95,14 +92,24 @@ impl Registration {
             Err(Error::Verification("notification area"))
         }
     }
+    fn rescale(&mut self) -> Result<bool> {
+        let dpi = self.window.dpi();
+        if dpi != self.dpi {
+            let icon = Icon::new(dpi)?;
+            self.icon = icon;
+            self.dpi = dpi;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     fn install(&self) -> Result<()> {
-        self.notify(NIM_ADD)?;
-        self.notify(NIM_SETVERSION)
+        self.notify(NIM_ADD, NIF_TIP | NIF_ICON | NIF_MESSAGE)?;
+        self.notify(NIM_SETVERSION, NOTIFY_ICON_DATA_FLAGS::default())
     }
 }
 impl Drop for Registration {
     fn drop(&mut self) {
-        let _ = self.notify(NIM_DELETE);
+        let _ = self.notify(NIM_DELETE, NOTIFY_ICON_DATA_FLAGS::default());
     }
 }
 
@@ -222,9 +229,12 @@ fn run(
     actions: &UnboundedSender<Action>,
     ready: &mpsc::SyncSender<Result<usize>>,
 ) -> Result<()> {
+    let window = Window::new(activation.class.clone())?;
+    let dpi = window.dpi();
     let mut registration = Registration {
-        window: Window::new(activation.class.clone())?,
-        icon: Icon::new()?,
+        window,
+        dpi,
+        icon: Icon::new(dpi)?,
         tip: tip(&shared.summary().tooltip),
     };
     let hwnd = registration.window.hwnd;
@@ -264,7 +274,7 @@ fn run(
                 if next != registration.tip {
                     registration.tip = next;
                     if installed {
-                        installed = registration.notify(NIM_MODIFY).is_ok();
+                        installed = registration.notify(NIM_MODIFY, NIF_TIP).is_ok();
                     }
                 }
             }
@@ -292,11 +302,13 @@ fn run(
                 }
             }
         }
-        if window::restarted() || wake == WAIT_TIMEOUT {
-            if let Ok(icon) = Icon::new() {
-                registration.icon = icon;
-            }
-            let _ = registration.notify(NIM_DELETE);
+        let reinstall = window::restarted() || wake == WAIT_TIMEOUT;
+        let resized = (window::rescale() || reinstall) && registration.rescale().unwrap_or(false);
+        if resized && installed && !reinstall {
+            installed = registration.notify(NIM_MODIFY, NIF_ICON).is_ok();
+        }
+        if reinstall {
+            let _ = registration.notify(NIM_DELETE, NOTIFY_ICON_DATA_FLAGS::default());
             installed = registration.install().is_ok();
             if installed {
                 retries = 0;

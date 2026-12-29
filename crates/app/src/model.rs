@@ -222,7 +222,9 @@ impl AppModel {
         }
     }
     pub(crate) fn enabled(&self, s: Setting) -> bool {
-        let snap = &self.snapshot;
+        self.enabled_in(s, &self.snapshot)
+    }
+    fn enabled_in(&self, s: Setting, snap: &Snapshot) -> bool {
         let r = &snap.settings.runtime;
         match s {
             Setting::Sniffer(option) => option.enabled(r.sniffer),
@@ -247,6 +249,36 @@ impl AppModel {
     pub(crate) fn reduced(&self) -> bool {
         !self.system_motion || !self.appearance.motion
     }
+    fn catalogues_changed(
+        &mut self,
+        nodes: &std::sync::Arc<crate::bridge::catalog::Nodes>,
+        rules: &std::sync::Arc<Vec<mihomo_backend::controller::Rule>>,
+    ) -> bool {
+        let changed = !std::sync::Arc::ptr_eq(&self.snapshot.nodes, nodes);
+        if changed
+            && let Some(name) = self
+                .snapshot
+                .nodes
+                .groups
+                .get(self.desk.group)
+                .map(|g| &g.name)
+        {
+            self.desk.group = nodes
+                .groups
+                .iter()
+                .position(|g| g.name == *name)
+                .unwrap_or_default();
+        }
+        self.rules_changed(rules);
+        changed
+    }
+    pub(crate) fn receive_catalogues(&mut self, data: crate::bridge::Catalogues) {
+        let changed = self.catalogues_changed(&data.nodes, &data.rules);
+        data.apply(&mut self.snapshot);
+        if changed {
+            self.reorder();
+        }
+    }
     pub(crate) fn receive(&mut self, snapshot: Snapshot) {
         if self.snapshot.port != snapshot.port && self.notice == Some("已复制") {
             self.notice = None;
@@ -259,7 +291,11 @@ impl AppModel {
                 self.glide(Key::Segment(g), Pace::Control, index(from), index(to));
             }
         }
-        let mut settings = vec![
+        let app = match self.pending {
+            Some(Action::Toggle(s @ Setting::Uwp(_))) => Some(s),
+            _ => None,
+        };
+        let settings = [
             Setting::Proxy,
             Setting::Tun,
             Setting::AutoRoute,
@@ -267,44 +303,38 @@ impl AppModel {
             Setting::Ipv6,
             Setting::Lan,
             Setting::Autostart,
-        ];
-        settings.extend(crate::bridge::Sniff::ALL.map(Setting::Sniffer));
-        if let Some(Action::Toggle(s @ Setting::Uwp(_))) = self.pending {
-            settings.push(s);
+        ]
+        .into_iter()
+        .chain(crate::bridge::Sniff::ALL.map(Setting::Sniffer))
+        .chain(app);
+        for setting in settings {
+            let from = self.enabled(setting);
+            let to = self.enabled_in(setting, &snapshot);
+            if from != to {
+                self.glide(
+                    Key::Switch(setting),
+                    Pace::Control,
+                    f32::from(from),
+                    f32::from(to),
+                );
+            }
         }
-        let before = settings
-            .iter()
-            .map(|s| self.enabled(*s))
-            .collect::<Vec<_>>();
         if matches!(self.pending, Some(Action::Drawer(true))) {
             self.tracks
                 .retain(|k, _| !matches!(k, Key::Switch(Setting::Uwp(_))));
         }
-        let changed = !std::sync::Arc::ptr_eq(&self.snapshot.nodes, &snapshot.nodes);
-        if changed
-            && let Some(name) = self
-                .snapshot
-                .nodes
-                .groups
-                .get(self.desk.group)
-                .map(|g| &g.name)
-        {
-            self.desk.group = snapshot
-                .nodes
-                .groups
-                .iter()
-                .position(|g| g.name == *name)
-                .unwrap_or_default();
+        let changed = self.catalogues_changed(&snapshot.nodes, &snapshot.rules);
+        let apps_changed = match (&self.snapshot.apps, &snapshot.apps) {
+            (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if apps_changed {
+            self.desk.filter_apps(&snapshot);
         }
-        self.rules_changed(&snapshot.rules);
         self.snapshot = snapshot;
         if changed {
             self.reorder();
-        }
-        for (s, on) in settings.into_iter().zip(before) {
-            if on != self.enabled(s) {
-                self.glide(Key::Switch(s), Pace::Control, f32::from(on), f32::from(!on));
-            }
         }
     }
     pub(crate) fn glide(&mut self, key: Key, pace: Pace, initial: f32, target: f32) {
@@ -424,7 +454,7 @@ impl AppModel {
             Action::Stop => Command::StopCore,
             Action::Restart => Command::RestartCore,
             Action::Reload => Command::ReloadCore,
-            Action::Refresh | Action::Hero | Action::Endpoint => Command::Refresh,
+            Action::Refresh | Action::Endpoint => Command::Refresh,
             Action::Recover => Command::RecoverSystemProxy,
             Action::Firewall(true) => Command::ApplyFirewall,
             Action::Firewall(false) => Command::RemoveFirewall,

@@ -4,30 +4,12 @@ use crate::{
         providers::{Job, Kind, List},
     },
     components::{ActionButton as Button, GlassCard, PageHeader, Ui, column, divider, row},
+    format::updated,
     model::{Action, Page},
     theme::{GRAPHITE, MUTED, RED},
     typography::{label, medium, number},
 };
 use gpui::{Div, div, prelude::*, px, rgb};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-
-fn updated(timestamp: Option<&str>) -> String {
-    timestamp
-        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
-        .map_or_else(
-            || "暂无更新时间".into(),
-            |t| {
-                format!(
-                    "更新于 {:04}.{:02}.{:02}  {:02}:{:02}",
-                    t.year(),
-                    u8::from(t.month()),
-                    t.day(),
-                    t.hour(),
-                    t.minute()
-                )
-            },
-        )
-}
 
 fn empty<T>(list: &List<T>, hint: &'static str) -> &'static str {
     match list {

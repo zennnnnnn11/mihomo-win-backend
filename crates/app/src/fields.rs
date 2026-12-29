@@ -81,17 +81,13 @@ impl Fields {
             e
         });
         let viewer_focus = cx.focus_handle();
-        let domain = cx.new(|cx| TextField::new("输入域名 · example.org", w, cx));
-        cx.observe(&domain, |view, field, cx| {
-            if let crate::model::Overlay::Dns(lookup) = &mut view.model.overlay {
-                if lookup
-                    .submitted
-                    .as_deref()
-                    .is_some_and(|name| name != field.read(cx).text())
-                {
-                    lookup.invalidate();
-                    view.cancel_read();
-                }
+        let domain = Self::domain(w, cx);
+        let search = cx.new(|cx| TextField::new("搜索应用", w, cx));
+        cx.observe(&search, |view, e, cx| {
+            let text = e.read(cx).text();
+            if view.model.desk.app_query != text {
+                text.clone_into(&mut view.model.desk.app_query);
+                view.model.desk.filter_apps(&view.model.snapshot);
                 cx.notify();
             }
         })
@@ -121,8 +117,26 @@ impl Fields {
             mtu: field("自动"),
             primary: field("首选 DNS"),
             additional: field("备用 DNS，以逗号分隔"),
-            search: field("搜索应用"),
+            search,
         }
+    }
+    fn domain(w: &mut Window, cx: &mut Context<Meridian>) -> Entity<TextField> {
+        let domain = cx.new(|cx| TextField::new("输入域名 · example.org", w, cx));
+        cx.observe(&domain, |view, field, cx| {
+            if let crate::model::Overlay::Dns(lookup) = &mut view.model.overlay {
+                if lookup
+                    .submitted
+                    .as_deref()
+                    .is_some_and(|name| name != field.read(cx).text())
+                {
+                    lookup.invalidate();
+                    view.cancel_read();
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        domain
     }
     pub(crate) fn reset_probe(
         &self,

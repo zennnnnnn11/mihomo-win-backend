@@ -24,14 +24,14 @@ pub(crate) struct TextField {
     pub(crate) focus: FocusHandle,
     hint: &'static str,
     buffer: Buffer,
-    layout: Vec<layout::Line>,
+    layout: std::collections::VecDeque<layout::Line>,
+    scale: f32,
     visibility: Visibility,
     follow: bool,
     dragging: bool,
     scroll: Point<Pixels>,
     limit: Point<Pixels>,
     glide: crate::scroll::Glide,
-    dirty: bool,
 }
 impl TextField {
     fn wheel(&mut self, event: &gpui::ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -52,7 +52,7 @@ impl TextField {
         cx.on_blur(&focus, window, |this, _, cx| {
             this.dragging = false;
             this.glide = crate::scroll::Glide::default();
-            this.buffer.mark = None;
+            this.buffer.unmark();
             if !this.buffer.multiline {
                 this.scroll = Point::default();
             }
@@ -64,14 +64,14 @@ impl TextField {
             focus,
             hint,
             buffer: Buffer::default(),
-            layout: Vec::new(),
+            layout: std::collections::VecDeque::new(),
+            scale: 0.,
             visibility: Visibility::Plain,
             follow: true,
             dragging: false,
             scroll: Point::default(),
             limit: Point::default(),
             glide: crate::scroll::Glide::default(),
-            dirty: false,
         }
     }
     pub(crate) fn yaml(w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -87,10 +87,12 @@ impl TextField {
         self.visibility == Visibility::Secret
     }
     pub(crate) fn reset(&mut self, value: String, cx: &mut Context<Self>) {
-        self.dirty = false;
+        self.buffer = Buffer::new(value, self.buffer.multiline);
+        self.layout.clear();
         self.glide = crate::scroll::Glide::default();
         self.scroll = Point::default();
-        self.sync(value, cx);
+        self.follow = true;
+        cx.notify();
     }
     pub(crate) fn can_submit(&self, window: &Window) -> bool {
         self.focus.is_focused(window) && self.buffer.mark.is_none()
@@ -99,29 +101,25 @@ impl TextField {
         &self.buffer.text
     }
     pub(crate) fn sync(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.buffer.mark.is_some() {
+            return;
+        }
         if value == self.buffer.text {
-            self.dirty = false;
-        } else if !self.dirty {
-            self.buffer = Buffer {
-                multiline: self.buffer.multiline,
-                text: value,
-                ..Default::default()
-            };
-            self.buffer.reindex();
-            self.layout.clear();
-            self.follow = true;
-            cx.notify();
+            self.buffer.dirty = false;
+        } else if !self.buffer.dirty {
+            self.reset(value, cx);
         }
     }
     pub(crate) fn accept(&mut self) {
         if self.buffer.mark.is_none() {
-            self.dirty = false;
+            self.buffer.dirty = false;
         }
     }
-    fn edit(&mut self, cx: &mut Context<Self>) {
-        self.dirty = true;
+    fn edited(&mut self, revision: u64, cx: &mut Context<Self>) {
+        if revision != self.buffer.revision {
+            self.layout.clear();
+        }
         self.follow = true;
-        self.layout.clear();
         cx.notify();
     }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -132,6 +130,7 @@ impl TextField {
         let ctrl = k.modifiers.control;
         let extend = k.modifiers.shift;
         let b = &mut self.buffer;
+        let revision = b.revision;
         match k.key.as_str() {
             "a" if ctrl => {
                 b.anchor = 0;
@@ -142,28 +141,23 @@ impl TextField {
                     cx.write_to_clipboard(ClipboardItem::new_string(b.text[b.selection()].into()));
                     if k.key == "x" {
                         b.delete(false, false);
-                        self.edit(cx);
                     }
                 }
             }
             "v" if ctrl => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                     b.replace(None, &text, false, None);
-                    self.edit(cx);
                 }
             }
             "enter" if b.multiline => {
                 b.newline();
-                self.edit(cx);
             }
             "tab" if b.multiline => {
                 b.indent(extend);
-                self.edit(cx);
             }
             "up" | "down" if b.multiline => b.vertical(k.key == "down", extend),
             "z" | "y" if ctrl && b.multiline => {
                 b.undo(k.key == "y" || extend);
-                self.edit(cx);
             }
             "home" if !ctrl => b.select(b.span(b.line(b.head)).start, extend),
             "end" if !ctrl => b.select(b.span(b.line(b.head)).end, extend),
@@ -172,18 +166,16 @@ impl TextField {
             "left" | "right" => b.step(k.key == "right", extend, ctrl),
             "backspace" | "delete" => {
                 b.delete(k.key == "delete", ctrl);
-                self.edit(cx);
             }
             _ => return,
         }
-        self.follow = true;
-        if self.layout.is_empty() {
-            w.notify_text_input_changed(&self.focus);
-        } else {
+        if revision == b.revision {
             w.notify_text_selection_changed(&self.focus);
+        } else {
+            w.notify_text_input_changed(&self.focus);
         }
         cx.stop_propagation();
-        cx.notify();
+        self.edited(revision, cx);
     }
 }
 
@@ -192,7 +184,7 @@ impl Render for TextField {
         if self.follow || self.dragging {
             self.glide = crate::scroll::Glide::default();
         } else if self.buffer.multiline {
-            let mut frame = crate::motion::Frame::new(cx.reduce_motion());
+            let mut frame = crate::motion::Frame::new(cx.reduce_motion() || !window.is_visible());
             self.glide.advance(&mut self.scroll, self.limit, &mut frame);
             frame.schedule(window);
         }
@@ -236,6 +228,7 @@ impl Render for TextField {
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
                     this.focus.focus(w, cx);
+                    this.buffer.unmark();
                     this.dragging = true;
                     this.follow = true;
                     if e.click_count >= 2 {
@@ -244,22 +237,23 @@ impl Render for TextField {
                     } else {
                         this.buffer.select(this.hit(e.position), e.modifiers.shift);
                     }
+                    w.notify_text_selection_changed(&this.focus);
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
-                if this.dragging {
-                    this.buffer.select(this.hit(e.position), true);
-                    cx.notify();
-                }
-            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = false),
+                cx.listener(|this, _, _, cx| {
+                    this.dragging = false;
+                    cx.notify();
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = false),
+                cx.listener(|this, _, _, cx| {
+                    this.dragging = false;
+                    cx.notify();
+                }),
             )
             .child(
                 canvas(
@@ -289,8 +283,8 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let bytes = self.buffer.bytes(r);
-        *adjusted = Some(self.buffer.utf16(bytes.clone()));
+        let (bytes, units) = self.buffer.resolve(r);
+        *adjusted = Some(units);
         Some(self.text()[bytes].into())
     }
     fn selected_text_range(
@@ -308,6 +302,7 @@ impl EntityInputHandler for TextField {
         let r = self.buffer.bytes(r);
         self.buffer.anchor = r.start;
         self.buffer.head = r.end;
+        self.follow = true;
         cx.notify();
     }
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -317,7 +312,7 @@ impl EntityInputHandler for TextField {
         self.buffer.mark.clone().map(|r| self.buffer.utf16(r))
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.mark = None;
+        self.buffer.unmark();
         cx.notify();
     }
     fn replace_text_in_range(
@@ -327,8 +322,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let revision = self.buffer.revision;
         self.buffer.replace(r, text, false, None);
-        self.edit(cx);
+        self.edited(revision, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -338,8 +334,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let revision = self.buffer.revision;
         self.buffer.replace(r, text, true, within);
-        self.edit(cx);
+        self.edited(revision, cx);
     }
     fn bounds_for_range(
         &mut self,

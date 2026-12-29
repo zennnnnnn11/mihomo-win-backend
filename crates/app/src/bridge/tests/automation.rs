@@ -17,6 +17,13 @@ struct Fixture {
     refreshed: bool,
 }
 impl Service for Fixture {
+    fn catalogues(&self) -> Option<Catalogues> {
+        Some(Catalogues {
+            nodes: Arc::default(),
+            rules: Arc::default(),
+            providers: providers::Providers::default(),
+        })
+    }
     fn next_due(&self) -> Option<u64> {
         self.due
     }
@@ -106,6 +113,22 @@ impl Harness {
         self.tx.send(None).unwrap();
         self.worker.await.unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn controller_changes_only_publish_affected_state() {
+    let mut h = Harness::new().await;
+    h.tx.send(Some(Command::RefreshRules)).unwrap();
+    assert!(matches!(h.next().await, Event::Catalogues(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+
+    h.tx.send(Some(Command::CloseAllConnections)).unwrap();
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+
+    h.tx.send(Some(Command::Refresh)).unwrap();
+    assert!(matches!(h.next().await, Event::Snapshot(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    h.stop().await;
 }
 
 #[test]

@@ -13,7 +13,7 @@ visual-tests = ["gpui_platform/test-support", "image/png"]
 
 [dependencies]
 mihomo-subscription.workspace = true
-time = { version = "0.3", features = ["parsing"] }
+time = { version = "0.3", features = ["parsing", "local-offset"] }
 clap.workspace = true
 mihomo-config.workspace = true
 serde.workspace = true

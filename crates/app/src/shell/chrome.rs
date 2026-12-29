@@ -93,41 +93,11 @@ fn navigation(ui: &Ui<'_, '_>, short: bool) -> Div {
         }))
 }
 
-fn quota_unit(maximum: u64) -> (u64, &'static str) {
-    let mut divisor = 1;
-    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
-        if maximum / divisor < 1000 {
-            return (divisor, unit);
-        }
-        divisor *= 1000;
-    }
-    (divisor, "EB")
-}
-
-fn decimal(bytes: u64, divisor: u64, keep_zero: bool) -> String {
-    let whole = bytes / divisor;
-    let fraction = bytes % divisor * 10 / divisor;
-    if whole == 0 && fraction == 0 && bytes > 0 {
-        return "<0.1".to_owned();
-    }
-    if fraction == 0 && !keep_zero {
-        whole.to_string()
-    } else {
-        format!("{whole}.{fraction}")
-    }
-}
-
 fn quota(model: &AppModel) -> Div {
     let mut amount = row().items_baseline().gap(px(6.));
     if let Some(u) = model.snapshot.usage {
         let used = u.upload.saturating_add(u.download);
-        let (divisor, unit) = quota_unit(used.max(u.total));
-        let total = if u.total == 0 {
-            "—".to_owned()
-        } else {
-            format!("{} {unit}", decimal(u.total, divisor, false))
-        };
-        let value = decimal(used, divisor, true);
+        let (value, total) = crate::format::quota(used, u.total);
         let large = value.len() + total.len() > 12;
         amount = amount
             .child(display(value, if large { 20. } else { 25. }))
@@ -177,7 +147,7 @@ pub(super) fn sidebar(ui: &Ui<'_, '_>, short: bool, small: bool) -> Div {
         .px(px(if small { 12. } else { 16. }))
         .pt(px(if short { 16. } else { 26. }))
         .pb(px(15.))
-        .bg(rgba(0x0000_0006))
+        .bg(rgba(crate::theme::SIDEBAR))
         .border_r_1()
         .border_color(rgba(LINE))
         .child(brand(ui))

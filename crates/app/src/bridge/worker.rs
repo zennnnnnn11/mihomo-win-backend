@@ -51,6 +51,9 @@ pub(super) type Progress = Result<Option<UpdateProgress>, &'static str>;
 pub(super) trait Service {
     async fn execute(&mut self, command: Command) -> Outcome;
     async fn snapshot(&mut self) -> Snapshot;
+    fn catalogues(&self) -> Option<super::Catalogues> {
+        None
+    }
     async fn changed(&mut self);
     async fn progress(&mut self) -> Progress;
     fn next_due(&self) -> Option<u64> {
@@ -153,6 +156,7 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             session.running(false);
             tokio::task::yield_now().await;
         }
+        let incremental = controller_only(&command);
         let save = matches!(command, Command::Save(_));
         let closed = match &command {
             Command::CloseConnection(id) => Some(Some(*id)),
@@ -188,7 +192,18 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             session.send(Event::Saved(result));
             continue;
         }
-        updates = Updates::publish(service, session).await;
+        // Preserve the progress deadline across controller operations.
+        // On failure, refresh everything in case the core disconnected.
+        if incremental
+            && result.is_ok()
+            && let Some(data) = service.catalogues()
+        {
+            if closed.is_none() {
+                session.send(Event::Catalogues(data));
+            }
+        } else {
+            updates = Updates::publish(service, session).await;
+        }
         // Background updates must never acknowledge an unrelated pending write.
         if automatic {
             if let Err(error) = result {
@@ -198,4 +213,18 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             session.send(Event::Done(result));
         }
     }
+}
+
+fn controller_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Nodes(_)
+            | Command::LoadRules
+            | Command::RefreshRules
+            | Command::SetRulesDisabled { .. }
+            | Command::LoadProviders(_)
+            | Command::Maintain(..)
+            | Command::CloseConnection(_)
+            | Command::CloseAllConnections
+    )
 }

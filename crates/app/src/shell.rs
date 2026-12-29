@@ -29,6 +29,7 @@ pub(crate) struct Meridian {
     _metrics: Task<()>,
     resume: crate::desktop::Resume,
     notice_timer: Option<Task<()>>,
+    local_file: Option<std::path::PathBuf>,
     pub(crate) read_task: Option<Task<()>>,
 }
 
@@ -90,6 +91,7 @@ impl Meridian {
             client,
             resume,
             notice_timer: None,
+            local_file: None,
             read_task: None,
         };
         view.scope(window);
@@ -150,6 +152,7 @@ impl Meridian {
                     );
                 }
             }
+            Event::Catalogues(data) => self.model.receive_catalogues(data),
             Event::ProviderRow(i) => self.model.provider_row = Some(i),
             Event::Progress(progress) => {
                 self.model.snapshot.update = progress;
@@ -173,6 +176,9 @@ impl Meridian {
                     self.report(result.unwrap_or_else(|m| m), cx);
                 } else {
                     self.model.notice = None;
+                }
+                if let Some(path) = self.local_file.take() {
+                    self.import_local(path, cx);
                 }
             }
             Event::Saved(Ok(_)) => {}
@@ -239,14 +245,6 @@ impl Meridian {
             }
         }
         self.scope(window);
-        if page == Page::Preferences
-            && !self.model.preview
-            && self.model.pending.is_none()
-            && self.model.snapshot.apps.is_none()
-            && self.model.snapshot.state != State::Offline
-        {
-            self.dispatch(Action::Drawer(true), Command::ListUwpLoopback, cx);
-        }
     }
 
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {

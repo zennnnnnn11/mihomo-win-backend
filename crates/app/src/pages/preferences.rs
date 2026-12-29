@@ -5,7 +5,7 @@ use crate::{
         row, section,
     },
     model::{Action, Form, Group, Page, Setting},
-    theme::{INK, MUTED, RED},
+    theme::{MUTED, RED},
     typography::{label, number},
 };
 use gpui::{Div, div, prelude::*, px, rgb};
@@ -174,17 +174,7 @@ fn firewall(ui: &Ui<'_, '_>) -> Div {
             column()
                 .gap(px(6.))
                 .child(label("Windows 防火墙放行"))
-                .child(
-                    row().child(
-                        div()
-                            .px(px(9.))
-                            .rounded_full()
-                            .text_size(px(12.))
-                            .text_color(rgb(INK))
-                            .bg(rgb(INK).alpha(0.06))
-                            .child(info),
-                    ),
-                ),
+                .child(row().child(crate::components::badge(info))),
         )
         .child(
             row()
@@ -202,7 +192,7 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
     };
     let count = s.apps.as_ref().map_or_else(
         || "打开列表以查看豁免状态".into(),
-        |apps| format!("已豁免 {} 个应用", apps.iter().filter(|v| v.exempt).count()),
+        |_| format!("已豁免 {} 个应用", ui.model.desk.exempt),
     );
     GlassCard::group([
         ToggleSwitch::render(ui, Setting::Autostart, "开机静默启动", startup),
@@ -292,7 +282,8 @@ fn update(s: &Snapshot) -> String {
         } => {
             format!(
                 "下载中  ·  {}%",
-                u128::from(received_bytes) * 100 / u128::from(total_bytes.get())
+                u128::from(received_bytes.min(total_bytes.get())) * 100
+                    / u128::from(total_bytes.get())
             )
         }
         UpdateStage::Verifying => "正在验证".into(),

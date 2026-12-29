@@ -1,7 +1,7 @@
-use super::overview::bytes;
 use crate::{
     bridge::State,
     components::{ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, row},
+    format::{bytes, timestamp},
     model::{Action, Page},
     monitor::{Control, Tab},
     theme::{GRAPHITE, INK, LINE, MUTED, RED, mix},
@@ -23,18 +23,16 @@ fn address(flow: &Connection) -> String {
     )
 }
 fn route(flow: &Connection) -> String {
-    let chain = flow
-        .chains
-        .iter()
-        .rev()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("  →  ");
-    if flow.rule.is_empty() {
-        chain
-    } else {
-        format!("{}   ·   {chain}", flow.rule)
+    let mut route = flow.rule.clone();
+    for (index, name) in flow.chains.iter().rev().enumerate() {
+        if index > 0 {
+            route.push_str("  →  ");
+        } else if !route.is_empty() {
+            route.push_str("   ·   ");
+        }
+        route.push_str(name);
     }
+    route
 }
 
 fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
@@ -129,15 +127,6 @@ fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         .child(close)
 }
 
-fn timestamp(ms: u64) -> String {
-    let seconds = ms / 1000;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60
-    )
-}
 fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
     let model = ui.model;
     let Some(entry) = model

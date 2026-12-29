@@ -73,6 +73,9 @@ pub(crate) enum Confirm {
 #[derive(Default)]
 pub(crate) struct Desk {
     pub(crate) monitor: Monitor,
+    pub(crate) app_query: String,
+    pub(crate) apps: Vec<usize>,
+    pub(crate) exempt: usize,
     pub(crate) group: usize,
     pub(crate) sort: Sort,
     pub(crate) order: Arc<Vec<usize>>,
@@ -87,6 +90,20 @@ pub(crate) struct Desk {
     pub(crate) error: Option<&'static str>,
 }
 impl Desk {
+    pub(crate) fn filter_apps(&mut self, snapshot: &crate::bridge::Snapshot) {
+        let mut query = crate::search::Search::new(&self.app_query);
+        self.apps.clear();
+        self.exempt = 0;
+        if let Some(apps) = &snapshot.apps {
+            for (i, app) in apps.iter().enumerate() {
+                self.exempt += usize::from(app.exempt);
+                if query.matches(&app.name) {
+                    self.apps.push(i);
+                }
+            }
+        }
+    }
+
     pub(crate) fn selected(&self, s: Strip) -> usize {
         match s {
             Strip::RuleView => self.rule_view,
@@ -168,18 +185,13 @@ pub(crate) fn filtered(data: &Nodes, group: usize, query: &str, sort: bool) -> V
     let Some(g) = data.groups.get(group) else {
         return Vec::new();
     };
-    let q = query.trim().to_lowercase();
+    let mut q = crate::search::Search::new(query);
     let mut order: Vec<_> = g
         .members
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            q.is_empty()
-                || n.to_lowercase().contains(&q)
-                || data
-                    .entries
-                    .get(*n)
-                    .is_some_and(|p| p.protocol.to_lowercase().contains(&q))
+            q.matches(n) || data.entries.get(*n).is_some_and(|p| q.matches(&p.protocol))
         })
         .map(|(i, _)| i)
         .collect();

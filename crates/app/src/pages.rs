@@ -25,7 +25,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     div()
         .absolute()
         .inset_0()
-        .bg(gpui::rgba(0x0000_002e))
+        .bg(gpui::rgba(crate::theme::SCRIM))
         .flex()
         .justify_end()
         .p(ui.fit(22., 12.))

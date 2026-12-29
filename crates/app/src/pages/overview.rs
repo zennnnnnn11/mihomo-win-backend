@@ -3,6 +3,7 @@ use crate::{
     components::{
         ActionButton, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field, row, section,
     },
+    format::bytes,
     model::{Action, Group, Key, Setting, index},
     theme::{GRAPHITE, INK, MUTED},
     typography::{display, label, number},
@@ -24,7 +25,7 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         State::Offline => "请检查 Windows 服务，再尝试连接".to_owned(),
         State::Connecting => "正在检查本机服务".into(),
         State::Failed => "请检查当前配置和服务状态".into(),
-        _ if s.profiles == Some(0) => "请先通过 mihomo-ctl 导入配置".into(),
+        _ if s.profiles == Some(0) => "请前往「配置订阅」导入配置".into(),
         _ => format!(
             "{}  ·  {mode}模式",
             s.profile.as_deref().unwrap_or("默认使用首个配置")
@@ -33,6 +34,7 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
     let (action, title) = match s.state {
         State::Running => (Action::Stop, "停止内核"),
         State::Offline | State::Connecting => (Action::Refresh, "重新连接"),
+        _ if s.profiles == Some(0) => (Action::Navigate(crate::model::Page::Profiles), "导入配置"),
         _ => (Action::Start, "启动内核"),
     };
     GlassCard::panel().child(
@@ -105,8 +107,11 @@ fn spark(data: &Metrics) -> impl IntoElement {
             }
             for upload in [false, true] {
                 let mut stroke = PathBuilder::stroke(px(if upload { 1. } else { 1.45 }));
-                let mut fill = PathBuilder::fill();
-                fill.move_to(bounds.bottom_left());
+                let mut fill = (!upload).then(|| {
+                    let mut path = PathBuilder::fill();
+                    path.move_to(bounds.bottom_left());
+                    path
+                });
                 for (i, &(down, up)) in samples.iter().enumerate() {
                     let p = point(
                         bounds.left() + bounds.size.width * (index(i) / index(samples.len() - 1)),
@@ -117,19 +122,23 @@ fn spark(data: &Metrics) -> impl IntoElement {
                     } else {
                         stroke.line_to(p);
                     }
-                    fill.line_to(p);
+                    if let Some(path) = &mut fill {
+                        path.line_to(p);
+                    }
                 }
-                fill.line_to(bounds.bottom_right());
-                fill.close();
-                if !upload && let Ok(path) = fill.build() {
-                    w.paint_path(
-                        path,
-                        linear_gradient(
-                            180.,
-                            linear_color_stop(rgb(INK).alpha(0.14), 0.),
-                            linear_color_stop(rgb(INK).alpha(0.01), 1.),
-                        ),
-                    );
+                if let Some(mut path) = fill {
+                    path.line_to(bounds.bottom_right());
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        w.paint_path(
+                            path,
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(rgb(INK).alpha(0.14), 0.),
+                                linear_color_stop(rgb(INK).alpha(0.01), 1.),
+                            ),
+                        );
+                    }
                 }
                 if let Ok(path) = stroke.build() {
                     w.paint_path(path, rgb(INK).alpha(if upload { 0.37 } else { 0.96 }));
@@ -139,16 +148,6 @@ fn spark(data: &Metrics) -> impl IntoElement {
     )
     .w_full()
     .h(px(41.))
-}
-pub(super) fn bytes(v: u64) -> String {
-    let (scale, unit) = match v {
-        1_000_000_000..=u64::MAX => (1_000_000_000, "GB"),
-        1_000_000..=999_999_999 => (1_000_000, "MB"),
-        1000..=999_999 => (1000, "KB"),
-        _ => return format!("{v} B"),
-    };
-    let tenths = (u128::from(v) * 10 + scale / 2) / scale;
-    format!("{}.{} {unit}", tenths / 10, tenths % 10)
 }
 fn speeds(ui: &Ui<'_, '_>) -> Div {
     let data = &ui.model.metrics;
@@ -183,11 +182,8 @@ fn status(ui: &Ui<'_, '_>) -> Div {
     let usage = s.usage.map_or_else(
         || "—".into(),
         |v| {
-            format!(
-                "{} / {}",
-                bytes(v.download.saturating_add(v.upload)),
-                bytes(v.total)
-            )
+            let (used, total) = crate::format::quota(v.download.saturating_add(v.upload), v.total);
+            format!("{used} / {total}")
         },
     );
     GlassCard::panel()
@@ -196,15 +192,13 @@ fn status(ui: &Ui<'_, '_>) -> Div {
         .gap(px(8.))
         .text_size(px(13.))
         .child(
-            row().justify_between().child(label("运行状态")).child(
-                div()
-                    .rounded_full()
-                    .bg(rgb(INK).alpha(0.06))
-                    .text_color(rgb(INK))
-                    .px(px(10.))
-                    .py(px(2.))
-                    .child(format!("代理 · {}", super::proxy_label(s))),
-            ),
+            row()
+                .justify_between()
+                .child(label("运行状态"))
+                .child(crate::components::badge(format!(
+                    "代理 · {}",
+                    super::proxy_label(s)
+                ))),
         )
         .child(
             row()

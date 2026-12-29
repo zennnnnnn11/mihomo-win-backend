@@ -1,9 +1,13 @@
-use crate::bridge::State;
 use crate::{
-    bridge::catalog::{Profile, Remote},
-    components::{
-        ActionButton as Button, GlassCard, PageHeader, SegmentedControl, Ui, column, divider, row,
+    bridge::{
+        State,
+        catalog::{Profile, Remote},
     },
+    components::{
+        ActionButton as Button, GlassCard, PageHeader, SegmentedControl, Ui, badge, column,
+        divider, row,
+    },
+    format::date,
     model::{Action, Page},
     theme::{GRAPHITE, INK, MUTED, RED},
     typography::{display, number},
@@ -11,18 +15,9 @@ use crate::{
 };
 use gpui::{Div, div, prelude::*, px, relative, rgb};
 use mihomo_backend::SourceKind;
-fn date(seconds: u64) -> String {
-    i64::try_from(seconds)
-        .ok()
-        .and_then(|v| time::OffsetDateTime::from_unix_timestamp(v).ok())
-        .map_or_else(
-            || "—".into(),
-            |v| format!("{:04}.{:02}.{:02}", v.year(), u8::from(v.month()), v.day()),
-        )
-}
 pub(super) fn quota(used: u64, total: u64, expire: u64) -> Div {
     let fraction = u128::from(used.min(total)) * 10000 / u128::from(total.max(1));
-    let gb = |n: u64| format!("{}.{}", n / 1_000_000_000, n % 1_000_000_000 / 100_000_000);
+    let (amount, limit) = crate::format::quota(used, total);
     column()
         .gap(px(7.))
         .child(
@@ -31,9 +26,9 @@ pub(super) fn quota(used: u64, total: u64, expire: u64) -> Div {
                 .text_color(rgb(GRAPHITE))
                 .child(number(
                     if total == 0 {
-                        format!("{} GB", gb(used))
+                        amount
                     } else {
-                        format!("{} / {} GB", gb(used), gb(total))
+                        format!("{amount} / {limit}")
                     },
                     13.,
                 ))
@@ -102,17 +97,6 @@ fn details(r: &Remote) -> Div {
                         .child(status),
                 ),
         )
-}
-fn badge(text: &'static str) -> Div {
-    div()
-        .rounded_full()
-        .px(px(10.))
-        .py(px(2.))
-        .flex_none()
-        .text_size(px(12.))
-        .bg(rgb(INK).alpha(0.07))
-        .text_color(rgb(INK))
-        .child(text)
 }
 fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
     let m = ui.model;
@@ -197,7 +181,7 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
         )
         .when_some(p.remote.as_ref(), |el, r| el.child(details(r)))
         .child(divider())
-        .child(div().id(("profile", i)).child(actions))
+        .child(actions)
 }
 fn profiles(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;

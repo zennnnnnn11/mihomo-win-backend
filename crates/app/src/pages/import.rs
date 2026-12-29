@@ -16,7 +16,10 @@ fn switch(ui: &Ui<'_, '_>, title: &'static str, t: Task, key: Key, on: bool) -> 
                 .role(Role::Switch)
                 .aria_toggled(on.into())
                 .h(px(32.))
-                .child(ToggleSwitch::track(ui.model.value(key), 0.)),
+                .child(ToggleSwitch::track(
+                    ui.model.value(key),
+                    ui.highlight(title),
+                )),
         )
 }
 fn form_body(ui: &Ui<'_, '_>, edit: bool, remote: bool) -> gpui::Stateful<Div> {

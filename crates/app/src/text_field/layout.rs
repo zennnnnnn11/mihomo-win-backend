@@ -10,14 +10,11 @@ use gpui::{
 use std::ops::Range;
 const HEIGHT: f32 = 21.;
 fn y(i: usize) -> Pixels {
-    let n = u32::try_from(i).unwrap_or_default();
-    px(
-        (f32::from(u16::try_from(n >> 16).unwrap_or_default()) * 65536.
-            + f32::from(u16::try_from(n & 65535).unwrap_or_default()))
-            * HEIGHT,
-    )
+    px(HEIGHT) * i
 }
 pub(super) struct Line {
+    index: usize,
+    number: Option<ShapedLine>,
     range: Range<usize>,
     origin: Point<Pixels>,
     shaped: ShapedLine,
@@ -82,14 +79,15 @@ fn shape(w: &Window, text: &str, mono: bool, muted: bool) -> ShapedLine {
 }
 impl TextField {
     pub(super) fn hit(&self, p: Point<Pixels>) -> usize {
-        let Some(l) = self
-            .layout
-            .iter()
-            .find(|l| p.y < l.origin.y + px(HEIGHT))
-            .or_else(|| self.layout.last())
-        else {
+        let Some(first) = self.layout.front() else {
             return self.buffer.head;
         };
+        let index = usize::from((p.y - first.origin.y) / HEIGHT);
+        let l = self
+            .layout
+            .get(index)
+            .or_else(|| self.layout.back())
+            .unwrap_or(first);
         let k = l.shaped.closest_index_for_x(p.x - l.origin.x);
         if l.masked {
             return self
@@ -101,10 +99,43 @@ impl TextField {
         (l.range.start + k).min(l.range.end)
     }
     pub(super) fn bounds(&self, r: Range<usize>, fallback: Bounds<Pixels>) -> Bounds<Pixels> {
-        self.layout
-            .iter()
-            .find(|l| r.start >= l.range.start && r.start <= l.range.end)
+        let Some(first) = self.layout.front() else {
+            return fallback;
+        };
+        self.buffer
+            .line(r.start)
+            .checked_sub(first.index)
+            .and_then(|i| self.layout.get(i))
             .map_or(fallback, |l| l.rect(&self.buffer, r))
+    }
+    fn track_drag(&self, bounds: Bounds<Pixels>, w: &mut Window, cx: &Context<Self>) {
+        if self.dragging {
+            // Div::on_mouse_move is hitbox-limited. Continue selecting outside
+            // the editor until mouse-up, scrolling only on pointer movement.
+            let field = cx.weak_entity();
+            w.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, w, cx| {
+                if phase != gpui::DispatchPhase::Capture {
+                    return;
+                }
+                let _ = field.update(cx, |this, cx| {
+                    if !this.dragging {
+                        return;
+                    }
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        let p = event.position;
+                        this.buffer.select(this.hit(p), true);
+                        if this.buffer.multiline && (p.y < bounds.top() || p.y > bounds.bottom()) {
+                            this.buffer.vertical(p.y > bounds.bottom(), true);
+                        }
+                        this.follow = true;
+                        w.notify_text_selection_changed(&this.focus);
+                    } else {
+                        this.dragging = false;
+                    }
+                    cx.notify();
+                });
+            });
+        }
     }
     pub(super) fn paint(
         &mut self,
@@ -112,6 +143,12 @@ impl TextField {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.track_drag(bounds, w, cx);
+        let scale = w.scale_factor();
+        if (self.scale - scale).abs() > f32::EPSILON {
+            self.layout.clear();
+            self.scale = scale;
+        }
         let focus = self.focus.is_focused(w);
         let b = &self.buffer;
         let mono = b.multiline;
@@ -127,20 +164,13 @@ impl TextField {
         self.limit.y = (y(count) - bounds.size.height).max(px(0.));
         self.scroll.y = self.scroll.y.clamp(px(0.), self.limit.y);
         let top = bounds.top() - self.scroll.y;
-        let first = b
-            .lines
-            .partition_point(|&pos| top + y(b.line(pos) + 1) <= bounds.top());
-        self.layout.clear();
+        let first = usize::from(self.scroll.y / HEIGHT).min(count);
+        let last = usize::from(((self.scroll.y + bounds.size.height) / HEIGHT).ceil()).min(count);
         let gutter = if mono { px(58.) } else { px(0.) };
-        let mut width = px(0.);
-        for i in first..count {
-            let pos = top + y(i);
-            if pos >= bounds.bottom() {
-                break;
-            }
-            let r = b.span(i);
-            let empty = b.text.is_empty();
-            let masked = self.is_secret() && !empty;
+        let empty = b.text.is_empty();
+        let masked = self.is_secret() && !empty;
+        let make_line = |i: usize| {
+            let range = b.span(i);
             let mask;
             let text = if empty {
                 self.hint
@@ -148,21 +178,36 @@ impl TextField {
                 mask = "•".repeat(b.text.chars().count());
                 &mask
             } else {
-                &b.text[r.clone()]
+                &b.text[range.clone()]
             };
-            let shaped = shape(w, text, mono, empty);
-            width = width.max(shaped.width);
-            self.layout.push(Line {
-                origin: point(bounds.left() + gutter, pos),
-                shaped,
-                range: r,
+            Line {
+                index: i,
+                number: mono.then(|| shape(w, &(i + 1).to_string(), true, true)),
+                origin: Point::default(),
+                shaped: shape(w, text, mono, empty),
+                range,
                 masked,
-            });
+            }
+        };
+        // Edits invalidate the layout. Scrolling keeps overlapping rows and
+        // shapes only the newly exposed ends of the viewport.
+        self.layout
+            .retain(|line| (first..last).contains(&line.index));
+        let start = self.layout.front().map_or(first, |line| line.index);
+        for i in (first..start).rev() {
+            self.layout.push_front(make_line(i));
+        }
+        let end = self.layout.back().map_or(first, |line| line.index + 1);
+        self.layout.extend((end..last).map(make_line));
+        let mut width = px(0.);
+        for line in &mut self.layout {
+            line.origin = point(bounds.left() + gutter, top + y(line.index));
+            width = width.max(line.shaped.width);
         }
         if mono {
             w.with_content_mask(Some(ContentMask { bounds }), |w| {
-                for (i, l) in self.layout.iter().enumerate() {
-                    let n = shape(w, &(first + i + 1).to_string(), true, true);
+                for l in &self.layout {
+                    let Some(n) = &l.number else { continue };
                     let _ = n.paint(
                         point(bounds.left() + gutter - px(16.) - n.width, l.origin.y),
                         px(HEIGHT),
@@ -184,7 +229,11 @@ impl TextField {
             self.scroll.x = self.scroll.x.min(x).max(x - bounds.size.width + px(2.));
         }
         self.follow = false;
-        self.limit.x = (width - bounds.size.width + px(2.)).max(px(0.));
+        self.limit.x = if empty {
+            px(0.)
+        } else {
+            (width - bounds.size.width + px(2.)).max(px(0.))
+        };
         self.scroll.x = self.scroll.x.clamp(px(0.), self.limit.x);
         w.with_content_mask(Some(ContentMask { bounds }), |w| {
             for line in &mut self.layout {

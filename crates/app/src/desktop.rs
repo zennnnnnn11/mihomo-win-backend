@@ -199,9 +199,8 @@ impl Desktop {
             TelemetryScope::default()
         );
         assert!(cx.update(|cx| cx.windows().is_empty()));
-        self.suspend(cx).await?;
-        assert!(cx.update(|cx| cx.graphical_environment().is_none()));
-        // Exercise the real foreground wake path without Shell or a live backend.
+        // Dispatch once with the stale handle before processing suspension,
+        // then exercise the headless path without Shell or a live backend.
         let initial = summary(self.snapshot.as_ref().ok_or("missing snapshot")?);
         for action in [
             TrayAction::Tun(!initial.tun),
@@ -213,6 +212,10 @@ impl Desktop {
         ] {
             self.apply(action, cx);
             assert!(self.resume.busy.get());
+            if self.window.is_some() {
+                self.suspend(cx).await?;
+                assert!(cx.update(|cx| cx.graphical_environment().is_none()));
+            }
             while self.resume.busy.get() {
                 let event = self
                     .connection
@@ -250,6 +253,11 @@ impl Desktop {
                 }
                 self.snapshot = Some((**snapshot).clone());
             }
+            Event::Catalogues(data) => {
+                if let Some(snapshot) = &mut self.snapshot {
+                    data.clone().apply(snapshot);
+                }
+            }
             Event::Progress(progress) => {
                 if let Some(snapshot) = self.snapshot.as_mut() {
                     snapshot.update.clone_from(progress);
@@ -280,12 +288,20 @@ impl Desktop {
             TrayAction::Route(mode) => Command::SetRoutingMode(mode),
             TrayAction::Show | TrayAction::Exit | TrayAction::Registered(_) => return,
         };
+        // A closed window can still have a queued close notification. Only
+        // consume the command when GPUI actually enters the view callback.
+        let mut pending = Some(command);
         if let Some(handle) = self.window {
             let _ = handle.update(cx, |view, _, cx| {
-                view.dispatch(Action::Refresh, command, cx);
-                cx.notify();
+                if let Some(command) = pending.take() {
+                    view.dispatch(Action::Refresh, command, cx);
+                    cx.notify();
+                }
             });
-        } else if self.connection.client.send(command) {
+        }
+        if let Some(command) = pending
+            && self.connection.client.send(command)
+        {
             self.resume.busy.set(true);
         }
     }
