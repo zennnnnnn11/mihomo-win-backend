@@ -92,6 +92,15 @@ impl Firewall {
         Self::for_application(&install.path().join("mihomo.exe"), "Mihomo Service")
     }
 
+    /// Remove only the packaged rules, even if the executable directory was deleted.
+    ///
+    /// # Errors
+    /// Rejects collisions or a different program path, protocol or scope.
+    pub fn remove_packaged() -> Result<FirewallStatus> {
+        let exe = crate::paths::program_files()?.join(r"Mihomo\core\mihomo.exe");
+        Self::for_application(&exe, "Mihomo Service")?.remove()
+    }
+
     pub(crate) fn for_application(path: &Path, prefix: &str) -> Result<Self> {
         let application = BSTR::from(path.to_str().ok_or(Error::Invalid("application path"))?);
         let apartment = Apartment::enter()?;

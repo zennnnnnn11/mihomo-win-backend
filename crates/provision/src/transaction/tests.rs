@@ -98,24 +98,26 @@ fn backup() -> Result<Backup> {
 }
 
 #[test]
-fn repair_preserves_enrollment_but_never_adopts_another_policy() -> Result<()> {
+fn ownership_survives_policy_drift_but_rejects_foreign_installations() -> Result<()> {
     let mut old = backup()?;
-    let installed = old.validate(&layout())?;
+    let installed = old.validate()?;
     assert_eq!(installed.owner_sid, SID);
     let next = Installation::bundled(installed.owner_sid)?;
     assert_ne!(installed.core, next.core);
     assert_eq!(next.owner_sid, SID);
     old.policy = Some("{}".into());
-    assert!(old.validate(&layout()).is_err());
+    assert_eq!(old.validate()?.owner_sid, SID);
+    old.policy = Some("interrupted edit".into());
+    assert_eq!(old.validate()?.owner_sid, SID);
     old.policy = None;
-    assert_eq!(old.validate(&layout())?.owner_sid, SID);
+    assert_eq!(old.validate()?.owner_sid, SID);
     old.pin = Some("bogus".into());
-    assert!(old.validate(&layout()).is_err());
+    assert!(old.validate().is_err());
     old.pin = None;
     old.installation = old.installation.replace("Meridian/v1", "foreign");
-    assert!(old.validate(&layout()).is_err());
+    assert!(old.validate().is_err());
     old.installation = String::new();
-    assert!(old.validate(&layout()).is_err());
+    assert!(old.validate().is_err());
     Ok(())
 }
 
@@ -127,6 +129,8 @@ fn interrupted_publication_restores_exact_previous_files_and_absence() -> Result
         if missing {
             old.policy = None;
             old.pin = None;
+        } else {
+            old.policy = Some("{\"edited\":true}\n".into());
         }
         let journal = Journal {
             id: ID.into(),
@@ -136,16 +140,11 @@ fn interrupted_publication_restores_exact_previous_files_and_absence() -> Result
             previous: Some(old),
         };
         let encoded = serde_json::to_string(&journal)?;
-        assert!(Journal::decode(&encoded, "wrong", &layout()).is_err());
+        assert!(Journal::decode(&encoded, Some("wrong")).is_err());
         assert!(
-            Journal::decode(
-                &encoded.replacen(SID, "S-1-5-21-1-2-3-1002", 1),
-                ID,
-                &layout()
-            )
-            .is_err()
+            Journal::decode(&encoded.replacen(SID, "S-1-5-21-1-2-3-1002", 1), Some(ID)).is_err()
         );
-        let decoded = Journal::decode(&encoded, ID, &layout())?;
+        let decoded = Journal::decode(&encoded, Some(ID))?;
         assert!(decoded.running);
         assert_eq!(decoded.previous, journal.previous);
         let saved = decoded.previous.unwrap();
@@ -180,12 +179,39 @@ fn fresh_install_refuses_unowned_directories_or_an_existing_service() -> Result<
     layout.require_fresh(false)?;
     assert!(layout.require_fresh(true).is_err());
     fs::create_dir(&layout.app)?;
+    fs::write(layout.app.join("mihomo-app.exe"), b"foreign")?;
     assert!(layout.require_fresh(false).is_err());
+    fs::remove_file(layout.app.join("mihomo-app.exe"))?;
     fs::remove_dir(&layout.app)?;
     fs::create_dir(&layout.data)?;
     fs::write(layout.data.join("foreign"), b"keep")?;
     assert!(layout.require_fresh(false).is_err());
     assert_eq!(fs::read(layout.data.join("foreign"))?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn missing_directories_are_distinct_from_untrusted_replacements() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let layout = Layout {
+        app: temp.path().join("app"),
+        data: temp.path().join("data"),
+    };
+    fs::create_dir(&layout.data)?;
+    layout.check_existing(SID)?;
+    for name in ["assets", "runtime", "inbox", "private"] {
+        let path = layout.data.join(name);
+        fs::create_dir(&path)?;
+        assert!(layout.check_existing(SID).is_err());
+        fs::remove_dir(path)?;
+    }
+
+    let fonts = layout.app.join("fonts");
+    fs::create_dir_all(&fonts)?;
+    let personal = fonts.join("MiSans-Test.txt");
+    fs::write(&personal, b"keep")?;
+    assert!(layout.check_reusable_app().is_err());
+    assert_eq!(fs::read(personal)?, b"keep");
     Ok(())
 }
 
@@ -198,7 +224,7 @@ fn a_fresh_journal_cannot_authorize_uninstall_or_restart() -> Result<()> {
         stage: Stage::Prepared,
         previous: None,
     };
-    let decode = |entry: &Journal| Journal::decode(&serde_json::to_string(entry)?, ID, &layout());
+    let decode = |entry: &Journal| Journal::decode(&serde_json::to_string(entry)?, Some(ID));
     assert!(decode(&journal).is_ok());
     journal.running = true;
     assert!(decode(&journal).is_err());
@@ -214,5 +240,50 @@ fn a_fresh_journal_cannot_authorize_uninstall_or_restart() -> Result<()> {
     }
     journal.previous = Some(backup()?);
     assert!(decode(&journal).is_ok());
+    Ok(())
+}
+
+#[test]
+fn only_verified_cleaning_can_cross_transactions() -> Result<()> {
+    let mut journal = Journal {
+        id: ID.into(),
+        owner: SID.into(),
+        running: true,
+        stage: Stage::Cleaning,
+        previous: Some(backup()?),
+    };
+    let recover = |entry: &Journal| Journal::decode(&serde_json::to_string(entry)?, None);
+    assert_eq!(recover(&journal)?.owner, SID);
+    let other = "11111111111111111111111111111111";
+    assert!(Journal::decode(&serde_json::to_string(&journal)?, Some(other)).is_err());
+    journal.id = other.into();
+    assert_eq!(recover(&journal)?.id, other);
+
+    for stage in [
+        Stage::Prepared,
+        Stage::Publishing,
+        Stage::Published,
+        Stage::Ready,
+        Stage::Handoff,
+        Stage::Uninstall { purge: false },
+        Stage::Removing { purge: true },
+    ] {
+        journal.stage = stage;
+        assert!(recover(&journal).is_err());
+    }
+
+    journal.stage = Stage::Cleaning;
+    journal.id = "bad".into();
+    assert!(recover(&journal).is_err());
+    journal.id = ID.into();
+    journal.owner = "S-1-5-21-1-2-3-1002".into();
+    assert!(recover(&journal).is_err());
+    journal.owner = SID.into();
+    journal.previous.as_mut().unwrap().installation =
+        backup()?.installation.replace("Meridian/v1", "other");
+    assert!(recover(&journal).is_err());
+    journal.previous = None;
+    journal.running = false;
+    assert!(recover(&journal).is_err());
     Ok(())
 }

@@ -1,13 +1,11 @@
 use crate::Result;
 use mihomo_contract::config::ConfigName;
-use mihomo_platform::{
-    firewall::Firewall,
-    paths::{self, ProtectedDirectory},
-};
+use mihomo_platform::paths::{self, ProtectedDirectory};
 use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use windows_service::{
     service::{Service, ServiceAccess, ServiceStartType, ServiceType},
@@ -78,37 +76,79 @@ impl Layout {
         ]
     }
 
-    pub(super) fn require_fresh(&self, registered: bool) -> Result<()> {
-        if registered || present(&self.app)? || present(&self.data)? {
-            return Err("installation location or service already owned".into());
+    // Optional fonts belong to the user. Never adopt binaries or follow a
+    // redirected font directory, even under a trusted Program Files parent.
+    pub(super) fn check_reusable_app(&self) -> Result<()> {
+        if !present(&self.app)? {
+            return Ok(());
+        }
+        let app = ProtectedDirectory::pin(&self.app)?;
+        for entry in fs::read_dir(app.path())? {
+            let entry = entry?;
+            if entry.file_name() != "fonts" {
+                return Err("unexpected application files".into());
+            }
+            ProtectedDirectory::pin(&entry.path())?;
         }
         Ok(())
     }
 
-    pub(super) fn create(&self, owner: &str) -> Result<()> {
-        // The desktop and CLI inherit Program Files read/execute permissions.
-        let _parent = ProtectedDirectory::pin(self.app.parent().ok_or("application path")?)?;
-        fs::create_dir(&self.app)?;
-        let _app = ProtectedDirectory::pin(&self.app)?;
-        for path in self.directories() {
-            paths::create_managed(&path, None)?;
+    pub(super) fn require_fresh(&self, registered: bool) -> Result<()> {
+        if registered || present(&self.data)? {
+            return Err("installation location or service already owned".into());
         }
-        paths::create_managed(&self.data.join("inbox"), Some(owner))?;
+        self.check_reusable_app()
+    }
+
+    fn managed<'a>(&self, owner: &'a str) -> impl Iterator<Item = (PathBuf, Option<&'a str>)> {
+        self.directories()
+            .into_iter()
+            .map(|path| (path, None))
+            .chain([(self.data.join("inbox"), Some(owner))])
+    }
+
+    pub(super) fn check_existing(&self, owner: &str) -> Result<()> {
+        for path in [
+            &self.app,
+            &self.app.join("fonts"),
+            &self.app.join("licenses"),
+        ] {
+            if present(path)? {
+                ProtectedDirectory::pin(path)?;
+            }
+        }
+        for (path, grant) in self.managed(owner) {
+            if present(&path)? {
+                paths::verify_managed(&path, grant)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn create(&self, owner: &str, fresh: bool) -> Result<()> {
+        let _parent = ProtectedDirectory::pin(self.app.parent().ok_or("application path")?)?;
+        if !present(&self.app)? {
+            fs::create_dir(&self.app)?;
+        }
+        let _app = ProtectedDirectory::pin(&self.app)?;
+        if fresh {
+            self.check_reusable_app()?;
+        }
+        for (path, grant) in self.managed(owner) {
+            if !fresh && present(&path)? {
+                paths::verify_managed(&path, grant)?;
+            } else {
+                paths::create_managed(&path, grant)?;
+            }
+        }
         Ok(())
     }
 
     pub(super) fn check(&self, owner: &str) -> Result<()> {
         ProtectedDirectory::pin(&self.app)?;
-        for path in self.directories() {
-            paths::verify_managed(&path, None)?;
+        for (path, grant) in self.managed(owner) {
+            paths::verify_managed(&path, grant)?;
         }
-        paths::verify_managed(&self.data.join("inbox"), Some(owner))?;
-        Ok(())
-    }
-
-    pub(super) fn remove_firewall(&self) -> Result<()> {
-        let core = ProtectedDirectory::pin(&self.core())?;
-        Firewall::open(&core)?.remove()?;
         Ok(())
     }
 
@@ -127,7 +167,7 @@ impl Layout {
                 drop(paths::open_inbox(&inbox, owner, &config)?);
                 fs::remove_file(inbox.join(config.as_str()))?;
             }
-            fs::remove_dir(inbox)?;
+            remove_dir(&inbox)?;
         }
         for path in self.directories() {
             if !present(&path)? {
@@ -145,15 +185,18 @@ impl Layout {
                 if present(&live)? {
                     // Only the service can populate this generated home.
                     ProtectedDirectory::pin(&live)?;
-                    fs::remove_dir_all(live)?;
+                    retry_removal(|| fs::remove_dir_all(&live))?;
                 }
             }
             drop(dir);
-            fs::remove_dir(path)?;
+            remove_dir(&path)?;
         }
         if present(&self.app)? {
             ProtectedDirectory::pin(&self.app)?;
-            match fs::remove_dir(&self.app) {
+            if present(&self.app.join("fonts"))? {
+                return Ok(());
+            }
+            match remove_dir(&self.app) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
                 Err(e) => return Err(e.into()),
@@ -161,6 +204,24 @@ impl Layout {
         }
         Ok(())
     }
+}
+
+// Explorer and antivirus filters can briefly hold a handle after MSI removes
+// the last file. Only retry contention, for at most 3.15 s of total backoff.
+fn retry_removal(mut remove: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for delay in [50, 100, 200, 400, 800, 1600] {
+        match remove() {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 145)) => {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    remove()
+}
+
+pub(super) fn remove_dir(path: &Path) -> io::Result<()> {
+    retry_removal(|| fs::remove_dir(path))
 }
 
 pub(super) fn present(path: &Path) -> io::Result<bool> {

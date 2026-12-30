@@ -22,6 +22,52 @@ pub mod scm;
 pub mod single_instance;
 pub mod tray;
 
+/// Best-effort Application log entry for a windowless MSI action.
+/// Callers must supply a diagnostic free of arguments and private settings.
+pub fn report_provisioning_failure(message: &str) {
+    use windows::{
+        Win32::{
+            Foundation::HANDLE,
+            System::EventLog::{
+                DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW,
+            },
+        },
+        core::{PCWSTR, w},
+    };
+
+    struct Source(HANDLE);
+    impl Drop for Source {
+        fn drop(&mut self) {
+            // SAFETY: Only a successful registration creates this owner.
+            let _ = unsafe { DeregisterEventSource(self.0) };
+        }
+    }
+
+    let Ok(text) = native::wide(message) else {
+        return;
+    };
+    // SAFETY: Local machine and a static terminated source name. An unregistered
+    // source uses the Application log, including before install and after removal.
+    let Ok(handle) = (unsafe { RegisterEventSourceW(None, w!("Meridian Provisioning")) }) else {
+        return;
+    };
+    let source = Source(handle);
+    // SAFETY: Both the source and the single terminated insertion string remain
+    // live throughout the synchronous call. No SID or raw data is supplied.
+    let _ = unsafe {
+        ReportEventW(
+            source.0,
+            EVENTLOG_ERROR_TYPE,
+            0,
+            1,
+            None,
+            0,
+            Some(&[PCWSTR(text.as_ptr())]),
+            None,
+        )
+    };
+}
+
 /// Restore the borrowed desktop window to its previous placement.
 pub fn restore_window(window: &impl raw_window_handle::HasWindowHandle) {
     use raw_window_handle::RawWindowHandle;

@@ -26,11 +26,15 @@ enum Action<'a> {
     Commit,
 }
 
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn parse<'a>(args: &'a [&str]) -> Result<(&'a str, Action<'a>)> {
     let [verb, id, rest @ ..] = args else {
         return Err("expected action and transaction ID".into());
     };
-    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !valid_id(id) {
         return Err("invalid transaction ID".into());
     }
     let action = match (*verb, rest) {
@@ -57,7 +61,7 @@ fn parse<'a>(args: &'a [&str]) -> Result<(&'a str, Action<'a>)> {
     Ok((id, action))
 }
 
-fn run() -> Result<()> {
+fn run(phase: &mut &str) -> Result<()> {
     let args: Vec<_> = env::args_os()
         .skip(1)
         .map(|s| s.into_string().map_err(|_| "invalid Unicode"))
@@ -67,6 +71,16 @@ fn run() -> Result<()> {
     if pipe::current_user_sid()? != "S-1-5-18" {
         return Err("deferred LocalSystem action required".into());
     }
+    *phase = match action {
+        Action::Install(_) => "install",
+        Action::Maintain => "maintenance",
+        Action::Handoff => "handoff",
+        Action::Provision => "publication",
+        Action::VerifyReady => "readiness",
+        Action::Uninstall { .. } => "uninstall",
+        Action::Rollback | Action::UndoHandoff => "rollback",
+        Action::Commit | Action::FinishHandoff => "commit",
+    };
     let layout = Layout::resolve()?;
     match action {
         Action::Install(_) | Action::Handoff | Action::Maintain | Action::Uninstall { .. } => {
@@ -77,10 +91,19 @@ fn run() -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let mut phase = "initialization";
+    match run(&mut phase) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Meridian provisioning failed: {error}");
+            // Serde errors can quote arbitrary keys or values from private state.
+            let reason = if error.is::<serde_json::Error>() {
+                "invalid installation metadata".to_owned()
+            } else {
+                error.to_string()
+            };
+            let message = format!("Meridian {phase} failed: {reason}");
+            mihomo_platform::report_provisioning_failure(&message);
+            eprintln!("{message}");
             ExitCode::FAILURE
         }
     }

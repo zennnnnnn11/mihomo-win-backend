@@ -264,6 +264,15 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 - On Windows 11 build 26300, a failed major upgrade after `StartServices` restored the original binaries and a running service, but `sc.exe qfailure` returned a zero reset period and no actions. The service registration and its recovery policy have separate lifetimes.
 - Reapply and read back the packaged recovery policy on the verified service handle during rollback, before restarting a previously running service. During an upgrade, the incoming rollback can see no service until the outgoing handoff restores it.
 
+### W-034 — Advertised shortcuts self-heal against SYSTEM-only component key paths
+- Clicking an advertised MSI shortcut (`Advertise="yes"`) runs Windows Installer feature verification under the launching user's unelevated token. Because `C:\ProgramData\Mihomo\assets\Country.mmdb` and `C:\Program Files\Mihomo\core\mihomo.exe` live in SYSTEM/Administrators-only protected directories, detection fails with `MsiInstaller` Event 1004 ("does not exist") and triggers an unwanted reconfiguration on every click.
+- Author both Start Menu and optional Public Desktop shortcuts as non-advertised shortcuts (`Target="[AppDir]mihomo-app.exe"`) with separate HKCU key paths so ICE43/57/69 pass cleanly and launching the `.lnk` never invokes MSI self-healing.
+
+### W-035 — Cleanup can outlive the MSI transaction
+- An Explorer or scanner handle can briefly block directory removal after `RemoveFiles`. Retry access, sharing and nonempty-directory failures with bounded backoff. Keep the protected journal recoverable if the last removal remains blocked. Check the Application log for `Meridian Provisioning` event 1, including its insertion string.
+- Only `Cleaning` has already completed the user and firewall work. With no registered service, validate the SYSTEM-owned root, exact ACL, transaction ID format, product record and owner before finishing that stage. Never replay purge or infer ownership from an empty ProgramData directory.
+- A retained `fonts` directory belongs to the user. Validate the app and font directory handles before reusing them. The same empty-or-fonts-only rule applies when resuming `Cleaning`. An edited or missing policy is rollback data. Only the protected `private\installation.json` identifies the enrollment.
+
 ## 3. Meridian and GPUI 0.3.0
 
 The source references below refer to the installed crates.io 0.3.0 packages unless a different version is named. Recheck these paths on upgrades.

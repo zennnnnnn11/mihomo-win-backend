@@ -1,6 +1,6 @@
 use crate::{
     Action, Result,
-    layout::{Layout, present, unlink},
+    layout::{Layout, present, remove_dir, unlink},
 };
 use mihomo_config::write_atomic;
 use mihomo_contract::update::Sha256Digest;
@@ -121,19 +121,14 @@ impl Backup {
         })
     }
 
-    fn validate(&self, layout: &Layout) -> Result<Installation> {
+    fn validate(&self) -> Result<Installation> {
         let installed: Installation = serde_json::from_str(&self.installation)?;
         pipe::validate_user_sid(&installed.owner_sid)?;
         if installed.product != "Meridian/v1" {
             return Err("unrecognized installation".into());
         }
-        // A lost policy can be rebuilt from the protected ownership record.
-        // Never silently replace a manually administered policy.
-        if let Some(policy) = &self.policy
-            && serde_json::from_str::<serde_json::Value>(policy)? != installed.policy(layout)
-        {
-            return Err("policy differs from managed installation".into());
-        }
+        // Policy is rollback data. Only the protected installation record
+        // identifies the product and its enrolled user.
         if let Some(pin) = &self.pin {
             serde_json::from_str::<Sha256Digest>(pin)?;
         }
@@ -195,11 +190,14 @@ impl Journal {
         let service = layout.service(ServiceAccess::STOP)?;
         let (owner, previous, stage) = match action {
             Action::Install(expected) => {
-                layout.require_fresh(service.is_some())?;
                 let owner = pipe::console_user_sid()?;
                 if !expected.is_empty() && owner != expected {
                     return Err("console user changed".into());
                 }
+                if service.is_none() && present(&layout.data)? {
+                    Self::finish_interrupted_cleanup(layout)?;
+                }
+                layout.require_fresh(service.is_some())?;
                 paths::create_managed(&layout.data, None)?;
                 (owner, None, Stage::Prepared)
             }
@@ -211,12 +209,14 @@ impl Journal {
                     return Err("previous transaction requires recovery".into());
                 }
                 let old = Backup::capture(layout)?;
-                let installed = old.validate(layout)?;
-                layout.check(&installed.owner_sid)?;
+                let installed = old.validate()?;
+                layout.check_existing(&installed.owner_sid)?;
                 let stage = if action == Action::Handoff {
                     Stage::Handoff
                 } else if let Action::Uninstall { purge } = action {
-                    pipe::verify_uninstall_user(&installed.owner_sid)?;
+                    if purge {
+                        pipe::verify_uninstall_user(&installed.owner_sid)?;
+                    }
                     Stage::Uninstall { purge }
                 } else {
                     Stage::Prepared
@@ -245,15 +245,15 @@ impl Journal {
         };
         if let Err(error) = journal.save(layout) {
             if journal.previous.is_none() {
-                fs::remove_dir(&layout.data)?;
+                remove_dir(&layout.data)?;
             }
             return Err(error);
         }
         if let Some(service) = service {
             scm::stop_and_wait(&service)?;
         }
-        if journal.previous.is_none() {
-            layout.create(&journal.owner)?;
+        if journal.stage == Stage::Prepared {
+            layout.create(&journal.owner, journal.previous.is_none())?;
         }
         Ok(())
     }
@@ -271,7 +271,7 @@ impl Journal {
         if let Some(old) = &mut self.previous {
             // The service may have completed a pin update during shutdown.
             let current = Backup::capture(layout)?;
-            if current.validate(layout)?.owner_sid != self.owner
+            if current.validate()?.owner_sid != self.owner
                 || old.installation != current.installation
                 || old.policy != current.policy
             {
@@ -311,7 +311,7 @@ impl Journal {
                 Err("missing transaction".into())
             };
         };
-        let mut journal = Self::decode(&text, id, layout)?;
+        let mut journal = Self::decode(&text, Some(id))?;
         if (leaf == HANDOFF) != (journal.stage == Stage::Handoff) {
             return Err("unexpected handoff state".into());
         }
@@ -320,9 +320,11 @@ impl Journal {
             (Stage::Published, Action::VerifyReady) => {
                 layout.check(&journal.owner)?;
                 let current = Backup::capture(layout)?;
-                if current.policy.is_none()
+                let expected = Installation::bundled(journal.owner.clone())?;
+                if current.policy.as_deref()
+                    != Some(serde_json::to_string(&expected.policy(layout))?.as_str())
                     || current.pin.is_some()
-                    || current.validate(layout)? != Installation::bundled(journal.owner.clone())?
+                    || current.validate()? != expected
                     || layout
                         .service(ServiceAccess::empty())?
                         .ok_or("missing service")?
@@ -341,7 +343,7 @@ impl Journal {
                 if layout.service(ServiceAccess::empty())?.is_some() {
                     return Err("MSI has not removed service".into());
                 }
-                layout.check(&journal.owner)?;
+                layout.check_existing(&journal.owner)?;
                 // The MSI script has succeeded. Any interrupted cleanup must
                 // resume forward, never claim to roll user data back.
                 journal.stage = Stage::Removing { purge };
@@ -351,7 +353,7 @@ impl Journal {
                     &layout.app.join("mihomo-app.exe"),
                     purge,
                 )?;
-                layout.remove_firewall()?;
+                mihomo_platform::firewall::Firewall::remove_packaged()?;
                 journal.stage = Stage::Cleaning;
                 journal.save(layout)?;
             }
@@ -361,11 +363,12 @@ impl Journal {
             }
             (_, Action::Rollback) => {
                 if let Some(previous) = journal.previous {
-                    layout.check(&journal.owner)?;
+                    layout.check_existing(&journal.owner)?;
                     if matches!(
                         journal.stage,
                         Stage::Publishing | Stage::Published | Stage::Ready
                     ) {
+                        paths::verify_managed(&layout.private(), None)?;
                         previous.restore(&layout.private())?;
                     }
                     // MSI recreates a deleted service without its recovery actions.
@@ -386,24 +389,65 @@ impl Journal {
             }
             _ => return Err("unexpected provisioning sequence".into()),
         }
-        layout.clean(&journal.owner)?;
+        journal.finish_cleanup(layout, root)
+    }
+
+    // Only committed uninstall cleanup may cross an MSI transaction boundary.
+    // In particular, never replay the impersonated user cleanup or firewall work.
+    fn finish_interrupted_cleanup(layout: &Layout) -> Result<()> {
+        paths::verify_managed(&layout.data, None)?;
+        let root = ProtectedDirectory::pin(&layout.data)?;
+        let text = read(&root, JOURNAL, 128 * 1024)?.ok_or("missing cleanup journal")?;
+        let journal = Self::decode(&text, None)?;
+        for entry in fs::read_dir(&layout.data)? {
+            let name = entry?.file_name();
+            if name != JOURNAL
+                && !matches!(
+                    name.to_str(),
+                    Some("inbox" | "private" | "runtime" | "assets")
+                )
+            {
+                return Err("unexpected installation data".into());
+            }
+        }
+        layout.check_reusable_app()?;
+        layout.check_existing(&journal.owner)?;
+        journal.finish_cleanup(layout, root)
+    }
+
+    fn finish_cleanup(&self, layout: &Layout, root: ProtectedDirectory) -> Result<()> {
+        layout.clean(&self.owner)?;
         for entry in fs::read_dir(&layout.data)? {
             if entry?.file_name() != JOURNAL {
                 return Err("unexpected installation data retained".into());
             }
         }
-        unlink(&root, leaf)?;
+        unlink(&root, JOURNAL)?;
         drop(root);
-        fs::remove_dir(&layout.data)?;
+        if let Err(error) = remove_dir(&layout.data) {
+            // A persistent lock must not turn a verified removal into an
+            // unowned empty directory that no subsequent install can finish.
+            if self.stage == Stage::Cleaning {
+                let _root = ProtectedDirectory::pin(&layout.data)?;
+                paths::verify_managed(&layout.data, None)?;
+                self.save(layout)?;
+            }
+            return Err(error.into());
+        }
         Ok(())
     }
 
-    fn decode(text: &str, id: &str, layout: &Layout) -> Result<Self> {
+    fn decode(text: &str, id: Option<&str>) -> Result<Self> {
         let journal: Self = serde_json::from_str(text)?;
         pipe::validate_user_sid(&journal.owner)?;
-        if journal.id != id
+        let expected = match id {
+            Some(id) => journal.id == id,
+            None => journal.stage == Stage::Cleaning,
+        };
+        if !expected
+            || !crate::valid_id(&journal.id)
             || match &journal.previous {
-                Some(old) => old.validate(layout)?.owner_sid != journal.owner,
+                Some(old) => old.validate()?.owner_sid != journal.owner,
                 None => {
                     journal.running
                         || matches!(

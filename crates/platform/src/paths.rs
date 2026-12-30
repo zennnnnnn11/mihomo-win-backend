@@ -128,8 +128,14 @@ fn inspect(file: &File, directory: bool) -> Result<u32> {
     unsafe { GetFileInformationByHandle(handle(file), &raw mut info)? };
     // SAFETY: Borrowed disk candidate remains open for the call.
     let kind = unsafe { GetFileType(handle(file)) };
-    if kind != FILE_TYPE_DISK
-        || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE).0 != 0
+    if kind != FILE_TYPE_DISK {
+        return Err(Error::Denied("not a disk handle"));
+    }
+    verify_file_info(&info, directory)
+}
+
+fn verify_file_info(info: &BY_HANDLE_FILE_INFORMATION, directory: bool) -> Result<u32> {
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE).0 != 0
         || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0) != directory
         || (!directory && info.nNumberOfLinks != 1)
     {
@@ -431,6 +437,24 @@ fn rename_candidate(file: &File, name: &ConfigName) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reparse_points_are_never_plain_directories_or_files() {
+        for directory in [false, true] {
+            let mut info = BY_HANDLE_FILE_INFORMATION {
+                dwFileAttributes: if directory {
+                    FILE_ATTRIBUTE_DIRECTORY.0
+                } else {
+                    0
+                },
+                nNumberOfLinks: 1,
+                ..Default::default()
+            };
+            assert!(verify_file_info(&info, directory).is_ok());
+            info.dwFileAttributes |= FILE_ATTRIBUTE_REPARSE_POINT.0;
+            assert!(verify_file_info(&info, directory).is_err());
+        }
+    }
 
     #[test]
     fn publish_replaces_the_same_leaf_without_leaving_temporaries() -> Result<()> {

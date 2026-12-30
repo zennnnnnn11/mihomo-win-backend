@@ -1,27 +1,32 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?define DesktopEnabled='MERIDIAN_DESKTOP = "1" OR (NOT MERIDIAN_DESKTOP AND MERIDIAN_SAVED_DESKTOP = "1")' ?>
   <Fragment>
     <Property Id="MERIDIAN_DESKTOP" Secure="yes" />
     <Property Id="MERIDIAN_SAVED_DESKTOP">
       <RegistrySearch Id="DesktopPreference" Root="HKLM" Key="Software\Meridian" Name="Desktop" Type="raw" Bitness="always64" />
     </Property>
     <StandardDirectory Id="DesktopFolder" />
+    <!-- Per-machine shell folders, separate HKCU key paths for ICE43/57.
+         The directory target also resolves during a shortcut-only repair (ICE69). -->
     <ComponentGroup Id="Shortcuts">
       <Component Id="DesktopApp" Directory="AppDir">
-        <File Id="DesktopApp" Source="$(Stage)\mihomo-app.exe" KeyPath="yes">
-          <Shortcut Id="MenuLink" Directory="ProgramMenuFolder" Name="Meridian" Advertise="yes" WorkingDirectory="AppDir" Icon="Meridian.ico" />
-        </File>
+        <File Id="DesktopApp" Source="$(Stage)\mihomo-app.exe" KeyPath="yes" />
       </Component>
-      <Component Id="DesktopChoice" Directory="AppDir" Guid="9B3DC961-D25A-40D3-9D94-71E7A4718319"
-                 Condition='MERIDIAN_DESKTOP = "1" OR (NOT MERIDIAN_DESKTOP AND MERIDIAN_SAVED_DESKTOP = "1")'>
+      <Component Id="MenuChoice" Directory="AppDir" Guid="06C8CA82-3289-43C2-AAB3-B23E0C4939F0">
+        <RegistryValue Root="HKCU" Key="Software\Meridian" Name="Menu" Type="string" Value="1" KeyPath="yes" />
+        <Shortcut Id="MenuLink" Directory="ProgramMenuFolder" Name="Meridian"
+                  Target="[AppDir]mihomo-app.exe" WorkingDirectory="AppDir" Icon="Meridian.ico" />
+      </Component>
+      <Component Id="DesktopPreference" Directory="AppDir" Guid="9B3DC961-D25A-40D3-9D94-71E7A4718319"
+                 Condition='$(DesktopEnabled)'>
         <RegistryValue Root="HKLM" Key="Software\Meridian" Name="Desktop" Type="string" Value="1" KeyPath="yes" />
       </Component>
+      <Component Id="DesktopChoice" Directory="AppDir" Guid="065EC318-64C1-4F1D-A97A-19F26160563F"
+                 Condition='$(DesktopEnabled)'>
+        <Shortcut Id="DesktopLink" Directory="DesktopFolder" Name="Meridian"
+                  Target="[AppDir]mihomo-app.exe" WorkingDirectory="AppDir" Icon="Meridian.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Meridian" Name="Desktop" Type="string" Value="1" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
-
-    <!-- Both advertised links must target the executable's key path. Add the
-         optional row to this session only, before MSI scripts shortcut work. -->
-    <CustomAction Id="DesktopLink" BinaryRef="Session" DllEntry="MeridianDesktop" Execute="immediate" Return="check" />
-    <InstallExecuteSequence>
-      <Custom Action="DesktopLink" After="CostFinalize" Condition="$DesktopChoice = 3 OR ?DesktopChoice = 3" />
-    </InstallExecuteSequence>
   </Fragment>
 </Wix>

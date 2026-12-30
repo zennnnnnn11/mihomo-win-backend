@@ -24,16 +24,16 @@ use windows::{
 };
 
 pub(super) fn drain(interactive: bool, recover: bool) -> Result<()> {
-    let finish = || {
-        request(interactive)?;
-        if recover {
-            recover_proxy()?;
-        }
-        Ok(())
-    };
     loop {
-        match finish() {
-            Ok(()) => return Ok(()),
+        match request(interactive) {
+            Ok(()) => {
+                // A missing client or stale journal must not prevent repair or
+                // retention. MSI independently rejects purge pending recovery.
+                if recover {
+                    let _ = recover_proxy();
+                }
+                return Ok(());
+            }
             Err(error @ (Error::Verification(_) | Error::Timeout(_))) => return Err(error),
             Err(error) => {
                 if !interactive || !retry() {

@@ -173,11 +173,24 @@ pub fn console_user_sid() -> Result<String> {
     console_token().map(|(_, sid)| sid)
 }
 
-fn with_console_user(expected: &str, action: impl FnOnce(HANDLE) -> Result<()>) -> Result<()> {
-    let (token, sid) = console_token()?;
-    if sid != expected {
-        return Err(Error::Denied("different console user"));
+// Retention can finish without a console. Purge must prove whose data it erases.
+fn enrolled<T>(expected: &str, purge: bool, console: Result<(T, String)>) -> Result<Option<T>> {
+    match console {
+        Ok((token, sid)) if sid == expected => Ok(Some(token)),
+        _ if !purge => Ok(None),
+        Ok(_) => Err(Error::Denied("different console user")),
+        Err(error) => Err(error),
     }
+}
+
+fn with_console_user(
+    expected: &str,
+    purge: bool,
+    action: impl FnOnce(HANDLE) -> Result<()>,
+) -> Result<()> {
+    let Some(token) = enrolled(expected, purge, console_token())? else {
+        return Ok(());
+    };
     // SAFETY: The verified WTS primary token stays live until after the thread
     // reverts. Only synchronous internal operations run inside this scope.
     unsafe { ImpersonateLoggedOnUser(*token)? };
@@ -185,20 +198,23 @@ fn with_console_user(expected: &str, action: impl FnOnce(HANDLE) -> Result<()>) 
     action(*token)
 }
 
-/// Refuse removal while the enrolled user still needs the proxy recovery client.
+/// Refuse purge while the enrolled user still needs the proxy recovery client.
 ///
 /// # Errors
 /// Fails on a console mismatch, inaccessible profile or outstanding journal.
 pub fn verify_uninstall_user(expected: &str) -> Result<()> {
-    with_console_user(expected, crate::paths::verify_proxy_recovered)
+    with_console_user(expected, true, crate::paths::verify_proxy_recovered)
 }
 
 /// Remove only the enrolled desktop's matching startup entry and optional local data.
 ///
 /// # Errors
-/// Fails closed on session changes, impersonation errors or unsafe profile paths.
+/// Purge requires the enrolled console. Both modes reject unsafe impersonation.
 pub fn cleanup_console_user(expected: &str, app: &std::path::Path, purge: bool) -> Result<()> {
-    with_console_user(expected, |token| {
+    with_console_user(expected, purge, |token| {
+        if purge {
+            crate::paths::verify_proxy_recovered(token)?;
+        }
         crate::autostart::Autostart::with_args("Mihomo", app, &["--silent"])?.remove_owned()?;
         if purge {
             crate::paths::purge_local_data(token)?;
@@ -332,6 +348,19 @@ pub fn authenticate(server: &NamedPipeServer) -> Result<ClientIdentity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_skips_an_unavailable_owner_but_purge_requires_one() -> Result<()> {
+        for purge in [false, true] {
+            assert_eq!(enrolled("owner", purge, Ok((7, "owner".into())))?, Some(7));
+        }
+        for console in [Ok((7, "other".into())), Err(Error::Denied("no console"))] {
+            assert_eq!(enrolled("owner", false, console)?, None);
+        }
+        assert!(enrolled("owner", true, Ok((7, "other".into()))).is_err());
+        assert!(enrolled::<u32>("owner", true, Err(Error::Denied("no console"))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn console_id_excludes_service_and_detached_sessions() {
