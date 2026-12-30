@@ -103,6 +103,14 @@ fn purge(path: &Path, profiles: bool) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn verify_proxy_recovered(token: HANDLE) -> Result<()> {
+    let local = known_folder(&FOLDERID_LocalAppData, Some(token))?;
+    if local.join(r"Mihomo\proxy-journal.json").try_exists()? {
+        return Err(Error::Conflict("recover system proxy before uninstall"));
+    }
+    Ok(())
+}
+
 pub(crate) fn purge_local_data(token: HANDLE) -> Result<()> {
     let local = known_folder(&FOLDERID_LocalAppData, Some(token))?;
     purge(&local.join("Mihomo"), false)

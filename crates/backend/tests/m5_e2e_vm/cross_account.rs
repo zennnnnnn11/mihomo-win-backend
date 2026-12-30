@@ -174,7 +174,7 @@ pub(super) fn standard_user_probe() -> Result<()> {
         denied(
             key,
             fs::File::options()
-                .access_mode(0x0010_0003)
+                .access_mode(0x0010_0083)
                 .share_mode(0)
                 .open(name),
         )?;

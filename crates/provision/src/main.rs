@@ -1,5 +1,6 @@
 //! Non-impersonating MSI actions. MSI owns service registration and payload files.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod layout;
 mod transaction;

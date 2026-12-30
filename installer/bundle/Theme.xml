@@ -40,6 +40,7 @@
         <Text>#(loc.Install)</Text>
         <Text Condition="Upgrading">#(loc.Upgrade)</Text>
         <ButtonImage ImageFile="Primary.png" />
+        <ButtonFocusImage ImageFile="Focus.png" />
         <ButtonHoverImage ImageFile="Hover.png" />
         <ButtonSelectedImage ImageFile="Pressed.png" />
       </Button>
@@ -53,6 +54,7 @@
       <Button Name="RepairButton" X="-32" Y="-28" Width="136" Height="38" TabStop="yes" FontId="Primary">
         <Text>#(loc.Repair)</Text>
         <ButtonImage ImageFile="Primary.png" />
+        <ButtonFocusImage ImageFile="Focus.png" />
         <ButtonHoverImage ImageFile="Hover.png" />
         <ButtonSelectedImage ImageFile="Pressed.png" />
       </Button>
@@ -78,6 +80,7 @@
       <Button Name="LaunchButton" X="-32" Y="-28" Width="136" Height="38" TabStop="yes" FontId="Primary" HideWhenDisabled="yes">
         <Text>#(loc.Launch)</Text>
         <ButtonImage ImageFile="Primary.png" />
+        <ButtonFocusImage ImageFile="Focus.png" />
         <ButtonHoverImage ImageFile="Hover.png" />
         <ButtonSelectedImage ImageFile="Pressed.png" />
       </Button>

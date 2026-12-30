@@ -24,7 +24,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "macros", "rt"] }
 tracing = "0.1"
 windows = { version = "0.62.2", features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_System_IO",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",

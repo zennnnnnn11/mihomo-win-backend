@@ -11,9 +11,9 @@ use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::{
-            EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW, OpenProcess, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-            SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
+            CREATE_NO_WINDOW, EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW, OpenProcess,
+            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
         },
         UI::WindowsAndMessaging::{
             FindWindowW, GetWindowThreadProcessId, IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL,
@@ -23,9 +23,16 @@ use windows::{
     core::{HRESULT, Owned, PCWSTR, PWSTR, w},
 };
 
-pub(super) fn drain(interactive: bool) -> Result<()> {
+pub(super) fn drain(interactive: bool, recover: bool) -> Result<()> {
+    let finish = || {
+        request(interactive)?;
+        if recover {
+            recover_proxy()?;
+        }
+        Ok(())
+    };
     loop {
-        match request(interactive) {
+        match finish() {
             Ok(()) => return Ok(()),
             Err(error @ (Error::Verification(_) | Error::Timeout(_))) => return Err(error),
             Err(error) => {
@@ -37,12 +44,45 @@ pub(super) fn drain(interactive: bool) -> Result<()> {
     }
 }
 
+// A CLI-only session can still own WinINet after the desktop has exited.
+// Run the existing locked, ownership-checked recovery as the original user.
+fn recover_proxy() -> Result<()> {
+    use std::{
+        os::windows::{io::AsRawHandle, process::CommandExt},
+        process::{Command, Stdio},
+    };
+    use windows::Win32::Foundation::HANDLE;
+
+    let data = paths::local_app_data()?.join("Mihomo");
+    if !data.join("proxy-journal.json").try_exists()? {
+        return Ok(());
+    }
+    let mut child = Command::new(paths::program_files()?.join(r"Mihomo\mihomo-ctl.exe"))
+        .arg("--data-dir")
+        .arg(data)
+        .args(["sysproxy", "recover"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // SAFETY: The child owns this process handle throughout the bounded wait.
+    let wait = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 15_000) };
+    if wait != WAIT_OBJECT_0 {
+        return Err(Error::Timeout("proxy recovery"));
+    }
+    if !child.wait()?.success() {
+        return Err(Error::Conflict("proxy recovery"));
+    }
+    Ok(())
+}
+
 fn retry() -> bool {
     // SAFETY: Modal system dialog with static terminated strings and no borrowed owner.
     let response = unsafe {
         MessageBoxW(
             None,
-            w!("Meridian 尚未安全退出。请等待当前操作完成或手动退出 Meridian，然后重试。"),
+            w!("请等待 Meridian 退出并恢复系统代理后重试。"),
             w!("Meridian"),
             MB_ICONWARNING | MB_RETRYCANCEL | MB_SETFOREGROUND,
         )

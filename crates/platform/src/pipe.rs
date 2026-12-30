@@ -5,7 +5,7 @@ mod auth;
 pub(crate) use auth::process_user_sid;
 pub use auth::{
     ClientIdentity, SessionPolicy, active_console_session_id, authenticate, cleanup_console_user,
-    console_user_sid, current_user_sid,
+    console_user_sid, current_user_sid, verify_uninstall_user,
 };
 
 use std::{io, time::Duration};
@@ -19,8 +19,9 @@ use windows::{
         },
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
-            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_DATA,
-            OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+            FILE_SHARE_NONE, FILE_WRITE_DATA, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+            SECURITY_SQOS_PRESENT, SYNCHRONIZE,
         },
         System::{
             Pipes::GetNamedPipeServerProcessId,
@@ -43,7 +44,10 @@ use crate::{
 pub const SERVICE_PIPE: &str = r"\\.\pipe\mihomo-win-control";
 pub const MAX_INSTANCES: usize = 8;
 pub const MIHOMO_SDDL: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)";
-const CLIENT_ACCESS: u32 = SYNCHRONIZE.0 | FILE_READ_DATA.0 | FILE_WRITE_DATA.0;
+// CreateFileW checks attribute access even on an explicit data-only open.
+// FILE_APPEND_DATA would also grant FILE_CREATE_PIPE_INSTANCE.
+const CLIENT_ACCESS: u32 =
+    SYNCHRONIZE.0 | FILE_READ_ATTRIBUTES.0 | FILE_READ_DATA.0 | FILE_WRITE_DATA.0;
 const MAX_PIPE_NAME_UNITS: usize = 256;
 
 /// Disconnects that can race a pending server accept.
@@ -323,10 +327,10 @@ mod tests {
     fn descriptors_grant_exact_rights() {
         assert_eq!(
             service_sddl("S-1-5-21-11-22-33-1001").unwrap(),
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100003;;;S-1-5-21-11-22-33-1001)"
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100083;;;S-1-5-21-11-22-33-1001)"
         );
         assert_eq!(MIHOMO_SDDL, "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)");
-        assert_eq!(CLIENT_ACCESS, 0x0010_0003);
+        assert_eq!(CLIENT_ACCESS, 0x0010_0083);
         assert!(service_sddl("S-1-12-1-1-2-3-4").is_ok());
         for sid in [
             "WD",

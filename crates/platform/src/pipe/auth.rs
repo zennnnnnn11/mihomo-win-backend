@@ -173,24 +173,38 @@ pub fn console_user_sid() -> Result<String> {
     console_token().map(|(_, sid)| sid)
 }
 
-/// Remove only the enrolled desktop's matching startup entry and optional local data.
-///
-/// # Errors
-/// Fails closed on session changes, impersonation errors or unsafe profile paths.
-pub fn cleanup_console_user(expected: &str, app: &std::path::Path, purge: bool) -> Result<()> {
+fn with_console_user(expected: &str, action: impl FnOnce(HANDLE) -> Result<()>) -> Result<()> {
     let (token, sid) = console_token()?;
     if sid != expected {
         return Err(Error::Denied("different console user"));
     }
     // SAFETY: The verified WTS primary token stays live until after the thread
-    // reverts. No callbacks or asynchronous work cross this synchronous scope.
+    // reverts. Only synchronous internal operations run inside this scope.
     unsafe { ImpersonateLoggedOnUser(*token)? };
     let _guard = ImpersonationGuard(PhantomData);
-    crate::autostart::Autostart::with_args("Mihomo", app, &["--silent"])?.remove_owned()?;
-    if purge {
-        crate::paths::purge_local_data(*token)?;
-    }
-    Ok(())
+    action(*token)
+}
+
+/// Refuse removal while the enrolled user still needs the proxy recovery client.
+///
+/// # Errors
+/// Fails on a console mismatch, inaccessible profile or outstanding journal.
+pub fn verify_uninstall_user(expected: &str) -> Result<()> {
+    with_console_user(expected, crate::paths::verify_proxy_recovered)
+}
+
+/// Remove only the enrolled desktop's matching startup entry and optional local data.
+///
+/// # Errors
+/// Fails closed on session changes, impersonation errors or unsafe profile paths.
+pub fn cleanup_console_user(expected: &str, app: &std::path::Path, purge: bool) -> Result<()> {
+    with_console_user(expected, |token| {
+        crate::autostart::Autostart::with_args("Mihomo", app, &["--silent"])?.remove_owned()?;
+        if purge {
+            crate::paths::purge_local_data(token)?;
+        }
+        Ok(())
+    })
 }
 
 /// Selected by trusted service policy independently of the client's claims.

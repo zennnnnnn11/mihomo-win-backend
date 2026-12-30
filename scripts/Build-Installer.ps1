@@ -82,6 +82,10 @@ function New-ButtonImage($Name, $Color) {
     $rect = [Windows.Rect]::new(0,0,136,38)
     $context.DrawRectangle($brush.ConvertFromString('#F5F5F7'), $null, $rect)
     $context.DrawRoundedRectangle($brush.ConvertFromString($Color), $null, $rect, 10, 10)
+    if ($Name -eq 'Focus') {
+        $ring = [Windows.Media.Pen]::new($brush.ConvertFromString('#B8B8BC'), 1)
+        $context.DrawRoundedRectangle($null, $ring, [Windows.Rect]::new(3,3,130,32), 7, 7)
+    }
     $context.Close()
     $image = [Windows.Media.Imaging.RenderTargetBitmap]::new(408,114,288,288,[Windows.Media.PixelFormats]::Pbgra32)
     $image.Render($visual)
@@ -125,6 +129,7 @@ try {
     Assert-Digest "$stage\Country.mmdb" $lock.country.sha256
     New-MeridianIcon
     New-ButtonImage Primary '#1D1D1F'
+    New-ButtonImage Focus '#1D1D1F'
     New-ButtonImage Hover '#323236'
     New-ButtonImage Pressed '#101012'
 

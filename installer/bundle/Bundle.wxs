@@ -7,6 +7,7 @@
       <Payload SourceFile="$(Stage)\Meridian.BAFunctions.dll" bal:BAFunctions="yes" />
       <Payload SourceFile="$(Stage)\Primary.png" />
       <Payload SourceFile="$(Stage)\Hover.png" />
+      <Payload SourceFile="$(Stage)\Focus.png" />
       <Payload SourceFile="$(Stage)\Pressed.png" />
       <Payload SourceFile="..\licenses\THIRD-PARTY-NOTICES.txt" />
     </BootstrapperApplication>

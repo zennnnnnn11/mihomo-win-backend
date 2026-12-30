@@ -189,7 +189,10 @@ extern "system" fn callback(
                 // SAFETY: The engine in Create's context outlives the callback.
                 let engine = unsafe { &*context.cast::<Engine>() };
                 if engine.flag(w!("MeridianDrain"))? {
-                    maintenance::drain(engine.flag(w!("MeridianInteractive"))?)?;
+                    let recover = !engine.flag(w!("WixBundleElevated"))?
+                        && (engine.flag(w!("WixBundleInstalled"))?
+                            || engine.flag(w!("Upgrading"))?);
+                    maintenance::drain(engine.flag(w!("MeridianInteractive"))?, recover)?;
                 }
                 Ok(())
             });

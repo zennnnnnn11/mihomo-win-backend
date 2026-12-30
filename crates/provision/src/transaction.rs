@@ -15,7 +15,7 @@ use std::{
     io::{self, Read},
     path::Path,
 };
-use windows_service::service::{ServiceAccess, ServiceState};
+use windows_service::service::{Service, ServiceAccess, ServiceState};
 
 const LOCK: &str = include_str!("../../../installer/artifacts.lock.json");
 const HANDOFF: &str = "handoff-v1.json";
@@ -23,6 +23,17 @@ const JOURNAL: &str = "provision-v1.json";
 const INSTALL: &str = "installation.json";
 const POLICY: &str = "policy.json";
 const PIN: &str = "core-pin.json";
+
+fn configure_recovery(service: &Service) -> Result<()> {
+    // MSI's native failure actions table is unreliable (WIX1149).
+    service.update_failure_actions(scm::recovery())?;
+    let actual = service.get_failure_actions()?;
+    let expected = scm::recovery();
+    if actual.actions != expected.actions || actual.reset_period != expected.reset_period {
+        return Err("service recovery mismatch".into());
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -205,9 +216,7 @@ impl Journal {
                 let stage = if action == Action::Handoff {
                     Stage::Handoff
                 } else if let Action::Uninstall { purge } = action {
-                    if pipe::console_user_sid()? != installed.owner_sid {
-                        return Err("uninstall requires the enrolled console user".into());
-                    }
+                    pipe::verify_uninstall_user(&installed.owner_sid)?;
                     Stage::Uninstall { purge }
                 } else {
                     Stage::Prepared
@@ -279,13 +288,7 @@ impl Journal {
             &dir.path().join(POLICY),
             &serde_json::to_vec(&install.policy(layout))?,
         )?;
-        // MSI's native failure actions table is unreliable (WIX1149).
-        service.update_failure_actions(scm::recovery())?;
-        let actual = service.get_failure_actions()?;
-        let expected = scm::recovery();
-        if actual.actions != expected.actions || actual.reset_period != expected.reset_period {
-            return Err("service recovery mismatch".into());
-        }
+        configure_recovery(&service)?;
         self.stage = Stage::Published;
         self.save(layout)
     }
@@ -365,13 +368,18 @@ impl Journal {
                     ) {
                         previous.restore(&layout.private())?;
                     }
-                    if journal.running {
-                        let service = layout
-                            .service(ServiceAccess::START)?
-                            .ok_or("service not restored")?;
-                        if service.query_status()?.current_state == ServiceState::Stopped {
+                    // MSI recreates a deleted service without its recovery actions.
+                    if let Some(service) =
+                        layout.service(ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)?
+                    {
+                        configure_recovery(&service)?;
+                        if journal.running
+                            && service.query_status()?.current_state == ServiceState::Stopped
+                        {
                             service.start::<&str>(&[])?;
                         }
+                    } else if journal.running {
+                        return Err("service not restored".into());
                     }
                     return unlink(&root, leaf);
                 }

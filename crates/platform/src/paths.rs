@@ -2,8 +2,8 @@
 
 mod acl;
 mod managed;
-pub(crate) use managed::purge_local_data;
 pub use managed::{create_managed, verify_managed};
+pub(crate) use managed::{purge_local_data, verify_proxy_recovered};
 
 use crate::{
     Error, Result,
@@ -336,50 +336,114 @@ pub fn open_inbox(directory: &Path, owner_sid: &str, name: &ConfigName) -> Resul
 /// # Errors
 /// Propagates creation, owner/DACL, sync and atomic rename failures.
 pub fn publish_inbox(directory: &Path, name: &ConfigName, data: &[u8]) -> Result<()> {
-    use std::io::Write;
+    use std::{io::Write, os::windows::io::FromRawHandle};
     use windows::Win32::{
-        Security::{
-            DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+            FILE_SHARE_NONE,
         },
-        Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC, WRITE_OWNER},
     };
     let owner = crate::pipe::current_user_sid()?;
     let descriptor = crate::native::security_descriptor(&format!(
         "O:{owner}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRSD;;;{owner})"
     ))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: crate::native::bytes::<SECURITY_ATTRIBUTES>()?,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
     let mut tmp = tempfile::Builder::new().make_in(directory, |path| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .access_mode((FILE_GENERIC_WRITE | WRITE_DAC | WRITE_OWNER).0)
-            .open(path)
+        let name = wide(path).map_err(io::Error::other)?;
+        // SAFETY: CREATE_NEW binds the live descriptor at creation. The name
+        // is terminated and neither buffer is retained after the call.
+        let raw = unsafe {
+            CreateFileW(
+                windows::core::PCWSTR(name.as_ptr()),
+                (FILE_GENERIC_WRITE | DELETE).0,
+                FILE_SHARE_NONE,
+                Some(&raw const attributes),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .map_err(io::Error::from)?;
+        // SAFETY: A successful create returns one exclusively owned file handle.
+        Ok(unsafe { File::from_raw_handle(raw.0) })
     })?;
-    // SAFETY: The descriptor and exclusively created file remain live. Set
-    // security by handle before writing any potentially confidential data.
-    unsafe {
-        SetKernelObjectSecurity(
-            handle(tmp.as_file()),
-            OWNER_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | PROTECTED_DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR(descriptor.0),
-        )?;
-    }
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
-    // This file has no temporary attribute. TempPath::persist would require
-    // FILE_WRITE_ATTRIBUTES on the sealed leaf to clear that attribute.
-    let mut path = tmp.into_temp_path();
-    std::fs::rename(&path, directory.join(name))?;
-    path.disable_cleanup(true);
+    rename_candidate(tmp.as_file(), name)?;
+    tmp.disable_cleanup(true);
+    Ok(())
+}
+
+fn rename_candidate(file: &File, name: &ConfigName) -> Result<()> {
+    use windows::{
+        Wdk::Storage::FileSystem::{
+            FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+        },
+        Win32::System::IO::IO_STATUS_BLOCK,
+    };
+
+    // FILE_RENAME_INFORMATION with room for a 64-byte ASCII stem and ".yaml".
+    #[repr(C)]
+    struct Rename {
+        replace: u32,
+        root: HANDLE,
+        length: u32,
+        leaf: [u16; 69],
+    }
+    const _: () = assert!(
+        std::mem::offset_of!(Rename, leaf)
+            == std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName)
+    );
+    let mut info = Rename {
+        replace: 1,
+        root: HANDLE::default(),
+        length: u32::try_from(name.as_str().len())? * 2,
+        leaf: [0; 69],
+    };
+    if name.as_str().len() > info.leaf.len() {
+        return Err(Error::Invalid("candidate name"));
+    }
+    for (unit, byte) in info.leaf.iter_mut().zip(name.as_str().bytes()) {
+        *unit = u16::from(byte);
+    }
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: The synchronous DELETE handle, aligned input and writable status
+    // live through completion. A null root and a bare ConfigName rename in place
+    // without reopening the create-only directory with SYNCHRONIZE (W-020).
+    unsafe {
+        NtSetInformationFile(
+            handle(file),
+            &raw mut status,
+            (&raw const info).cast(),
+            crate::native::bytes::<Rename>()?,
+            FileRenameInformation,
+        )
+    }
+    .ok()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publish_replaces_the_same_leaf_without_leaving_temporaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let leaf = format!("{}.yaml", "a".repeat(64));
+        let name = leaf.parse().unwrap();
+        for contents in ["first", "second"] {
+            publish_inbox(dir.path(), &name, contents.as_bytes())?;
+            assert_eq!(std::fs::read_to_string(dir.path().join(&leaf))?, contents);
+            assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        }
+        Ok(())
+    }
 
     #[test]
     fn portable_requires_a_directory() -> Result<()> {

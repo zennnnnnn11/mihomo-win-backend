@@ -138,7 +138,7 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 
 ### W-006 — Generic write grants named pipe instance creation
 - Windows maps `FILE_APPEND_DATA` and `FILE_CREATE_PIPE_INSTANCE` to the same bit. An owner SID granted generic write on the service pipe can create additional server instances. See [Microsoft's named pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights).
-- Grant the enrolled user only `FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE` (`0x00100003`). Request the same explicit rights when opening the client handle. Protect the first instance and verify the server against SCM before sending any requests.
+- Grant the enrolled user only `FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE` (`0x00100083`). On Windows 11 build 26300 a medium-integrity `CreateFileW` open requesting `0x00100003` fails with access denied unless the DACL also grants `FILE_READ_ATTRIBUTES`. Elevated tests mask this through the Administrators ACE. Request the same explicit rights when opening the client handle. Protect the first instance and verify the server against SCM before sending any requests.
 
 ### W-007 — Pipe client access and Tokio handle transfer
 - Tokio's [client options](https://docs.rs/tokio/latest/tokio/net/windows/named_pipe/struct.ClientOptions.html) expose generic access switches. Use `CreateFileW` for the precise W-006 mask, identification SQOS and overlapped I/O. Transfer the fresh handle to `NamedPipeClient::from_raw_handle` once. Tokio owns it even if I/O registration fails.
@@ -194,8 +194,8 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 - A settings edit can precede a reload by hours. Point the proxy only at the confirmed effective port, even when a new runtime port is already saved. During replacement, journal both possible owned endpoints until read-back succeeds. Restore the original snapshot if the operation fails. Stop managing the connection if another writer changes it.
 
 ### W-020 — Same-directory replacement and inbox ownership
-- Windows may choose Administrators as the owner of a newly created file under an elevated token. A service candidate must belong to the enrolled user. Also, directory create-file access alone cannot replace a previous candidate. Set the owner and a protected DACL on the new file handle before writing, then sync and rename. Grant read and delete on the user's leaf. Keep delete-child forbidden on the directory. The service still opens the single-link candidate without write or delete sharing.
-- Windows tempfile persistence clears the temporary file attribute by path, which needs attribute-write access. The platform inbox publisher creates a normal file and renames it directly. The profile store and backend preferences continue to use ordinary atomic writes inside the user directory.
+- Windows may choose Administrators as the owner of a newly created file under an elevated token. A service candidate must belong to the enrolled user. Also, directory create-file access alone cannot replace a previous candidate. Supply the owner and protected DACL at creation, then sync and rename the exclusive handle. Grant read and delete on the user's leaf. Keep delete-child forbidden on the directory. The service still opens the single-link candidate without write or delete sharing.
+- Windows tempfile persistence clears the temporary file attribute by path, which needs attribute-write access. On Windows 11 build 26300, even a full-path rename reopens the target directory with `SYNCHRONIZE` and fails with error 5 on the create-only inbox. Use [FileRenameInformation](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information) with a null root and just the validated leaf. This preserves atomic replacement and the exact directory grant. The profile store and backend preferences continue to use ordinary atomic writes inside the user directory.
 
 ### W-021 — Stream connection notices can evict a sample
 - The duplex reconnect test exposed a race when a server sent one sample and closed immediately. A disconnect notification in the same one-slot channel replaced the unread sample. Reserve snapshot channels for measurements. Send connection notices on the ordered lifecycle feed and cancel the whole stream task, including connect and backoff, when the receiver closes.
@@ -259,6 +259,10 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 
 - WiX 7.0.1 [WixStdBA](https://github.com/wixtoolset/wix/blob/v7.0.1/src/ext/Bal/stdbas/WixStandardBootstrapperApplication.cpp) checks `BalVariableExists` before enabling Launch. [Burn string transport](https://github.com/wixtoolset/wix/blob/v7.0.1/src/libs/dutil/WixToolset.DUtil/buffutil.cpp) serializes both null and empty strings with length zero. Create `LaunchTarget` only in the original interactive, unelevated BA. Check `WixBundleElevated` before Apply starts the elevated engine.
 - The [plan callback](https://github.com/wixtoolset/wix/blob/v7.0.1/src/api/burn/balutil/msg.cpp) serializes `fCancel` after the fallback hook. WixStdBA ignores the hook's return value on this path. Set `fCancel` if maintenance fails, including on a caught panic.
+
+### W-033 — MSI rollback recreates the service without recovery actions
+- On Windows 11 build 26300, a failed major upgrade after `StartServices` restored the original binaries and a running service, but `sc.exe qfailure` returned a zero reset period and no actions. The service registration and its recovery policy have separate lifetimes.
+- Reapply and read back the packaged recovery policy on the verified service handle during rollback, before restarting a previously running service. During an upgrade, the incoming rollback can see no service until the outgoing handoff restores it.
 
 ## 3. Meridian and GPUI 0.3.0
 
