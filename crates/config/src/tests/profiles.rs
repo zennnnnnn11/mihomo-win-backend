@@ -33,6 +33,7 @@ fn assert_desktop_rules(root: &yaml::Mapping) {
     for entry in ["stun.l.google.com", "lens.l.google.com", "+.tailscale.io"] {
         assert!(fake_ip_filter.iter().any(|item| item == entry));
     }
+    assert_eq!(root["rule-providers"].as_object().unwrap().len(), 11);
     for (key, behavior) in [
         ("microsoft@cn", "domain"),
         ("win-update", "domain"),
@@ -49,7 +50,20 @@ fn assert_desktop_rules(root: &yaml::Mapping) {
         let provider = &root["rule-providers"][key];
         assert_eq!(provider["format"], "mrs");
         assert_eq!(provider["behavior"], behavior);
-        assert_eq!(provider["proxy"], "节点选择");
+        assert_eq!(provider["type"], "http");
+        assert_eq!(provider["proxy"], "DIRECT");
+        assert_eq!(provider["interval"], 86_400);
+        assert_eq!(provider["size-limit"], 8_388_608);
+        assert_eq!(provider["path"], format!("./rules/{key}.mrs"));
+        let path = match key {
+            "cn-domains" => "geosite/cn".to_owned(),
+            "cn-networks" => "geoip/cn".to_owned(),
+            other => format!("geosite/{other}"),
+        };
+        assert_eq!(
+            provider["url"],
+            format!("https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/{path}.mrs")
+        );
     }
     assert!(root["rule-providers"].get("category-ads-all").is_none());
     let rules = root["rules"].as_array().unwrap();

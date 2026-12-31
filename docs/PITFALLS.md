@@ -110,6 +110,8 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 
 [parseProxies](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/config/config.go#L882-L1001) puts `DIRECT` first in the implicit `GLOBAL` group. Define `GLOBAL` explicitly with the primary selector (`节点选择`, starting on `自动测速`) first so Global mode does not default to `DIRECT`. The [HTTP vehicle](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/resource/vehicle.go#L138-L162) forwards the requested proxy, but the [HTTP transport](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/http/http.go#L77-L86) can fall back to the ordinary dialer if the internal tunnel handoff itself fails. Do not promise a network kill switch.
 
+Omitting a provider proxy leaves [the internal connection](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/inner/tcp.go#L30-L39) subject to [ordinary routing](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/tunnel/tunnel.go#L324-L418), including the global selector. Use `proxy: DIRECT` for desktop rule refreshes so they can run when all nodes are down.
+
 ---
 
 ## 2. Windows Platform & Environment Pitfalls

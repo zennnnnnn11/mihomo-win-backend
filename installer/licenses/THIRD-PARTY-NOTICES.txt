@@ -10,3 +10,8 @@ for the prebuilt binaries license. https://www.wintun.net/
 
 Country.mmdb (MetaCubeX meta-rules-dat)
 See country-ATTRIBUTION.txt for data provenance and attribution.
+
+Desktop GeoSite and GeoIP rule sets (MetaCubeX meta-rules-dat)
+Eleven unmodified MRS files from the meta branch.
+https://github.com/MetaCubeX/meta-rules-dat/tree/59a27ca9d64050847ac56c25456c8594c549e882/geo
+For upstream sources and build details see https://github.com/MetaCubeX/meta-rules-dat

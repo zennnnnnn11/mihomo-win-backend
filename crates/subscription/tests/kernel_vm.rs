@@ -229,7 +229,12 @@ async fn compiled_profiles() -> TestResult<Vec<(SourceKind, String)>> {
             &runtime,
             None,
         )?;
-        assert!(extracted.contains("cn-domains") && extracted.contains("MATCH,节点选择"));
+        let desktop = parse_mapping(extracted.as_bytes())?;
+        assert_eq!(
+            desktop["rule-providers"]["cn-domains"]["path"],
+            "./rules/cn-domains.mrs"
+        );
+        assert!(extracted.contains("MATCH,节点选择"));
         profiles.push((kind, extracted));
     }
     Ok(profiles)

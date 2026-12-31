@@ -1,6 +1,7 @@
 //! The live home is quiescent under the supervisor lease. Only the four
 //! fixed geo leaves and the providers mirror belong to staging. No path
 //! from the previous manifest is ever opened, joined or deleted.
+//! Desktop rule seeds only fill missing leaves in Mihomo’s own cache.
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -9,6 +10,7 @@ use std::{
 };
 
 use mihomo_config::write_atomic;
+use mihomo_contract::config::reserved_device_stem;
 use mihomo_platform::{Error as PlatformError, paths::ProtectedDirectory};
 use mihomo_updater::{Asset, Sha256Digest, byte_limit};
 use sha2::{Digest, Sha256};
@@ -26,6 +28,7 @@ use crate::{
 const MANIFEST: &str = ".live-assets-v1.json";
 const MAX_MANIFEST: usize = 4 << 20;
 const PROVIDER_LIMIT: u64 = 32 << 20;
+const RULE_LIMIT: u64 = 8 << 20;
 const MAX_DEPTH: usize = 32;
 const GEO: [Asset; 4] = [
     Asset::GeoIp,
@@ -194,6 +197,46 @@ fn entries(dir: &impl Directory, budget: &mut usize) -> Result<BTreeMap<String, 
         );
     }
     Ok(files)
+}
+
+fn valid_rule_name(name: &str) -> bool {
+    name.strip_suffix(".mrs").is_some_and(|stem| {
+        stem.as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_@!".contains(&b))
+            && !reserved_device_stem(stem)
+    })
+}
+
+// The installer supplies initial HTTP cache contents. Never pass a live
+// handle to copy() here: only a missing target permits persist_noclobber.
+fn seed_rules<D: Directory>(assets: &D, dest: &D, budget: &mut usize) -> Result<()> {
+    let Some(src) = optional(D::pin(&assets.path().join("rules")), "pin rule seeds")? else {
+        return Ok(());
+    };
+    for (name, kind) in entries(&src, budget)? {
+        if kind != Kind::File || !valid_rule_name(&name) {
+            return Err(IntegrityCheck);
+        }
+        let mut seed = src
+            .open(&name)
+            .map_err(failure("verify rule seed", IntegrityCheck))?;
+        if seed
+            .metadata()
+            .map_err(failure("inspect rule seed", IntegrityCheck))?
+            .len()
+            > RULE_LIMIT
+        {
+            return Err(IntegrityCheck);
+        }
+        if optional(dest.open(&name), "verify cached rule")?.is_none() {
+            copy(&mut seed, None, dest, &name, RULE_LIMIT, false)?;
+        }
+    }
+    Ok(())
 }
 
 struct Staging<'a, D> {
@@ -380,7 +423,7 @@ fn provision<D: Directory>(
         None
     };
     sync.providers(source.as_ref(), &subdir(home, "providers")?, catalog, 0)?;
-    subdir(home, "rules")?;
+    seed_rules(assets, &subdir(home, "rules")?, &mut sync.inventory_left)?;
     subdir(home, "proxies")?;
     for asset in GEO {
         let leaf = filename(&asset);

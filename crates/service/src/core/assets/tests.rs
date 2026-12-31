@@ -259,3 +259,120 @@ fn pinned_country_is_required_even_with_a_cached_copy() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn absent_rule_seeds_leave_both_homes_alone() -> TestResult {
+    for live in [false, true] {
+        let f = Fixture::new()?;
+        let rules = f.home.0.join("rules");
+        fs::create_dir(&rules)?;
+        fs::write(rules.join("gfw.mrs"), b"online")?;
+        provision(&f.assets, &f.home, false, &[], None, live).unwrap();
+        assert_eq!(fs::read(rules.join("gfw.mrs"))?, b"online");
+        assert!(!f.assets.0.join("rules").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn rule_seeds_fill_both_homes_without_mirroring_or_pruning() -> TestResult {
+    let f = Fixture::new()?;
+    let seeds = f.assets.0.join("rules");
+    fs::create_dir(&seeds)?;
+    let lock: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../installer/artifacts.lock.json"))?;
+    let rules = lock["rules"].as_object().unwrap();
+    assert_eq!(rules.len(), 11);
+    for name in rules.keys() {
+        fs::write(seeds.join(name), name)?;
+    }
+
+    let live = f.home.0.join("rules");
+    let check = TempTree(f.root.path().join("check"));
+    fs::create_dir(&check.0)?;
+    let start = || provision(&f.assets, &f.home, false, &[], None, true);
+    start().unwrap();
+    let cached = live.join("gfw.mrs");
+    for name in rules.keys() {
+        assert_eq!(fs::read(live.join(name))?, name.as_bytes());
+    }
+    assert!(serde_json::from_slice::<Manifest>(&fs::read(f.home.0.join(MANIFEST))?)?.is_empty());
+    fs::write(&cached, b"refreshed")?;
+    let modified = backdate(&cached)?;
+    provision(&f.assets, &check, false, &[], None, false).unwrap();
+    for name in rules.keys() {
+        assert_eq!(fs::read(check.0.join("rules").join(name))?, name.as_bytes());
+    }
+    assert!(!check.0.join(MANIFEST).exists());
+
+    fs::write(seeds.join("gfw.mrs"), b"new release")?;
+    fs::remove_file(seeds.join("google.mrs"))?;
+    fs::remove_file(live.join("cn-networks.mrs"))?;
+    start().unwrap();
+    assert_eq!(fs::read(&cached)?, b"refreshed");
+    assert_eq!(cached.metadata()?.modified()?, modified);
+    assert_eq!(fs::read(live.join("google.mrs"))?, b"google.mrs");
+    assert_eq!(fs::read(live.join("cn-networks.mrs"))?, b"cn-networks.mrs");
+    fs::remove_file(&cached)?;
+    start().unwrap();
+    assert_eq!(fs::read(&cached)?, b"new release");
+    Ok(())
+}
+
+#[test]
+fn invalid_rule_seeds_and_unsafe_cached_leaves_fail_closed() -> TestResult {
+    for live in [false, true] {
+        let f = Fixture::new()?;
+        let seeds = f.assets.0.join("rules");
+        fs::create_dir(&seeds)?;
+        let stage = || provision(&f.assets, &f.home, false, &[], None, live);
+        for name in [
+            "bad.txt",
+            ".mrs",
+            "bad name.mrs",
+            "bad~1.mrs",
+            "foo.bar.mrs",
+        ] {
+            let path = seeds.join(name);
+            fs::write(&path, b"bad")?;
+            assert_eq!(stage(), Err(IntegrityCheck));
+            fs::remove_file(path)?;
+        }
+        let seed = seeds.join("gfw.mrs");
+        fs::create_dir(&seed)?;
+        assert_eq!(stage(), Err(IntegrityCheck));
+        fs::remove_dir(&seed)?;
+        File::create(&seed)?.set_len(RULE_LIMIT + 1)?;
+        let cached = f.home.0.join("rules/gfw.mrs");
+        assert_eq!(stage(), Err(IntegrityCheck));
+        assert!(!cached.exists());
+        fs::write(&cached, b"online")?;
+        assert_eq!(stage(), Err(IntegrityCheck));
+        assert_eq!(fs::read(&cached)?, b"online");
+        fs::write(&seed, b"seed")?;
+        fs::remove_file(&cached)?;
+        fs::create_dir(&cached)?;
+        assert_eq!(stage(), Err(IntegrityCheck));
+        assert!(cached.is_dir());
+    }
+    assert!(!valid_rule_name("COM1.mrs"));
+    Ok(())
+}
+
+#[test]
+fn a_concurrent_cache_publication_cannot_be_replaced() -> TestResult {
+    let f = Fixture::new()?;
+    let dest = subdir(&f.home, "rules").unwrap();
+    let name = "gfw.mrs";
+    fs::write(f.assets.0.join(name), b"seed")?;
+    let mut seed = f.assets.open(name)?;
+    assert!(optional(dest.open(name), "check").unwrap().is_none());
+    fs::write(dest.0.join(name), b"winner")?;
+    assert_eq!(
+        copy(&mut seed, None, &dest, name, RULE_LIMIT, false),
+        Err(Spawn)
+    );
+    assert_eq!(fs::read(dest.0.join(name))?, b"winner");
+    assert_eq!(fs::read_dir(dest.path())?.count(), 1);
+    Ok(())
+}

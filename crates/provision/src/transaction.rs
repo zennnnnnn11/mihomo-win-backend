@@ -11,6 +11,7 @@ use mihomo_platform::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read},
     path::Path,
@@ -44,26 +45,48 @@ struct Installation {
     country: Sha256Digest,
 }
 
-impl Installation {
-    fn bundled(owner_sid: String) -> Result<Self> {
-        #[derive(Deserialize)]
-        struct Artifact {
-            sha256: Sha256Digest,
-        }
-        #[derive(Deserialize)]
-        struct Lock {
-            core: Artifact,
-            country: Artifact,
-        }
-        let lock: Lock = serde_json::from_str(LOCK)?;
-        Ok(Self {
-            product: "Meridian/v1".into(),
-            owner_sid,
-            core: lock.core.sha256,
-            country: lock.country.sha256,
-        })
+// Only the build lock contains the rule seeds. Keep the ownership record
+// readable by earlier installers during upgrade handoff and rollback.
+#[derive(Deserialize)]
+struct Artifact {
+    sha256: Sha256Digest,
+}
+
+#[derive(Deserialize)]
+struct ArtifactLock {
+    core: Artifact,
+    country: Artifact,
+    rules: BTreeMap<String, Artifact>,
+}
+
+impl ArtifactLock {
+    fn bundled() -> Result<Self> {
+        Ok(serde_json::from_str(LOCK)?)
     }
 
+    fn installation(&self, owner_sid: String) -> Installation {
+        Installation {
+            product: "Meridian/v1".into(),
+            owner_sid,
+            core: self.core.sha256,
+            country: self.country.sha256,
+        }
+    }
+
+    fn verify(&self, layout: &Layout) -> Result<()> {
+        let core = ProtectedDirectory::pin(&layout.core())?;
+        let _binary = core.verify_binary(self.core.sha256)?;
+        let assets = ProtectedDirectory::pin(&layout.data.join("assets"))?;
+        let _country = assets.verify_file("Country.mmdb", self.country.sha256)?;
+        let rules = ProtectedDirectory::pin(&layout.rules())?;
+        for (name, rule) in &self.rules {
+            rules.verify_file(name, rule.sha256)?;
+        }
+        Ok(())
+    }
+}
+
+impl Installation {
     fn policy(&self, layout: &Layout) -> serde_json::Value {
         json!({
             "owner_sid": self.owner_sid,
@@ -76,14 +99,6 @@ impl Installation {
             "allow_firewall": true,
             "allow_uwp_loopback": true
         })
-    }
-
-    fn verify(&self, layout: &Layout) -> Result<()> {
-        let core = ProtectedDirectory::pin(&layout.core())?;
-        let _binary = core.verify_binary(self.core)?;
-        let assets = ProtectedDirectory::pin(&layout.data.join("assets"))?;
-        let _country = assets.verify_file("Country.mmdb", self.country)?;
-        Ok(())
     }
 }
 
@@ -266,8 +281,9 @@ impl Journal {
         if service.query_status()?.current_state != ServiceState::Stopped {
             return Err("service must be stopped before publication".into());
         }
-        let install = Installation::bundled(self.owner.clone())?;
-        install.verify(layout)?;
+        let artifacts = ArtifactLock::bundled()?;
+        artifacts.verify(layout)?;
+        let install = artifacts.installation(self.owner.clone());
         if let Some(old) = &mut self.previous {
             // The service may have completed a pin update during shutdown.
             let current = Backup::capture(layout)?;
@@ -320,7 +336,7 @@ impl Journal {
             (Stage::Published, Action::VerifyReady) => {
                 layout.check(&journal.owner)?;
                 let current = Backup::capture(layout)?;
-                let expected = Installation::bundled(journal.owner.clone())?;
+                let expected = ArtifactLock::bundled()?.installation(journal.owner.clone());
                 if current.policy.as_deref()
                     != Some(serde_json::to_string(&expected.policy(layout))?.as_str())
                     || current.pin.is_some()
@@ -370,6 +386,12 @@ impl Journal {
                     ) {
                         paths::verify_managed(&layout.private(), None)?;
                         previous.restore(&layout.private())?;
+                    }
+                    if matches!(
+                        journal.stage,
+                        Stage::Prepared | Stage::Publishing | Stage::Published | Stage::Ready
+                    ) {
+                        layout.remove_empty_rules()?;
                     }
                     // MSI recreates a deleted service without its recovery actions.
                     if let Some(service) =

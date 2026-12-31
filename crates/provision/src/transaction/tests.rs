@@ -67,7 +67,7 @@ fn only_fixed_actions_and_an_expected_console_sid_are_accepted() {
 
 #[test]
 fn release_pins_are_independent_and_only_known_paths_enter_policy() -> Result<()> {
-    let install = Installation::bundled(SID.into())?;
+    let install = ArtifactLock::bundled()?.installation(SID.into());
     let layout = layout();
     let policy = install.policy(&layout);
     assert_eq!(
@@ -88,7 +88,7 @@ fn release_pins_are_independent_and_only_known_paths_enter_policy() -> Result<()
 }
 
 fn backup() -> Result<Backup> {
-    let mut previous = Installation::bundled(SID.into())?;
+    let mut previous = ArtifactLock::bundled()?.installation(SID.into());
     previous.core.0 = [7; 32];
     Ok(Backup {
         installation: serde_json::to_string(&previous)?,
@@ -102,7 +102,7 @@ fn ownership_survives_policy_drift_but_rejects_foreign_installations() -> Result
     let mut old = backup()?;
     let installed = old.validate()?;
     assert_eq!(installed.owner_sid, SID);
-    let next = Installation::bundled(installed.owner_sid)?;
+    let next = ArtifactLock::bundled()?.installation(installed.owner_sid);
     assert_ne!(installed.core, next.core);
     assert_eq!(next.owner_sid, SID);
     old.policy = Some("{}".into());
@@ -285,5 +285,48 @@ fn only_verified_cleaning_can_cross_transactions() -> Result<()> {
     journal.previous = None;
     journal.running = false;
     assert!(recover(&journal).is_err());
+    Ok(())
+}
+
+#[test]
+fn bundled_rules_match_the_desktop_and_msi_without_changing_private_state() -> Result<()> {
+    let artifacts = ArtifactLock::bundled()?;
+    let install = artifacts.installation(SID.into());
+    assert_eq!(
+        serde_json::to_value(&install)?.as_object().unwrap().len(),
+        4
+    );
+    assert!(install.policy(&layout()).get("rules").is_none());
+
+    let desktop = mihomo_config::parse_mapping(include_bytes!("../../../config/src/desktop.yaml"))?;
+    let providers = desktop["rule-providers"].as_object().unwrap();
+    let files = include_str!("../../../../installer/package/Files.wxs");
+    let lock: serde_json::Value = serde_json::from_str(LOCK)?;
+    assert_eq!(providers.len(), 11);
+    assert_eq!(artifacts.rules.len(), providers.len());
+    assert_eq!(files.matches(r"$(Stage)\rules\").count(), providers.len());
+    let mut commits = std::collections::BTreeSet::new();
+    for (key, provider) in providers {
+        let name = format!("{key}.mrs");
+        let entry = &lock["rules"][&name];
+        assert_eq!(entry["sha256"], artifacts.rules[&name].sha256.to_string());
+        assert_eq!(provider["path"], format!("./rules/{name}"));
+        assert!(files.contains(&format!(r#"Source="$(Stage)\rules\{name}""#)));
+        let (commit, path) = entry["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        assert_eq!(commit.len(), 40);
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()));
+        commits.insert(commit);
+        assert_eq!(
+            provider["url"],
+            format!("https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/{path}")
+        );
+    }
+    assert_eq!(commits.len(), 1);
     Ok(())
 }

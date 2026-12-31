@@ -11,6 +11,39 @@
       <Component Directory="AssetsDir">
         <File Source="$(Stage)\Country.mmdb" KeyPath="yes" />
       </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\microsoft@cn.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\win-update.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\steam@cn.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\apple@cn.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\apple-update.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\category-games@cn.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\google.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\gfw.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\geolocation-!cn.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\cn-domains.mrs" KeyPath="yes" />
+      </Component>
+      <Component Directory="RulesDir">
+        <File Source="$(Stage)\rules\cn-networks.mrs" KeyPath="yes" />
+      </Component>
       <Component Directory="LicenseDir">
         <File Source="..\licenses\THIRD-PARTY-NOTICES.txt" KeyPath="yes" />
       </Component>

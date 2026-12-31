@@ -866,7 +866,7 @@ proxies:
             "https://8.8.8.8/dns-query#节点选择"
         ])
     );
-    assert_eq!(map["rule-providers"]["gfw"]["proxy"], "节点选择");
+    assert_eq!(map["rule-providers"]["gfw"]["proxy"], "DIRECT");
     assert_eq!(
         map["rules"].as_array().unwrap().last().unwrap(),
         "MATCH,节点选择"

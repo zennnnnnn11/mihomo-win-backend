@@ -31,6 +31,10 @@ impl Layout {
         self.data.join("private")
     }
 
+    pub(super) fn rules(&self) -> PathBuf {
+        self.data.join("assets").join("rules")
+    }
+
     pub(super) fn core(&self) -> PathBuf {
         self.app.join("core")
     }
@@ -122,6 +126,25 @@ impl Layout {
                 paths::verify_managed(&path, grant)?;
             }
         }
+        // MSI creates this child under the managed assets DACL. Check any
+        // existing directory before MSI writes files during maintenance.
+        if present(&self.rules())? {
+            ProtectedDirectory::pin(&self.rules())?;
+        }
+        Ok(())
+    }
+
+    // An upgrade rollback can return to a release with no rule seeds.
+    // Leave restored payloads and any unexpected files to their owner.
+    pub(super) fn remove_empty_rules(&self) -> Result<()> {
+        let path = self.rules();
+        if present(&path)? {
+            let rules = ProtectedDirectory::pin(&path)?;
+            if fs::read_dir(rules.path())?.next().transpose()?.is_none() {
+                drop(rules);
+                remove_dir(&path)?;
+            }
+        }
         Ok(())
     }
 
@@ -175,7 +198,9 @@ impl Layout {
             }
             paths::verify_managed(&path, None)?;
             let dir = ProtectedDirectory::pin(&path)?;
-            if path == self.private() {
+            if path == self.data.join("assets") {
+                self.remove_empty_rules()?;
+            } else if path == self.private() {
                 for leaf in ["policy.json", "core-pin.json", "installation.json"] {
                     unlink(&dir, leaf)?;
                 }

@@ -141,6 +141,16 @@ try {
     Assert-Digest "$stage\mihomo.exe" $lock.core.sha256
     Copy-Item -LiteralPath $country -Destination "$stage\Country.mmdb"
     Assert-Digest "$stage\Country.mmdb" $lock.country.sha256
+    New-Item -ItemType Directory -Force "$stage\rules" | Out-Null
+    foreach ($entry in $lock.rules.PSObject.Properties) {
+        $name = $entry.Name
+        $rule = $entry.Value
+        if ($name -cnotmatch '^[a-z0-9][a-z0-9@!-]*\.mrs$') { throw "Invalid rule filename: $name" }
+        $source = Get-Artifact "rules-$name" $rule.url $rule.sha256
+        if ((Get-Item -LiteralPath $source).Length -gt 8MB) { throw "Oversize rule: $name" }
+        Copy-Item -LiteralPath $source -Destination "$stage\rules\$name"
+        Assert-Digest "$stage\rules\$name" $rule.sha256
+    }
     New-MeridianIcon
     New-ButtonImage Primary '#1D1D1F'
     New-ButtonImage Focus '#1D1D1F'

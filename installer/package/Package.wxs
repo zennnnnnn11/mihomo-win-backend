@@ -20,7 +20,9 @@
     </StandardDirectory>
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="DataDir" Name="Mihomo">
-        <Directory Id="AssetsDir" Name="assets" />
+        <Directory Id="AssetsDir" Name="assets">
+          <Directory Id="RulesDir" Name="rules" />
+        </Directory>
       </Directory>
     </StandardDirectory>
     <Feature Id="Meridian" Title="Meridian" Level="1" AllowAbsent="no">
