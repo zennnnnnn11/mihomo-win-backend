@@ -167,7 +167,7 @@ impl Default for TunSettings {
             stack: TunStack::default(),
             mtu: None,
             auto_route: true,
-            strict_route: false,
+            strict_route: true,
         }
     }
 }
