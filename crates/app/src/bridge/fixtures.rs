@@ -170,7 +170,7 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
             s.settings.active_profile = Some(name);
             s.state = State::Running;
         }
-        ProfileOp::Validate(_) => return Ok("预览预检通过"),
+        ProfileOp::Validate(_) => return Ok("示例配置检查通过"),
         ProfileOp::Delete(name) => {
             if s.settings.active_profile.as_ref() == Some(&name) {
                 if s.state == State::Running {

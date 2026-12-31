@@ -4,7 +4,7 @@ mod inspect;
 mod providers;
 use crate::workspace::Task as Desk;
 use crate::{
-    bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
+    bridge::{Client, Command, CommandError, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
     model::{Action, AppModel, Key, Page, Setting},
@@ -170,18 +170,22 @@ impl Meridian {
                 let action = self.model.pending.take();
                 self.model.provider_row = None;
                 self.finish_maintenance(action, result.is_ok(), window, cx);
-                if result.is_ok()
+                let failure = match result {
+                    Err(CommandError::Failed(msg)) => Some(msg),
+                    Ok(_) | Err(CommandError::Saved(_)) => None,
+                };
+                if failure.is_none()
                     && let Some(Action::Save(form)) = action
                 {
                     self.fields.accept(form, &self.model.snapshot.settings, cx);
                 }
-                self.finish_desk(action, result, window, cx);
+                self.finish_desk(action, failure, window, cx);
                 if !matches!(
                     action,
                     Some(Action::Drawer(true) | Action::Desk(Desk::Load))
                 ) || result.is_err()
                 {
-                    self.report(result.unwrap_or_else(|m| m), cx);
+                    self.report(result.unwrap_or_else(CommandError::message), cx);
                 } else {
                     self.model.notice = None;
                 }
@@ -211,7 +215,7 @@ impl Meridian {
                 Action::Desk(Desk::Load) => "正在读取线路…",
                 Action::Monitor(crate::monitor::Control::RefreshRules) => "正在读取规则…",
                 Action::Start => "正在启动内核…",
-                Action::Reload => "正在重载…",
+                Action::Reload => "正在应用配置…",
                 Action::Stop => "正在停止内核…",
                 Action::Drawer(true) => "正在读取应用列表…",
                 _ => "正在应用更改…",
@@ -242,7 +246,10 @@ impl Meridian {
             self.client.send(Command::LoadRules);
         }
         if !self.model.preview {
-            if page == Page::Proxies && self.model.pending.is_none() {
+            if page == Page::Proxies
+                && self.model.snapshot.state == State::Running
+                && self.model.pending.is_none()
+            {
                 self.dispatch(
                     Action::Desk(Desk::Load),
                     Command::Nodes(crate::bridge::catalog::Probe::Load),
@@ -260,6 +267,7 @@ impl Meridian {
         let replaces_drawer = matches!(
             action,
             Action::Navigate(_)
+                | Action::ChooseProfile
                 | Action::Drawer(true)
                 | Action::Providers
                 | Action::Probe
@@ -279,6 +287,10 @@ impl Meridian {
         }
         match action {
             Action::Navigate(page) => self.navigate(page, window, cx),
+            Action::ChooseProfile => {
+                self.model.strip(crate::workspace::Strip::Tab, 0);
+                self.navigate(Page::Profiles, window, cx);
+            }
             Action::Pulse => self.model.mark.pulse(),
             Action::Advanced => {
                 self.model.advanced = !self.model.advanced;

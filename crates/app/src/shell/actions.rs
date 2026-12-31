@@ -16,12 +16,12 @@ impl Meridian {
     pub(super) fn finish_desk(
         &mut self,
         a: Option<Action>,
-        result: Result<&'static str, &'static str>,
+        failure: Option<&'static str>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(Action::Desk(t)) = a else { return };
-        if let Err(msg) = result {
+        if let Some(msg) = failure {
             if matches!(t, Task::Submit | Task::SaveYaml | Task::ConfirmClear) {
                 self.model.desk.error = Some(msg);
             }

@@ -39,7 +39,7 @@ impl Service for Fixture {
         (&mut self.download).await.unwrap();
         Command::RefreshDue
     }
-    async fn execute(&mut self, command: Command) -> Outcome {
+    async fn execute(&mut self, command: Command) -> CommandResult {
         match command {
             Command::RefreshDue if !self.waiting => {
                 self.waiting = true;
@@ -49,7 +49,7 @@ impl Service for Fixture {
                 self.waiting = false;
                 assert!(self.due.take().is_some());
                 self.refreshed = true;
-                Err("部分订阅未能自动更新")
+                Err("部分订阅未能自动更新".into())
             }
             Command::ReloadCore => {
                 self.due = Some(0);

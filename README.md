@@ -4,7 +4,7 @@ Meridian is a GPUI 0.3.0 desktop client for mihomo v1.19.36. The desktop app and
 
 **Upgrade together.** The desktop client, CLI and Windows service now use [IPC v2](docs/ARCHITECTURE.md#ipc-v2). Replace all three from the same build. A mixed v1/v2 pair rejects the handshake. Existing profile and preference files keep their formats.
 
-Overview shows the confirmed port, routing mode and TUN state. If saved changes have not reached the running core, use “应用更改” to reload them. Restart uses the last accepted configuration.
+During automatic retries, choose **立即启动** to start with saved settings or **启用** on another profile to switch directly. **取消重试** stops automatic recovery. If the core fails, Overview explains why. A stop timeout requires **重试停止** before another launch.
 
 ## Try the desktop client
 
@@ -20,7 +20,9 @@ Meridian keeps local and downloaded YAML byte for byte. Profiles default to **Pr
 
 The compiler applies global YAML over the chosen base, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
 
-Meridian saves the name, compilation mode and subscription options together. If a live reload fails, the saved edit survives. Use **应用更改** to retry. The tray distinguishes saved changes awaiting application (待应用) from an unconfirmed comparison (待确认).
+Meridian saves the name, compilation mode and subscription options together. If a reload fails, the saved edit survives. Runtime controls and tray checkmarks show saved preferences. Overview and the tray tooltip report the confirmed port, routing mode and TUN state. You can switch TUN back immediately.
+
+For **待应用**, choose **应用更改** in Overview, Preferences, the current profile card or the tray to apply the saved configuration. For **待确认**, Meridian could not compare the saved configuration with the running one. Check the local files and refresh status. **重启内核** uses the last accepted configuration.
 
 Meridian refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
 

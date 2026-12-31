@@ -1,7 +1,7 @@
 mod catalogues;
 use super::{
-    AppId, Appearance, Command, Edit, Event, INVALID_BYPASS, Outcome, Service, Session, Snapshot,
-    State, Uwp, telemetry::Feed,
+    AppId, Appearance, Command, CommandError, CommandResult, Edit, Event, INVALID_BYPASS, Outcome,
+    Service, Session, Snapshot, State, Uwp, telemetry::Feed,
 };
 use crate::Options;
 use mihomo_backend::{
@@ -37,29 +37,32 @@ pub(super) fn message(e: &Error) -> &'static str {
         Error::InvalidBypass => INVALID_BYPASS,
         Error::NoProfile => "请先导入配置，再启动内核",
         Error::CoreStopped => "内核已停止，请先启动内核",
-        Error::CoreFailed => "内核运行异常，请检查配置和服务状态",
-        Error::PublicationPending(_) => "配置已写入，关联记录尚未同步，请检查目录权限并刷新",
+        Error::CoreFailed => "内核异常，请在「概览」查看原因并重试",
+        Error::PublicationPending(_) => "更改尚未全部保存，请检查文件权限后刷新",
         Error::StaleSubscription | Error::StaleProfile => "配置已更改，请刷新后重试",
         Error::NoListener => "请先启动内核并确认混合端口可用",
         Error::Busy | Error::Service(ErrorCode::Busy) => "另一项操作正在进行，请稍后再试",
         Error::StaleAppContainer => "应用列表已失效，请重新打开列表",
         Error::Ambiguous(_) => "操作结果未确认，请刷新状态后再试",
-        Error::Disconnected | Error::Io(_) => "连接或读写失败，请检查服务与目录权限",
+        Error::Disconnected => "服务未连接，请检查 Windows 服务后重新连接",
+        Error::Io(_) | Error::State(_) => "无法读写本地设置，请检查文件和访问权限",
         Error::RoutingModeSave(_) => "实时路由已切换，但设置未能保存",
         Error::Service(ErrorCode::CoreGcUnavailable) => super::DEBUG_REQUIRED,
         Error::Service(ErrorCode::VersionMismatch) => "版本不兼容，请同步更新桌面端和服务",
         Error::Service(ErrorCode::AccessDenied) => "当前账户无权执行此操作，请检查服务授权",
-        Error::Service(ErrorCode::InvalidConfig) => "服务未通过配置预检，请检查配置和覆写",
+        Error::Service(ErrorCode::InvalidConfig) => "配置检查未通过，请检查配置和全局覆写",
+        Error::Service(ErrorCode::InvalidState) => "内核状态已改变，请确认后重试",
+        Error::Service(ErrorCode::CoreFailure) => "内核操作失败，请在「概览」查看运行状态",
         Error::Service(ErrorCode::IntegrityFailure) => "文件完整性检查失败，请核对内核和资源版本",
         Error::Service(ErrorCode::Timeout) => "服务响应超时，请刷新状态后再试",
         Error::Service(_) => "服务未接受此操作，请检查运行状态和权限",
         Error::Platform(_) => "Windows 设置已更改或不可用，请刷新后确认",
-        Error::ProfileReload(_) => "配置修改已保存，尚未确认生效，请刷新状态",
+        Error::ProfileReload(_) => "配置已保存，未能确认生效，请查看当前配置",
         Error::Config(mihomo_backend::ConfigError::NoProxies)
         | Error::Subscription(mihomo_backend::SubscriptionError::EmptyNodes) => {
             "没有可提取的代理节点，请检查 proxies 列表或保留原配置"
         }
-        Error::SubscriptionReload(_) => "订阅已保存，尚未确认生效，请刷新状态",
+        Error::SubscriptionReload(_) => "订阅已更新，未能确认生效，请查看当前配置",
         Error::Subscription(_) => "订阅未能更新，请检查链接、证书和网络",
         Error::Config(mihomo_backend::ConfigError::InvalidYaml) => {
             "YAML 无效，请检查缩进、重复键与顶层映射"
@@ -71,6 +74,14 @@ pub(super) fn message(e: &Error) -> &'static str {
         _ => "操作未完成，请检查服务状态后重试",
     }
 }
+impl From<Error> for CommandError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::ProfileReload(_) | Error::SubscriptionReload(_) => Self::Saved(message(&error)),
+            _ => Self::Failed(message(&error)),
+        }
+    }
+}
 fn state(core: Option<&CoreState>) -> State {
     match core {
         None => State::Offline,
@@ -80,7 +91,7 @@ fn state(core: Option<&CoreState>) -> State {
         Some(CoreState::Stopping { .. }) => State::Stopping,
         Some(CoreState::Reloading { .. }) => State::Reloading,
         Some(CoreState::Backoff { .. }) => State::Retrying,
-        Some(CoreState::Failed { .. }) => State::Failed,
+        Some(CoreState::Failed { reason }) => State::Failed(*reason),
     }
 }
 
@@ -95,7 +106,7 @@ fn a_scheduled_restart_is_distinct_from_a_terminal_failure() {
         reason: CoreFailure::CrashLoop,
     };
     assert_eq!(state(Some(&retry)), State::Retrying);
-    assert_eq!(state(Some(&failure)), State::Failed);
+    assert_eq!(state(Some(&failure)), State::Failed(CoreFailure::CrashLoop));
     assert_eq!(state(None), State::Offline);
 }
 
@@ -108,7 +119,6 @@ struct Refresh {
 struct Live<'a> {
     backend: &'a Backend,
     generation: Option<(std::num::NonZeroU32, u64)>,
-    sync: super::ConfigSync,
     dir: PathBuf,
     states: watch::Receiver<BackendState>,
     refresh: Option<Refresh>,
@@ -122,17 +132,39 @@ async fn running(b: &Backend) -> Result<bool, &'static str> {
     b.core_running().await.map_err(|e| message(&e))
 }
 
-pub(super) async fn apply_saved(b: &Backend) -> Outcome {
-    match b.reload_if_running().await {
-        Ok(Some(_)) => Ok("更改已保存并生效"),
-        Ok(None) => Ok("更改已保存，启动内核时生效"),
-        Err(Error::Service(ErrorCode::InvalidConfig)) => {
-            Err("更改已保存，预检未通过，请检查配置和覆写")
-        }
-        Err(Error::Busy | Error::Service(ErrorCode::Busy)) => {
-            Err("更改已保存，内核正忙，请稍后应用更改")
-        }
-        Err(_) => Err("更改已保存，尚未确认生效，请刷新状态"),
+pub(super) async fn apply_saved(b: &Backend) -> CommandResult {
+    match b
+        .reload_if_running()
+        .await
+        .map_err(|e| reload_warning(&e))?
+    {
+        Some(_) => Ok("更改已保存并生效"),
+        None => Ok("更改已保存，启动内核时生效"),
+    }
+}
+
+fn reload_warning(error: &Error) -> CommandError {
+    CommandError::Saved(match error {
+        Error::Service(ErrorCode::InvalidConfig) => "已保存，配置检查未通过，请检查配置和全局覆写",
+        Error::Busy | Error::Service(ErrorCode::Busy) => "更改已保存，内核正忙，请稍后应用更改",
+        Error::CoreFailed => "更改已保存，请在「概览」查看内核异常并重试",
+        _ => "更改已保存，未能确认生效，请在「概览」查看状态",
+    })
+}
+
+#[test]
+fn only_committed_edits_report_a_partial_save() {
+    let invalid = Error::Service(ErrorCode::InvalidConfig);
+    assert!(matches!(reload_warning(&invalid), CommandError::Saved(_)));
+    assert!(matches!(
+        CommandError::from(invalid),
+        CommandError::Failed(_)
+    ));
+    for error in [
+        Error::ProfileReload(Box::new(Error::CoreFailed)),
+        Error::SubscriptionReload(Box::new(Error::CoreFailed)),
+    ] {
+        assert!(matches!(CommandError::from(error), CommandError::Saved(_)));
     }
 }
 
@@ -144,7 +176,9 @@ async fn start_core(b: &Backend) -> Result<(), &'static str> {
         .find(|p| Some(&p.config) == active.as_ref())
         .or_else(|| profiles.first())
         .ok_or("请先导入配置，再启动内核")?;
-    b.start_profile(&p.config).await.map_err(|e| message(&e))?;
+    b.activate_profile(&p.config)
+        .await
+        .map_err(|e| message(&e))?;
     Ok(())
 }
 async fn disconnect(b: &Backend, id: Option<mihomo_backend::controller::ConnectionId>) -> Outcome {
@@ -182,26 +216,21 @@ impl Live<'_> {
         ));
         Ok(())
     }
-    async fn edit(&mut self, patch: Edit) -> Outcome {
+    async fn edit(&mut self, patch: Edit) -> CommandResult {
         let b = self.backend;
-        let before = b.settings().map_err(|e| message(&e))?;
-        let after = b
-            .update_settings(|r, l| patch.apply(r, l))
-            .map_err(|e| message(&e))?;
-        let bypass_changed = before.system_proxy_bypass != after.system_proxy_bypass;
-        if before.runtime != after.runtime
-            || (!bypass_changed && self.sync != super::ConfigSync::Current)
-        {
+        let before = b.settings()?;
+        let after = b.update_settings(|r, l| patch.apply(r, l))?;
+        if before.runtime != after.runtime {
             return apply_saved(b).await;
         }
-        if bypass_changed {
+        if before.system_proxy_bypass != after.system_proxy_bypass {
             let proxy = b
                 .system_proxy_status()
-                .map_err(|_| "列表已保存，无法确认系统代理状态")?;
+                .map_err(|_| CommandError::Saved("列表已保存，无法确认系统代理状态"))?;
             if proxy.ownership == ProxyOwnership::Owned {
                 b.enable_system_proxy()
                     .await
-                    .map_err(|_| "列表已保存，请确认系统代理状态")?;
+                    .map_err(|_| CommandError::Saved("列表已保存，请确认系统代理状态"))?;
             }
         }
         Ok("设置已保存")
@@ -240,101 +269,96 @@ impl Live<'_> {
     }
 }
 impl Service for Live<'_> {
-    async fn execute(&mut self, c: Command) -> Outcome {
+    async fn execute(&mut self, c: Command) -> CommandResult {
         let b = self.backend;
         match c {
             Command::Collect => {
-                return b
-                    .run_core_gc()
-                    .await
-                    .map(|()| super::RELEASED)
-                    .map_err(|e| message(&e));
+                b.run_core_gc().await?;
+                return Ok(super::RELEASED);
             }
             Command::SaveProbe(probe) => {
-                return b
-                    .update_settings_with_probe(|_, _, stored| *stored = probe)
-                    .map(|_| "测速设置已保存")
-                    .map_err(|e| message(&e));
+                b.update_settings_with_probe(|_, _, stored| *stored = probe)?;
+                return Ok("测速设置已保存");
             }
             Command::LoadProviders(kind) => {
                 if !running(b).await? {
-                    return Err("请先启动内核");
+                    return Err("请先启动内核".into());
                 }
-                return self.providers.load(b, kind).await;
+                return self.providers.load(b, kind).await.map_err(Into::into);
             }
-            Command::Maintain(job, source) => return self.maintain(job, &source).await,
+            Command::Maintain(job, source) => {
+                return self.maintain(job, &source).await.map_err(Into::into);
+            }
             Command::Inspect(request) => request.live(b).await,
-            Command::LoadRules | Command::RefreshRules => return self.load_rules().await,
-            Command::RefreshDue => return self.refresh_due().await,
-            Command::SetRulesDisabled { source, changes } => {
-                return self.set_rules(&source, changes).await;
+            Command::LoadRules | Command::RefreshRules => {
+                return self.load_rules().await.map_err(Into::into);
             }
-            Command::CloseConnection(id) => return disconnect(b, Some(id)).await,
-            Command::CloseAllConnections => return disconnect(b, None).await,
-            Command::Nodes(op) => return self.catalog.probe(b, op).await,
+            Command::RefreshDue => return self.refresh_due().await.map_err(Into::into),
+            Command::SetRulesDisabled { source, changes } => {
+                return self.set_rules(&source, changes).await.map_err(Into::into);
+            }
+            Command::CloseConnection(id) => {
+                return disconnect(b, Some(id)).await.map_err(Into::into);
+            }
+            Command::CloseAllConnections => return disconnect(b, None).await.map_err(Into::into),
+            Command::Nodes(op) => return self.catalog.probe(b, op).await.map_err(Into::into),
             Command::Profile(op) => return self.catalog.profile(b, *op).await,
             Command::Observe | Command::Refresh => {
-                return match b.service_status().await {
-                    Ok(status) if status.core.is_some() => Ok("状态已刷新"),
-                    Ok(_) | Err(Error::Disconnected) => Err("服务未连接，请检查 Windows 服务"),
-                    Err(e) => Err(message(&e)),
-                };
+                if b.service_status().await?.core.is_none() {
+                    return Err(Error::Disconnected.into());
+                }
+                return Ok("状态已刷新");
             }
             Command::StartCore => start_core(b).await?,
             Command::StopCore => {
-                b.stop_core().await.map_err(|e| message(&e))?;
+                b.stop_core().await?;
             }
             Command::RestartCore => {
-                b.restart_core().await.map_err(|e| message(&e))?;
+                b.restart_core().await?;
             }
             Command::ReloadCore => {
-                b.reload_active().await.map_err(|e| message(&e))?;
+                b.reload_active().await?;
+                return Ok("已应用保存的配置");
             }
             Command::SetRoutingMode(mode) => {
-                if !b
-                    .set_routing_preference(mode)
-                    .await
-                    .map_err(|e| message(&e))?
-                {
+                if !b.set_routing_preference(mode).await? {
                     return Ok("已保存，下次启动时生效");
                 }
             }
             Command::Update(edit) => return self.edit(edit).await,
-            Command::SetSystemProxy(true) => {
-                return enable_proxy(b).await;
-            }
+            Command::SetSystemProxy(true) => return enable_proxy(b).await.map_err(Into::into),
             Command::SetSystemProxy(false) => {
-                b.disable_system_proxy().map_err(|e| message(&e))?;
+                b.disable_system_proxy()?;
             }
             Command::RecoverSystemProxy => {
-                b.recover_system_proxy().map_err(|e| message(&e))?;
+                b.recover_system_proxy()?;
             }
             Command::SetAutostart(on) => {
-                if b.set_autostart(on).map_err(|e| message(&e))?.approval
-                    == StartupApproval::Disabled
-                    && on
-                {
+                if b.set_autostart(on)?.approval == StartupApproval::Disabled && on {
                     return Ok("Windows 已禁用此启动项，请在任务管理器中启用");
                 }
             }
             Command::ApplyFirewall => {
-                b.apply_firewall().await.map_err(|e| message(&e))?;
+                b.apply_firewall().await?;
             }
             Command::RemoveFirewall => {
-                b.remove_firewall().await.map_err(|e| message(&e))?;
+                b.remove_firewall().await?;
             }
-            Command::ListUwpLoopback => self.list().await.map_err(|e| message(&e))?,
+            Command::ListUwpLoopback => self.list().await?,
             Command::SetUwpLoopback(id, on) => {
-                return self.set_loopback(id, on).await;
+                return self.set_loopback(id, on).await.map_err(Into::into);
             }
-            Command::FlushDnsCache => b.flush_dns_cache().await.map_err(|e| message(&e))?,
-            Command::FlushFakeipCache => b.flush_fakeip_cache().await.map_err(|e| message(&e))?,
-            Command::RefreshUpdateStatus => return self.progress().await.map(|_| "进度已刷新"),
+            Command::FlushDnsCache => b.flush_dns_cache().await?,
+            Command::FlushFakeipCache => b.flush_fakeip_cache().await?,
+            Command::RefreshUpdateStatus => {
+                self.progress().await?;
+                return Ok("进度已刷新");
+            }
             Command::TriggerUpdate(asset) => {
-                b.trigger_update(asset).await.map_err(|e| message(&e))?;
+                b.trigger_update(asset).await?;
                 return Ok("已提交更新");
             }
-            Command::Save(p) => return save(p, &self.dir),
+            Command::Save(p) => return save(p, &self.dir).map_err(Into::into),
         }
         Ok("操作已完成")
     }
@@ -385,12 +409,18 @@ impl Service for Live<'_> {
                 self.refresh_catalog().await;
             }
             self.generation = Some(current);
+            s.version = b.core_version().await.ok().map(|v| v.version);
+            if !readable {
+                // Never suggest a difference between the core and invented defaults.
+                s.settings.runtime.mode = applied.runtime.mode;
+                s.settings.runtime.tun.enable = applied.runtime.tun_enabled;
+                s.settings.runtime.mixed_port = applied.runtime.mixed_port;
+            }
             s.settings.active_profile = Some(config);
             s.port = Some(applied.runtime.mixed_port.get());
             s.applied = Some(applied);
             s.sync = super::ConfigSync::Unknown;
-        }
-        if s.state != State::Running {
+        } else {
             self.generation = None;
             self.providers = super::providers::Providers::default();
             self.catalog.nodes = Arc::default();
@@ -398,17 +428,13 @@ impl Service for Live<'_> {
         }
         s.providers = self.providers.clone();
         s.rules = self.rules.clone();
-        self.catalog.project(b, &mut s);
+        let digest = s.applied.filter(|_| readable).map(|a| a.digest);
+        self.catalog.project(b, &mut s, digest);
         s.startup = b.autostart_status().ok();
         s.proxy = b.system_proxy_status().ok();
-        if !readable && s.applied.is_some() {
-            s.sync = super::ConfigSync::Unknown;
-        }
-        self.sync = s.sync;
         if s.state == State::Offline {
             self.apps = None;
         } else {
-            s.version = b.core_version().await.ok().map(|v| v.version);
             s.capabilities = b.capabilities().await.ok().map(Arc::new);
             if s.capabilities
                 .as_ref()
@@ -467,7 +493,6 @@ pub(super) async fn run(
                 let mut live = Live {
                     backend: &b,
                     generation: None,
-                    sync: super::ConfigSync::Unknown,
                     dir,
                     states: b.backend_state(),
                     refresh: None,
@@ -498,7 +523,9 @@ pub(super) async fn run(
                                 .map_err(|e| message(&e))
                                 .and_then(|c| save(p, &c.data_dir)),
                         )),
-                        Some(Some(_)) => session.send(Event::Done(Err("服务未连接，请先重新连接"))),
+                        Some(Some(_)) => {
+                            session.send(Event::Done(Err("服务未连接，请先重新连接".into())));
+                        }
                         _ => return Ok(()),
                     }
                 }

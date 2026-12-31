@@ -1,6 +1,8 @@
 //! The request loop owns both deadlines. Neither clock has a producer task
 //! that can queue stale work while a foreground command is in progress.
-use super::{Background, Command, Event, Outcome, Session, Snapshot, UpdateProgress};
+use super::{
+    Background, Command, CommandError, CommandResult, Event, Session, Snapshot, UpdateProgress,
+};
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::{Instant, sleep_until};
@@ -49,7 +51,7 @@ impl Schedule {
 pub(super) type Progress = Result<Option<UpdateProgress>, &'static str>;
 
 pub(super) trait Service {
-    async fn execute(&mut self, command: Command) -> Outcome;
+    async fn execute(&mut self, command: Command) -> CommandResult;
     async fn snapshot(&mut self) -> Snapshot;
     fn catalogues(&self) -> Option<super::Catalogues> {
         None
@@ -142,7 +144,7 @@ impl Updates {
                 // while the last confirmed job is still in progress.
                 self.check = self.check.map(|_| Instant::now() + Duration::from_secs(5));
                 if !automatic {
-                    session.send(Event::Done(Err(error)));
+                    session.send(Event::Done(Err(error.into())));
                 }
             }
         }
@@ -175,7 +177,7 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
         };
         if !permitted(&command, updates.capabilities.as_deref()) {
             session.send(Event::Done(Err(
-                "当前服务策略未提供此操作，请刷新状态或核对资产名称",
+                "当前服务策略未提供此操作，请刷新状态或核对资产名称".into(),
             )));
             continue;
         }
@@ -184,7 +186,12 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
                 // The drawer owns its one-shot, with no global completion.
                 let _ = service.execute(command).await;
             }
-            Command::Save(_) => session.send(Event::Saved(service.execute(command).await)),
+            Command::Save(_) => session.send(Event::Saved(
+                service
+                    .execute(command)
+                    .await
+                    .map_err(CommandError::message),
+            )),
             Command::RefreshUpdateStatus => updates.refresh(service, session, poll).await,
             Command::Observe => updates = Updates::publish(service, session).await,
             _ => updates.dispatch(service, session, command).await,
@@ -256,7 +263,7 @@ impl Updates {
         }
         if matches!(effect, Effect::Load | Effect::Due) {
             if let Err(error) = result {
-                session.send(Event::Warning(error));
+                session.send(Event::Warning(error.message()));
             }
         } else {
             session.send(Event::Done(result));

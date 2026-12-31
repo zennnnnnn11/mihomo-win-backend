@@ -18,6 +18,7 @@ use mihomo_backend::controller::{ConnectionId, Rule, RuleChange};
 use mihomo_backend::{
     AppContainerId, RuntimeSettings, Settings, SubscriptionUsage,
     config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
+    lifecycle::CoreFailure,
     update::{Asset, UpdateProgress},
     windows::{AutostartStatus, FirewallStatus, ProxyOwnership, SystemProxyStatus},
 };
@@ -92,7 +93,7 @@ pub(crate) enum State {
     Retrying,
     Reloading,
     Stopping,
-    Failed,
+    Failed(CoreFailure),
 }
 impl State {
     pub(crate) fn title(self) -> &'static str {
@@ -105,7 +106,22 @@ impl State {
             Self::Retrying => "等待自动重试",
             Self::Reloading => "正在重载",
             Self::Stopping => "正在停止",
-            Self::Failed => "内核运行异常",
+            Self::Failed(reason) => match reason {
+                CoreFailure::InvalidConfig => "配置检查未通过",
+                CoreFailure::IntegrityCheck => "内核文件校验失败",
+                CoreFailure::Spawn => "无法启动内核",
+                CoreFailure::HealthCheck => "内核未就绪",
+                CoreFailure::CrashLoop => "内核反复退出",
+                CoreFailure::StopTimeout => "内核停止超时",
+            },
+        }
+    }
+
+    pub(crate) fn can_start(self) -> bool {
+        match self {
+            Self::Stopped | Self::Retrying => true,
+            Self::Failed(reason) => reason != CoreFailure::StopTimeout,
+            _ => false,
         }
     }
 }
@@ -184,9 +200,13 @@ impl Snapshot {
             .map_or(self.settings.runtime.mode, |a| a.runtime.mode)
     }
 
-    pub(crate) fn tun_enabled(&self) -> bool {
-        self.applied
-            .map_or(self.settings.runtime.tun.enable, |a| a.runtime.tun_enabled)
+    pub(crate) fn tun_difference(&self) -> Option<&'static str> {
+        let live = self.applied?.runtime.tun_enabled;
+        (live != self.settings.runtime.tun.enable).then_some(if live {
+            "当前已开启 · 关闭尚未生效"
+        } else {
+            "当前已关闭 · 开启尚未生效"
+        })
     }
 
     pub(crate) fn ownership(&self) -> Option<ProxyOwnership> {
@@ -321,6 +341,30 @@ pub(crate) fn bypass(value: &str) -> Result<String, &'static str> {
         .map_err(|_| INVALID_BYPASS)
 }
 type Outcome = Result<&'static str, &'static str>;
+
+pub(crate) type CommandResult = Result<&'static str, CommandError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommandError {
+    /// The local edit committed, but its live application was not confirmed.
+    Saved(&'static str),
+    Failed(&'static str),
+}
+
+impl From<&'static str> for CommandError {
+    fn from(message: &'static str) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl CommandError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Saved(msg) | Self::Failed(msg) => msg,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Background {
     #[default]
@@ -351,7 +395,7 @@ pub(crate) enum Event {
     Background(Background),
     Progress(Option<UpdateProgress>),
     Snapshot(Box<Snapshot>),
-    Done(Outcome),
+    Done(CommandResult),
     Saved(Outcome),
     Warning(&'static str),
 }

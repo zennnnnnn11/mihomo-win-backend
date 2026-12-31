@@ -65,6 +65,7 @@ impl Fields {
         })
         .detach();
         let yaml = cx.new(|cx| TextField::yaml(w, cx));
+        cx.observe(&yaml, |_, _, cx| cx.notify()).detach();
         let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
         cx.observe(&filter, |view, e, cx| {
             let text = e.read(cx).text();

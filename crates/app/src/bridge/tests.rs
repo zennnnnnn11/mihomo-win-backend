@@ -7,18 +7,18 @@ use clap::Parser;
 use std::time::Duration;
 use tokio::time::timeout;
 
-async fn reply(client: &mut Connection) -> (Snapshot, Outcome) {
+async fn reply(client: &mut Connection) -> (Snapshot, CommandResult) {
     let mut current = None;
     loop {
         match client.events.recv().await {
             Some(Event::Snapshot(s)) => current = Some(*s),
             Some(Event::Done(result)) => {
                 return (
-                    current.unwrap_or_else(|| Snapshot::empty(State::Failed)),
+                    current.unwrap_or_else(|| Snapshot::empty(State::Offline)),
                     result,
                 );
             }
-            _ => return (Snapshot::empty(State::Failed), Err("通道已关闭")),
+            _ => return (Snapshot::empty(State::Offline), Err("通道已关闭".into())),
         }
     }
 }
@@ -55,7 +55,7 @@ fn dispatch_and_validation_preserve_last_good_settings() {
         assert!(result.is_ok());
         assert_eq!(s.settings.runtime.mode, RoutingMode::Direct);
         let (s, result) = reply(&mut client).await;
-        assert_eq!(result, Err(INVALID_BYPASS));
+        assert_eq!(result, Err(CommandError::Failed(INVALID_BYPASS)));
         assert_eq!(s.port, Some(7890));
         assert!(tx.send(Command::Update(Edit::Listener(
             8888_u16.try_into().unwrap(),
@@ -426,7 +426,8 @@ fn maintenance_drains_accepted_commands_and_seals_retained_clients() {
 }
 
 #[test]
-fn live_controls_follow_confirmed_values_with_pending_edits() {
+fn pending_controls_can_undo_both_tun_edits_without_changing_live_status() {
+    use crate::model::{Action, AppModel, Group, Setting};
     use mihomo_backend::lifecycle::{AppliedConfig, LiveRuntime};
     let mut s = Snapshot::empty(State::Running);
     s.settings.runtime.mode = RoutingMode::Rule;
@@ -440,9 +441,25 @@ fn live_controls_follow_confirmed_values_with_pending_edits() {
             tun_enabled: false,
         },
     });
-    assert_eq!(s.mode(), RoutingMode::Direct);
-    assert!(!s.tun_enabled());
-    s.applied = None;
-    assert_eq!(s.mode(), RoutingMode::Rule);
-    assert!(s.tun_enabled());
+    let mut model = AppModel::new(false, false);
+    for saved in [true, false] {
+        s.settings.runtime.tun.enable = saved;
+        s.applied.as_mut().unwrap().runtime.tun_enabled = !saved;
+        model.receive(s.clone());
+        assert_eq!(model.enabled(Setting::Tun), saved);
+        assert_eq!(Group::Route.label(&s), "规则");
+        assert_eq!(s.mode(), RoutingMode::Direct);
+        assert!(s.tun_difference().is_some());
+        assert!(matches!(
+            model.command(Action::Toggle(Setting::Tun)),
+            Some(Command::Update(Edit::Tun(on))) if on != saved
+        ));
+        assert!(matches!(
+            model.command(Action::Reload),
+            Some(Command::ReloadCore)
+        ));
+        assert_eq!(model.enabled(Setting::Tun), saved);
+    }
+    s.settings.runtime.tun.enable = true;
+    assert!(s.tun_difference().is_none());
 }

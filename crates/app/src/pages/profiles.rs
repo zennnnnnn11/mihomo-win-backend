@@ -1,6 +1,6 @@
 use crate::{
     bridge::{
-        State,
+        ConfigSync, Snapshot, State,
         catalog::{Profile, Remote},
     },
     components::{
@@ -98,9 +98,40 @@ fn details(r: &Remote) -> Div {
                 ),
         )
 }
+fn override_status(s: &Snapshot) -> &'static str {
+    match s.sync {
+        ConfigSync::Pending => "配置有更改待应用",
+        ConfigSync::Unknown => "配置状态待确认",
+        ConfigSync::Current if s.settings.override_yaml.is_none() => "未配置",
+        ConfigSync::Current if s.state == State::Running => "已生效",
+        ConfigSync::Current => "已保存",
+    }
+}
+
+fn profile_status(s: &Snapshot) -> &'static str {
+    if s.state != State::Running {
+        return "上次使用";
+    }
+    match s.sync {
+        ConfigSync::Current => "当前使用",
+        ConfigSync::Pending => "使用中 · 更改待应用",
+        ConfigSync::Unknown => "使用中 · 配置待确认",
+    }
+}
+
+fn profile_action(s: &Snapshot, active: bool, i: usize) -> Option<(&'static str, Action)> {
+    if active && s.state == State::Running {
+        super::sync_action(s.sync)
+    } else if s.state.can_start() || s.state == State::Running {
+        Some(("启用", Action::Desk(Task::Activate(i))))
+    } else {
+        None
+    }
+}
+
 fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
-    let m = ui.model;
-    let active = m.snapshot.settings.active_profile.as_ref() == Some(&p.name);
+    let s = &ui.model.snapshot;
+    let active = s.settings.active_profile.as_ref() == Some(&p.name);
     let source = match p.remote.as_ref().map(|r| r.kind) {
         None => "本地配置",
         Some(Some(SourceKind::ShareLinks)) => "远程订阅 · 分享链接",
@@ -112,7 +143,7 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
             .min_w(px(58.))
             .px(px(10.))
     };
-    let deleting = matches!(&m.desk.confirm, Confirm::Delete(target) if target == &p.name);
+    let deleting = matches!(&ui.model.desk.confirm, Confirm::Delete(target) if target == &p.name);
     let actions = if deleting {
         row()
             .justify_between()
@@ -129,10 +160,15 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
             .child(
                 row()
                     .gap(px(6.))
-                    .when(!active || m.snapshot.state != State::Running, |el| {
-                        el.child(button(Button::Secondary, "启用", Task::Activate(i)))
+                    .when_some(profile_action(s, active, i), |el, (label, action)| {
+                        el.child(
+                            Button::Secondary
+                                .render_in(ui, i, label, action)
+                                .min_w(px(58.))
+                                .px(px(10.)),
+                        )
                     })
-                    .child(button(Button::Ghost, "预检", Task::Validate(i)))
+                    .child(button(Button::Ghost, "检查", Task::Validate(i)))
                     .when(p.remote.is_some(), |el| {
                         el.child(button(Button::Ghost, "刷新", Task::Refresh(i)))
                     }),
@@ -169,7 +205,7 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
                         .text_size(px(17.))
                         .child(p.display.clone()),
                 )
-                .when(active, |el| el.child(badge("当前使用")))
+                .when(active, |el| el.child(badge(profile_status(s))))
                 .when(p.mode == mihomo_backend::ProfileMode::ExtractNodes, |el| {
                     el.child(badge("仅提取节点"))
                 })
@@ -213,11 +249,19 @@ fn profiles(ui: &Ui<'_, '_>) -> Div {
                 })
                 .gap(px(15.))
                 .pb(px(8.))
+                .when(
+                    s.state == State::Failed(mihomo_backend::lifecycle::CoreFailure::StopTimeout),
+                    |el| el.child(super::stopped(ui)),
+                )
                 .when(s.library.is_empty(), |el| {
                     el.child(
                         GlassCard::panel()
                             .p(px(24.))
-                            .child("暂无配置，请从链接或本地 YAML 导入。"),
+                            .child(if s.profiles.is_some() {
+                                "暂无配置，请从链接或本地 YAML 导入。"
+                            } else {
+                                "无法读取配置列表，请检查文件权限后刷新。"
+                            }),
                     )
                 })
                 .children(s.library.iter().enumerate().map(|(i, p)| card(ui, p, i))),
@@ -225,8 +269,8 @@ fn profiles(ui: &Ui<'_, '_>) -> Div {
 }
 fn editor(ui: &Ui<'_, '_>) -> Div {
     let d = &ui.model.desk;
-    let configured = ui.model.snapshot.settings.override_yaml.is_some();
-    let active = configured && ui.model.snapshot.state == State::Running;
+    let s = &ui.model.snapshot;
+    let edited = ui.fields.yaml.read(ui.cx).dirty();
     column()
         .min_h_0()
         .flex_1()
@@ -236,12 +280,10 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
                 .flex_none()
                 .justify_between()
                 .child(display("覆写内容", 20.))
-                .child(badge(if !configured {
-                    "未配置"
-                } else if active {
-                    "已生效"
+                .child(badge(if edited {
+                    "未保存"
                 } else {
-                    "已保存"
+                    override_status(s)
                 })),
         )
         .child(
@@ -268,8 +310,16 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
                 ))
             },
             |el| {
+                let save = if s.state == State::Running {
+                    "保存并应用"
+                } else {
+                    "保存覆写"
+                };
+                let (label, action) = super::sync_action(s.sync)
+                    .filter(|_| !edited)
+                    .unwrap_or((save, Action::Desk(Task::SaveYaml)));
                 el.child(Button::Destructive.render(ui, "清空覆写", Action::Desk(Task::Clear)))
-                    .child(Button::Primary.render(ui, "保存并应用", Action::Desk(Task::SaveYaml)))
+                    .child(Button::Primary.render(ui, label, action))
             },
         ))
 }
@@ -282,9 +332,67 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             if yaml {
                 "先应用全局覆写，再应用界面设置。留空可清除覆写。"
             } else {
-                "管理本地配置、远程订阅与全局覆写。"
+                "启用配置时会同时应用全局覆写和已保存的设置。"
             },
             SegmentedControl::strip(ui, Strip::Tab),
         ))
         .child(if yaml { editor(ui) } else { profiles(ui) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mihomo_backend::lifecycle::CoreFailure;
+
+    #[test]
+    fn recovery_actions_agree_across_pages() {
+        let mut s = Snapshot::empty(State::Retrying);
+        let activate = Some(("启用", Action::Desk(Task::Activate(0))));
+        assert_eq!(super::super::core_action(&s), ("立即启动", Action::Start));
+        assert_eq!(profile_action(&s, false, 0), activate);
+        for reason in [
+            CoreFailure::InvalidConfig,
+            CoreFailure::IntegrityCheck,
+            CoreFailure::Spawn,
+            CoreFailure::HealthCheck,
+            CoreFailure::CrashLoop,
+        ] {
+            s.state = State::Failed(reason);
+            assert_eq!(super::super::core_action(&s).1, Action::Start);
+            assert_eq!(profile_action(&s, true, 0), activate);
+        }
+        s.state = State::Failed(CoreFailure::StopTimeout);
+        s.profiles = Some(0);
+        assert_eq!(super::super::core_action(&s), ("重试停止", Action::Stop));
+        assert_eq!(profile_action(&s, false, 0), None);
+        s.state = State::Stopped;
+        assert_eq!(super::super::core_action(&s).1, Action::ChooseProfile);
+    }
+
+    #[test]
+    fn apply_targets_the_current_profile_and_includes_cleared_overrides() {
+        let mut s = Snapshot::empty(State::Running);
+        s.settings.override_yaml = Some("{}".into());
+        assert_eq!(override_status(&s), "已生效");
+        assert_eq!(profile_action(&s, true, 0), None);
+        s.sync = ConfigSync::Pending;
+        assert!(profile_status(&s).contains("待应用"));
+        assert!(override_status(&s).contains("待应用"));
+        assert_eq!(
+            profile_action(&s, true, 0),
+            Some(("应用更改", Action::Reload))
+        );
+        assert_eq!(
+            profile_action(&s, false, 1),
+            Some(("启用", Action::Desk(Task::Activate(1))))
+        );
+        s.settings.override_yaml = None;
+        assert!(override_status(&s).contains("待应用"));
+        s.sync = ConfigSync::Unknown;
+        assert!(override_status(&s).contains("待确认"));
+        assert_eq!(
+            profile_action(&s, true, 0),
+            Some(("刷新状态", Action::Refresh))
+        );
+    }
 }

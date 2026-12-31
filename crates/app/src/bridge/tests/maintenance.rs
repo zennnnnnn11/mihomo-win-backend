@@ -185,7 +185,7 @@ fn gc_requires_debug_and_releases_preview_memory_without_changing_log_level() {
                 .unwrap();
             assert!(tx.send(Command::Collect));
             let (s, result) = reply(&mut client).await;
-            assert_eq!(result, Err(DEBUG_REQUIRED));
+            assert_eq!(result, Err(CommandError::Failed(DEBUG_REQUIRED)));
             assert_eq!(
                 s.settings.runtime.log_level,
                 first.settings.runtime.log_level

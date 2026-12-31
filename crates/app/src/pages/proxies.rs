@@ -243,26 +243,19 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         "切换策略组与线路，按需测试连接延迟。",
         super::providers::actions(ui),
     ));
-    let running = s.state == State::Running;
-    let Some(g) = data.groups.get(m.desk.group).filter(|_| running) else {
-        let start = matches!(s.state, State::Stopped | State::Failed);
+    if s.state != State::Running {
+        return page.child(super::stopped(ui));
+    }
+    let Some(g) = data.groups.get(m.desk.group) else {
         return page.child(
             GlassCard::panel()
                 .p(px(26.))
                 .gap(px(18.))
-                .child(if running {
-                    "暂无线路可用，请刷新策略组"
-                } else {
-                    s.state.title()
-                })
+                .child("暂无线路可用，请刷新策略组")
                 .child(row().child(ActionButton::Primary.render(
                     ui,
-                    if start { "启动内核" } else { "刷新" },
-                    if start {
-                        Action::Start
-                    } else {
-                        Action::Desk(Task::Load)
-                    },
+                    "刷新",
+                    Action::Desk(Task::Load),
                 ))),
         );
     };

@@ -485,6 +485,8 @@ Regression coverage in [remote.rs](../crates/backend/src/tests/remote.rs) drops 
 
 A rejected preflight leaves the new profile mode on disk. Comparing the next edit with that metadata used to suppress the retry. Compare the compiled candidate with the accepted digest. Compare the port, mode and TUN flag with the child controller before announcing success. Private injection changes the emitted YAML, so hashing that output would incorrectly mark every restart as pending. A cache entry must use the exact settings and profile revision shown in the view.
 
+Inverting the controller's TUN flag after a rejected reload sends the same edit again. Invert the saved setting in both the [window](../crates/app/src/model.rs) and [tray](../crates/app/src/desktop.rs). Use the controller value for status. The digest covers the whole candidate, so a mismatch cannot identify which layer changed. A cleared override can still be pending.
+
 See [mode retry and lost replies](../crates/backend/src/tests/remote.rs), [preview races](../crates/backend/src/tests.rs) and [controller readback](../crates/controller/src/tests.rs).
 
 ### C-003 — A live routing PATCH does not update restart input
@@ -517,7 +519,7 @@ The [Windows file sharing tests](../crates/backend/src/tests/remote.rs) allow re
 
 The supervisor can accept a start before the client receives its reply. A local selection check can then skip a needed reload or permit deletion of an active profile. Hold the lifecycle lease while asking the supervisor which profile it owns and while acting on that answer. A different live selection takes precedence over the name on disk. The [lost-reply tests](../crates/backend/src/tests/remote.rs) cover deletion, mode changes and subscription updates.
 
-Only a confirmed stop allows the desktop to promise that a saved change will apply on the next start. A transition, a failed core and an unreachable service need distinct outcomes. During backoff the supervisor still owns the profile. Offer cancellation while a restart is scheduled and keep the stop action available after a failure.
+Only a confirmed stop allows the desktop to promise that a saved change will apply on the next start. A transition, a failed core and an unreachable service need distinct outcomes. During backoff the supervisor still owns the profile. A new start must discard the old candidate and cancel its timer before validation. Otherwise a rejected replacement can leave the old profile eligible for restart. Keep cancellation available during backoff. Preserve `StopTimeout` across update rollback so the desktop can offer a stop retry.
 
 ### C-009 — The controller can respond before TUN is ready
 

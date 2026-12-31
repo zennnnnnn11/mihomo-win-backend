@@ -231,7 +231,8 @@ fn offline(core: &CoreState) -> Option<State> {
     match core {
         CoreState::Stopped | CoreState::Stopping { .. } => Some(State::Offline),
         CoreState::Failed { .. } => Some(State::Failed),
-        CoreState::Starting { .. } | CoreState::Backoff { .. } => Some(State::Recovering),
+        CoreState::Starting { .. } => Some(State::Connecting),
+        CoreState::Backoff { .. } => Some(State::Recovering),
         CoreState::Running { .. } | CoreState::Validating { .. } | CoreState::Reloading { .. } => {
             None
         }

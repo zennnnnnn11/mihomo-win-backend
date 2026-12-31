@@ -2,7 +2,7 @@ use crate::{
     BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, ProfileMode, Result,
     RuntimeSettings, ServiceTransport, Settings, WinInetBackend,
     controller::DelayProbeOverride,
-    lifecycle::{AppliedConfig, BackendState, CoreState},
+    lifecycle::{AppliedConfig, BackendState, CoreFailure, CoreState},
     monitor::Instance,
     rpc::{NamedPipe, Rpc},
     state::Data,
@@ -265,6 +265,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         // the service can tell us which profile is safe to remove.
         match self.service_status().await?.core {
             Some(CoreState::Stopped) => {}
+            Some(CoreState::Failed { reason }) if reason != CoreFailure::StopTimeout => {}
             Some(CoreState::Running { config, .. }) if &config != name => {}
             _ => return Err(Error::Busy),
         }
@@ -519,6 +520,27 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             })
             .await?;
         Ok(())
+    }
+
+    /// Switch a running core or start the selected profile, superseding automatic retries.
+    /// # Errors
+    /// Refuses transitions and unconfirmed stops. Propagates activation failures.
+    pub async fn activate_profile(&self, name: &ConfigName) -> Result<ServiceStatus> {
+        let lease = self.data.lease()?;
+        let session = self.session();
+        let config = name.clone();
+        let request = match session.lifecycle_request(Request::Status).await?.core {
+            Some(CoreState::Running { .. }) => Request::Reload { config },
+            Some(CoreState::Failed {
+                reason: CoreFailure::StopTimeout,
+            }) => return Err(Error::CoreFailed),
+            Some(CoreState::Stopped | CoreState::Backoff { .. } | CoreState::Failed { .. }) => {
+                Request::Start { config }
+            }
+            Some(_) => return Err(Error::Busy),
+            None => return Err(Error::Disconnected),
+        };
+        session.activate(name, request, lease).await
     }
 
     /// # Errors

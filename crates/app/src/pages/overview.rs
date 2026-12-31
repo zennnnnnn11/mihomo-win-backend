@@ -20,31 +20,25 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         Some(Action::Stop) => State::Stopping,
         _ => s.state,
     };
-    let mode = Group::Route.label(s);
+    let runtime = s.applied.map_or_else(
+        || format!("{}模式", Group::Route.label(s)),
+        |a| crate::model::runtime_label(a.runtime),
+    );
     let detail = match state {
-        State::Offline => "请检查 Windows 服务，再尝试连接".to_owned(),
-        State::Connecting => "正在检查本机服务".into(),
-        State::Failed => "请检查配置，或先停止内核再切换配置".into(),
-        State::Retrying => "服务将使用上次生效的配置重新启动内核".into(),
         State::Running if s.sync == ConfigSync::Pending => {
-            format!("当前为{mode}模式 · 已保存的更改待重载")
+            format!("{runtime} · 有更改待应用")
         }
         State::Running if s.sync == ConfigSync::Unknown => {
-            "内核运行中 · 请检查本地配置与服务状态".into()
+            format!("{runtime} · 无法核对配置，请刷新")
         }
-        _ if s.profiles == Some(0) => "请前往「配置订阅」导入配置".into(),
-        _ => format!(
-            "{}  ·  {mode}模式",
-            s.profile.as_deref().unwrap_or("默认使用首个配置")
-        ),
-    };
-    let (action, title) = match s.state {
-        State::Running => (Action::Stop, "停止内核"),
-        State::Retrying => (Action::Stop, "取消重试"),
-        State::Starting | State::Reloading | State::Stopping => (Action::Refresh, "刷新状态"),
-        State::Offline | State::Connecting => (Action::Refresh, "重新连接"),
-        _ if s.profiles == Some(0) => (Action::Navigate(crate::model::Page::Profiles), "导入配置"),
-        _ => (Action::Start, "启动内核"),
+        State::Stopped if s.profiles == Some(0) => "请前往「配置订阅」导入配置".into(),
+        State::Running | State::Stopped | State::Starting | State::Reloading | State::Stopping => {
+            format!(
+                "{}  ·  {runtime}",
+                s.profile.as_deref().unwrap_or("默认使用首个配置")
+            )
+        }
+        _ => super::core_hint(state).into(),
     };
     GlassCard::panel().child(
         row()
@@ -70,23 +64,7 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
                             }),
                     )
                     .child(div().text_color(rgb(GRAPHITE)).truncate().child(detail))
-                    .child(
-                        row()
-                            .mt(px(9.))
-                            .gap(px(8.))
-                            .child(ActionButton::Primary.render(ui, title, action))
-                            .when(s.state == State::Failed, |el| {
-                                el.child(ActionButton::Ghost.render(ui, "停止内核", Action::Stop))
-                            })
-                            .when(s.state == State::Running, |el| {
-                                let label = if s.sync == ConfigSync::Pending {
-                                    "应用更改"
-                                } else {
-                                    "重载"
-                                };
-                                el.child(ActionButton::Ghost.render(ui, label, Action::Reload))
-                            }),
-                    ),
+                    .child(super::core_buttons(ui).mt(px(9.))),
             )
             .child(
                 ui.button("hero", "刷新运行状态", Action::Hero)
@@ -259,7 +237,14 @@ pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
             field(
                 ui,
                 "路由模式",
-                "选择流量的转发方式",
+                if s.mode() == s.settings.runtime.mode {
+                    "选择流量的转发方式".to_owned()
+                } else {
+                    format!(
+                        "当前为{}模式 · 选中项为已保存的设置",
+                        crate::model::route_label(s.mode())
+                    )
+                },
                 SegmentedControl::render(ui, Group::Route),
             ),
             super::proxy(ui),
@@ -267,7 +252,10 @@ pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
                 ui,
                 Setting::Tun,
                 "TUN 虚拟网卡模式",
-                format!("{}  ·  接管系统网络流量", Group::Stack.label(s)),
+                s.tun_difference().map_or_else(
+                    || format!("{}  ·  接管系统网络流量", Group::Stack.label(s)),
+                    str::to_owned,
+                ),
             ),
         ]
         .map(|row| row.min_h(ui.fit(72., 60.))),

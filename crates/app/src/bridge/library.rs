@@ -1,11 +1,11 @@
 use super::{
-    ConfigSync, Outcome, Snapshot, State,
+    CommandResult, ConfigSync, Outcome, Snapshot, State,
     catalog::{Catalog, Nodes, Probe, Profile, ProfileOp, Remote, slug},
     live::message,
 };
 use mihomo_backend::{
     Backend, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, RuntimeSettings,
-    controller::Proxy, lifecycle::CoreState, update::Sha256Digest,
+    controller::Proxy, update::Sha256Digest,
 };
 use std::{collections::HashMap, io::Read, path::Path, sync::Arc};
 
@@ -70,10 +70,13 @@ impl Catalog {
         }
         failed
     }
-    fn compare(&mut self, b: &Backend, s: &Snapshot, profile: &ProfileMetadata) -> ConfigSync {
-        let Some(applied) = s.applied else {
-            return ConfigSync::Current;
-        };
+    fn compare(
+        &mut self,
+        b: &Backend,
+        s: &Snapshot,
+        profile: &ProfileMetadata,
+        applied: Sha256Digest,
+    ) -> ConfigSync {
         let recipe = Recipe {
             profile: profile.clone(),
             runtime: s.settings.runtime.clone(),
@@ -94,14 +97,14 @@ impl Catalog {
             self.compiled = Some(PreviewDigest { recipe, digest });
             digest
         };
-        if digest == applied.digest {
+        if digest == applied {
             ConfigSync::Current
         } else {
             ConfigSync::Pending
         }
     }
 
-    pub(super) fn project(&mut self, b: &Backend, s: &mut Snapshot) {
+    pub(super) fn project(&mut self, b: &Backend, s: &mut Snapshot, applied: Option<Sha256Digest>) {
         s.nodes = self.nodes.clone();
         let list = if let Ok(entries) = b.profile_library() {
             self.schedule.plan(
@@ -118,8 +121,10 @@ impl Catalog {
             entries.into_iter().map(|p| (p, None)).collect()
         };
         for (p, subscription) in list {
-            if s.settings.active_profile.as_ref() == Some(&p.config) {
-                s.sync = self.compare(b, s, &p);
+            if let Some(digest) = applied
+                && s.settings.active_profile.as_ref() == Some(&p.config)
+            {
+                s.sync = self.compare(b, s, &p, digest);
             }
             let remote = subscription.map(|v| Remote {
                 masked_url: v.masked_url,
@@ -201,7 +206,7 @@ impl Catalog {
             .and_then(|s| s.to_str())
             .unwrap_or("本地配置");
         let mut s = Snapshot::empty(State::Offline);
-        self.project(b, &mut s);
+        self.project(b, &mut s, None);
         let name = slug("", display, &s.library)?;
         available(b, &name)?;
         b.import_profile(&name, display, &bytes)
@@ -209,7 +214,7 @@ impl Catalog {
         Ok("配置已更新")
     }
 
-    pub(super) async fn profile(&mut self, b: &Backend, op: ProfileOp) -> Outcome {
+    pub(super) async fn profile(&mut self, b: &Backend, op: ProfileOp) -> CommandResult {
         match op {
             ProfileOp::Import {
                 name,
@@ -219,26 +224,16 @@ impl Catalog {
             } => {
                 available(b, &name)?;
                 b.import_subscription(&name, &url, Some(&display), options)
-                    .await
-                    .map_err(|e| message(&e))?;
+                    .await?;
             }
-            ProfileOp::Local(path) => return self.import_local(b, &path),
+            ProfileOp::Local(path) => return self.import_local(b, &path).map_err(Into::into),
             ProfileOp::Activate(name) => {
-                match b.service_status().await.map_err(|e| message(&e))?.core {
-                    Some(CoreState::Running { .. }) => b.reload_profile(&name).await,
-                    Some(CoreState::Stopped | CoreState::Failed { .. }) => {
-                        b.start_profile(&name).await
-                    }
-                    _ => return Err("请等待服务就绪后再启用配置"),
-                }
-                .map_err(|e| message(&e))?;
-                return Ok("已切换配置");
+                b.activate_profile(&name).await?;
+                return Ok("配置已启用");
             }
             ProfileOp::Validate(name) => {
-                b.validate_profile(&name)
-                    .await
-                    .map_err(|_| "预检未通过，请检查配置与服务状态")?;
-                return Ok("内核预检通过");
+                b.validate_profile(&name).await?;
+                return Ok("配置检查通过");
             }
             ProfileOp::Delete(name) => {
                 b.delete_profile(&name).await.map_err(|e| {
@@ -257,28 +252,27 @@ impl Catalog {
                 patch,
             } => {
                 b.edit_profile(&name, display.as_deref(), mode, patch)
-                    .await
-                    .map_err(|e| message(&e))?;
+                    .await?;
+                return Ok("配置已保存");
             }
             ProfileOp::Refresh(name) => {
-                if let Err(e) = b.refresh_subscription(&name).await {
-                    self.errors.insert(name);
-                    return Err(message(&e));
-                }
                 self.errors.remove(&name);
+                if let Err(e) = b.refresh_subscription(&name).await {
+                    if !matches!(e, Error::SubscriptionReload(_)) {
+                        self.errors.insert(name);
+                    }
+                    return Err(e.into());
+                }
             }
             ProfileOp::RefreshAll => {
-                let results = b
-                    .refresh_all_subscriptions()
-                    .await
-                    .map_err(|e| message(&e))?;
+                let results = b.refresh_all_subscriptions().await?;
                 self.errors.clear();
                 if self.record_batch(&results) {
-                    return Err("部分订阅未完成刷新，请查看标记的配置");
+                    return Err("部分订阅未完成刷新，请查看标记的配置".into());
                 }
             }
             ProfileOp::Override(yaml) => {
-                b.set_override_yaml(yaml).map_err(|e| message(&e))?;
+                b.set_override_yaml(yaml)?;
                 return super::live::apply_saved(b).await;
             }
         }

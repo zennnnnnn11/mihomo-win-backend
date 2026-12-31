@@ -100,6 +100,9 @@ impl TextField {
     pub(crate) fn text(&self) -> &str {
         &self.buffer.text
     }
+    pub(crate) fn dirty(&self) -> bool {
+        self.buffer.dirty
+    }
     pub(crate) fn sync(&mut self, value: String, cx: &mut Context<Self>) {
         if self.buffer.mark.is_some() {
             return;

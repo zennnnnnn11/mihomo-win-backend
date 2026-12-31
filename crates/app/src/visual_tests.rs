@@ -79,14 +79,10 @@ async fn review(
         if page == Page::Overview {
             handle.update(cx, |view, _, _| view.model.appearance.mica = true)?;
             capture(handle, "OverviewMica", cx)?;
-            handle.update(cx, |view, _, _| {
-                view.model.appearance.mica = false;
-                view.model.snapshot.sync = crate::bridge::ConfigSync::Pending;
-            })?;
-            capture(handle, "OverviewPending", cx)?;
-            handle.update(cx, |view, _, _| {
-                view.model.snapshot.sync = crate::bridge::ConfigSync::Current;
-            })?;
+            handle.update(cx, |view, _, _| view.model.appearance.mica = false)?;
+        }
+        if matches!(page, Page::Overview | Page::Profiles | Page::Preferences) {
+            review_sync(handle, page, cx)?;
         }
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
@@ -104,6 +100,51 @@ async fn review(
             Page::Preferences => review_preferences(handle, compact, cx).await?,
         }
     }
+    Ok(())
+}
+fn review_sync(
+    handle: WindowHandle<Meridian>,
+    page: Page,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::bridge::{ConfigSync, State};
+    use mihomo_backend::lifecycle::{AppliedConfig, CoreFailure, LiveRuntime};
+    let original = handle.update(cx, |view, _, _| {
+        let s = &mut view.model.snapshot;
+        let original = s.clone();
+        s.sync = ConfigSync::Pending;
+        s.settings.runtime.tun.enable = true;
+        s.applied = Some(AppliedConfig {
+            digest: mihomo_backend::update::Sha256Digest([1; 32]),
+            runtime: LiveRuntime {
+                mixed_port: s.settings.runtime.mixed_port,
+                mode: s.settings.runtime.mode,
+                tun_enabled: false,
+            },
+        });
+        original
+    })?;
+    capture(handle, &format!("{page:?}Pending"), cx)?;
+    if page == Page::Overview {
+        for (title, state) in [
+            ("Retry", State::Retrying),
+            ("StopTimeout", State::Failed(CoreFailure::StopTimeout)),
+            ("InvalidConfig", State::Failed(CoreFailure::InvalidConfig)),
+        ] {
+            handle.update(cx, |view, _, _| {
+                let mut s = original.clone();
+                s.state = state;
+                s.port = None;
+                s.version = None;
+                s.proxy = None;
+                view.model.metrics = crate::bridge::Metrics::default();
+                view.model.snapshot = s;
+            })?;
+            capture(handle, title, cx)?;
+        }
+        handle.update(cx, |view, _, _| seed(view, page))?;
+    }
+    handle.update(cx, |view, _, _| view.model.snapshot = original)?;
     Ok(())
 }
 async fn review_preferences(

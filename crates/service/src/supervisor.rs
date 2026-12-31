@@ -169,7 +169,10 @@ impl Supervisor {
                                 tracing::warn!(?reason, "update failed");
                                 if reason == UpdateFailure::Rollback {
                                     self.desired = None;
-                                    self.transition(State::Failed { reason: Failure::HealthCheck });
+                                    // A retained child already reported StopTimeout.
+                                    if self.live.is_none() {
+                                        self.transition(State::Failed { reason: Failure::HealthCheck });
+                                    }
                                 }
                             }
                         }
@@ -246,13 +249,17 @@ impl Supervisor {
                 return Ok(Response::Validated);
             }
             Request::Start { config } => {
-                if self.live.is_some() || self.desired.is_some() {
+                if self.live.is_some() {
                     return Err(Error::InvalidState);
                 }
-                self.watchdog.reset();
-                self.launch(Source::Inbox(config))
-                    .await
-                    .map_err(rpc_error)?;
+                // An explicit start supersedes backoff, even if preflight fails.
+                self.cancel_retry();
+                if let Err(reason) = self.launch(Source::Inbox(config)).await {
+                    if self.live.is_none() {
+                        self.transition(State::Failed { reason });
+                    }
+                    return Err(rpc_error(reason));
+                }
             }
             Request::Restart => {
                 let saved = self.desired.clone().ok_or(Error::InvalidState)?;
@@ -342,24 +349,19 @@ impl Supervisor {
         self.transition(State::Validating {
             config: config.clone(),
         });
-        let result = async {
-            let prepared = core::prepare(self.ctx.clone(), self.pin, source, None).await?;
-            self.transition(State::Starting { config });
-            let live = Live::start(self.ctx.clone(), self.pin, prepared).await?;
-            self.live = Some(live);
-            let live = self.live.as_ref().ok_or(Failure::Spawn)?;
-            if !live.ready().await {
-                self.quiesce().await?;
-                return Err(Failure::HealthCheck);
-            }
-            self.desired = Some(live.active.candidate.clone());
-            self.clients.send_replace(Some(live.client.clone()));
-            self.watchdog.started();
-            self.publish_live();
-            Ok(())
+        let prepared = core::prepare(self.ctx.clone(), self.pin, source, None).await?;
+        self.transition(State::Starting { config });
+        let live = Live::start(self.ctx.clone(), self.pin, prepared).await?;
+        let live = self.live.insert(live);
+        if !live.ready().await {
+            self.quiesce().await?;
+            return Err(Failure::HealthCheck);
         }
-        .await;
-        result.inspect_err(|&reason| self.transition(State::Failed { reason }))
+        self.desired = Some(live.active.candidate.clone());
+        self.clients.send_replace(Some(live.client.clone()));
+        self.watchdog.started();
+        self.publish_live();
+        Ok(())
     }
 
     async fn reload(&mut self, source: Source) -> Result<(), Failure> {
@@ -401,9 +403,13 @@ impl Supervisor {
         Ok(())
     }
 
-    async fn stop(&mut self) -> Result<(), Failure> {
+    fn cancel_retry(&mut self) {
         self.desired = None;
         self.watchdog.reset();
+    }
+
+    async fn stop(&mut self) -> Result<(), Failure> {
+        self.cancel_retry();
         if !self.download.is_empty() {
             self.download.shutdown().await;
             self.update_failed(UpdateFailure::Download);

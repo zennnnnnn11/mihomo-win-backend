@@ -965,6 +965,60 @@ async fn watchdog_defers_status_until_the_foreground_lease_is_free() -> Result<(
 }
 
 #[tokio::test]
+async fn profile_activation_supersedes_retry_but_never_a_retained_child() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    let other: ConfigName = "other.yaml".parse().unwrap();
+    b.import_profile(&name(), "Work", RAW)?;
+    b.import_profile(&other, "Other", RAW)?;
+    let start = Request::Start {
+        config: other.clone(),
+    };
+    let reload = Request::Reload { config: name() };
+
+    let lease = b.data.lease()?;
+    assert!(matches!(b.activate_profile(&other).await, Err(Error::Busy)));
+    assert_eq!(f.service.count(&Request::Status), 0);
+    drop(lease);
+    f.service.change(CoreState::Backoff {
+        attempt: NonZeroU32::MIN,
+        retry_after_ms: 1000,
+    });
+    assert!(matches!(b.delete_profile(&name()).await, Err(Error::Busy)));
+    b.activate_profile(&other).await?;
+    assert_eq!(b.settings()?.active_profile, Some(other.clone()));
+    b.activate_profile(&name()).await?;
+    assert_eq!(f.service.count(&reload), 1);
+    assert_eq!(b.settings()?.active_profile, Some(name()));
+
+    f.service.change(CoreState::Failed {
+        reason: CoreFailure::CrashLoop,
+    });
+    b.activate_profile(&other).await?;
+    f.service.change(CoreState::Failed {
+        reason: CoreFailure::StopTimeout,
+    });
+    assert!(matches!(
+        b.activate_profile(&other).await,
+        Err(Error::CoreFailed)
+    ));
+    assert!(matches!(b.delete_profile(&other).await, Err(Error::Busy)));
+    f.service.change(CoreState::Stopping {
+        pid: NonZeroU32::MIN,
+    });
+    assert!(matches!(b.activate_profile(&other).await, Err(Error::Busy)));
+    assert_eq!(f.service.count(&start), 2);
+    assert_eq!(f.service.count(&Request::Stop), 0);
+    assert_eq!(f.service.count(&Request::Restart), 0);
+    f.service.change(CoreState::Failed {
+        reason: CoreFailure::InvalidConfig,
+    });
+    b.delete_profile(&other).await?;
+    assert!(b.settings()?.active_profile.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_confirmed_stop_defers_saved_changes() -> Result<()> {
     use config::RoutingMode::{Direct, Global, Rule};
     let f = Fixture::new();

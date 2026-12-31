@@ -55,6 +55,10 @@ fn summary(snapshot: &Snapshot) -> Summary {
         Some(address) => format!("Meridian · {title} ({address})"),
         None => format!("Meridian · {title}"),
     };
+    if let Some(applied) = snapshot.applied {
+        tooltip.push_str(" · ");
+        tooltip.push_str(&crate::model::runtime_label(applied.runtime));
+    }
     match snapshot.sync {
         crate::bridge::ConfigSync::Pending => tooltip.push_str(" · 有更改待应用"),
         crate::bridge::ConfigSync::Unknown => tooltip.push_str(" · 配置状态待确认"),
@@ -63,8 +67,10 @@ fn summary(snapshot: &Snapshot) -> Summary {
     Summary {
         tooltip,
         proxy: snapshot.ownership() == Some(ProxyOwnership::Owned),
-        tun: snapshot.tun_enabled(),
-        mode: snapshot.mode(),
+        tun: snapshot.settings.runtime.tun.enable,
+        applied_tun: snapshot.applied.map(|a| a.runtime.tun_enabled),
+        mode: snapshot.settings.runtime.mode,
+        pending: snapshot.sync == crate::bridge::ConfigSync::Pending,
     }
 }
 
@@ -196,6 +202,17 @@ impl Desktop {
         Ok(())
     }
     #[cfg(all(test, feature = "visual-tests"))]
+    fn verify_headless_tray_reload_warning(&mut self, cx: &mut AsyncApp) {
+        use crate::bridge::CommandError;
+        assert!(self.window.is_none());
+        assert!(self.resume.busy.get());
+        let warning = "已保存，配置检查未通过";
+        self.receive(Event::Done(Err(CommandError::Saved(warning))), cx);
+        assert!(!self.resume.busy.get());
+        assert_eq!(self.warning.take(), Some(warning));
+    }
+
+    #[cfg(all(test, feature = "visual-tests"))]
     pub(crate) async fn verify_closed(&mut self, cx: &mut AsyncApp) -> Result<(), String> {
         use mihomo_backend::config::RoutingMode;
         self.closed.try_recv().map_err(|e| e.to_string())?;
@@ -229,7 +246,12 @@ impl Desktop {
                     .await
                     .ok_or("missing tray response")?;
                 assert!(!matches!(event, Event::Done(Err(_))));
-                self.receive(event, cx);
+                // The preview saved the second TUN edit. Simulate a failed live reload.
+                if action == TrayAction::Tun(initial.tun) && matches!(event, Event::Done(_)) {
+                    self.verify_headless_tray_reload_warning(cx);
+                } else {
+                    self.receive(event, cx);
+                }
             }
             let updated = summary(self.snapshot.as_ref().ok_or("missing tray snapshot")?);
             match action {
@@ -276,10 +298,12 @@ impl Desktop {
         }
         if let Some(handle) = self.window {
             let _ = handle.update(cx, |view, window, cx| view.event(event, window, cx));
-        } else if let Event::Warning(error) | Event::Done(Err(error)) | Event::Saved(Err(error)) =
-            event
-        {
-            self.warning = Some(error);
+        } else {
+            match event {
+                Event::Done(Err(error)) => self.warning = Some(error.message()),
+                Event::Warning(msg) | Event::Saved(Err(msg)) => self.warning = Some(msg),
+                _ => {}
+            }
         }
     }
 
@@ -291,6 +315,7 @@ impl Desktop {
             TrayAction::Proxy(enabled) => Command::SetSystemProxy(enabled),
             TrayAction::Tun(enabled) => Command::Update(Edit::Tun(enabled)),
             TrayAction::Route(mode) => Command::SetRoutingMode(mode),
+            TrayAction::Apply => Command::ReloadCore,
             TrayAction::Show | TrayAction::Exit | TrayAction::Registered(_) => return,
         };
         // A closed window can still have a queued close notification. Only
@@ -414,7 +439,8 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_state_drives_the_menu_and_endpoint() {
+    fn tray_edits_preferences_and_reports_confirmed_runtime() {
+        use mihomo_backend::lifecycle::{AppliedConfig, LiveRuntime};
         let mut snapshot = Snapshot::empty(State::Stopped);
         assert_eq!(summary(&snapshot).tooltip, "Meridian · 内核已停止");
         snapshot.state = State::Running;
@@ -425,10 +451,36 @@ mod tests {
         let projected = summary(&snapshot);
         assert_eq!(projected.tooltip, "Meridian · 已连接 (127.0.0.1:7890)");
         assert!(!projected.proxy && projected.tun);
+        assert_eq!(projected.applied_tun, None);
         assert_eq!(projected.mode, RoutingMode::Global);
+        snapshot.applied = Some(AppliedConfig {
+            digest: mihomo_backend::update::Sha256Digest([1; 32]),
+            runtime: LiveRuntime {
+                mode: RoutingMode::Direct,
+                mixed_port: 7890.try_into().unwrap(),
+                tun_enabled: false,
+            },
+        });
         snapshot.sync = crate::bridge::ConfigSync::Pending;
-        assert!(summary(&snapshot).tooltip.contains("有更改待应用"));
+        let pending = summary(&snapshot);
+        assert!(pending.pending && pending.tun);
+        assert_eq!(pending.applied_tun, Some(false));
+        assert_eq!(pending.mode, RoutingMode::Global);
+        assert!(
+            pending
+                .tooltip
+                .contains("直连模式 · TUN 已关闭 · 有更改待应用")
+        );
+        snapshot.applied.as_mut().unwrap().runtime.tun_enabled = true;
+        let mode_only = summary(&snapshot);
+        assert!(mode_only.pending);
+        assert_eq!(mode_only.applied_tun, Some(mode_only.tun));
+        snapshot.settings.runtime.tun.enable = false;
+        let reversed = summary(&snapshot);
+        assert!(!reversed.tun && reversed.tooltip.contains("TUN 已开启"));
+        assert_eq!(reversed.applied_tun, Some(true));
         snapshot.sync = crate::bridge::ConfigSync::Unknown;
+        assert!(!summary(&snapshot).pending);
         assert!(summary(&snapshot).tooltip.contains("配置状态待确认"));
     }
 

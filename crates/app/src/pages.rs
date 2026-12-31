@@ -62,13 +62,13 @@ fn panel(ui: &Ui<'_, '_>, width: f32, title: impl Into<gpui::SharedString>) -> D
 }
 
 use crate::{
-    bridge::Snapshot,
+    bridge::{ConfigSync, Snapshot, State},
     components::{ActionButton, GlassCard, ToggleSwitch, Ui, column, field, row},
     model::{Action, Page, Setting},
     theme::MUTED,
 };
 use gpui::{Div, Stateful, div, prelude::*, px, rgb};
-use mihomo_backend::windows::ProxyOwnership;
+use mihomo_backend::{lifecycle::CoreFailure, windows::ProxyOwnership};
 
 fn proxy_label(s: &Snapshot) -> &'static str {
     match s.ownership() {
@@ -166,22 +166,71 @@ pub(crate) fn sheet(
         ))
 }
 
+fn sync_action(sync: ConfigSync) -> Option<(&'static str, Action)> {
+    match sync {
+        ConfigSync::Current => None,
+        ConfigSync::Pending => Some(("应用更改", Action::Reload)),
+        ConfigSync::Unknown => Some(("刷新状态", Action::Refresh)),
+    }
+}
+
+fn core_action(s: &Snapshot) -> (&'static str, Action) {
+    match s.state {
+        State::Running => ("停止内核", Action::Stop),
+        State::Failed(CoreFailure::StopTimeout) => ("重试停止", Action::Stop),
+        State::Starting | State::Reloading | State::Stopping => ("刷新状态", Action::Refresh),
+        State::Offline | State::Connecting => ("重新连接", Action::Refresh),
+        _ if s.profiles == Some(0) => ("导入配置", Action::ChooseProfile),
+        State::Retrying => ("立即启动", Action::Start),
+        State::Failed(_) => ("重新启动", Action::Start),
+        State::Stopped => ("启动内核", Action::Start),
+    }
+}
+
+fn core_buttons(ui: &Ui<'_, '_>) -> Div {
+    let s = &ui.model.snapshot;
+    let (label, action) = core_action(s);
+    let secondary = match s.state {
+        State::Running => Some(sync_action(s.sync).unwrap_or(("重载配置", Action::Reload))),
+        State::Retrying => Some(("取消重试", Action::Stop)),
+        _ => None,
+    };
+    row()
+        .gap(px(8.))
+        .child(ActionButton::Primary.render(ui, label, action))
+        .when(action == Action::Start && s.library.len() > 1, |el| {
+            el.child(ActionButton::Ghost.render(ui, "切换配置", Action::ChooseProfile))
+        })
+        .when_some(secondary, |el, (text, a)| {
+            el.child(ActionButton::Ghost.render(ui, text, a))
+        })
+}
+
+fn core_hint(state: State) -> &'static str {
+    match state {
+        State::Offline => "请检查 Windows 服务，再尝试连接",
+        State::Connecting => "正在检查本机服务",
+        State::Retrying => "将自动重试，立即启动会使用已保存的配置",
+        State::Failed(reason) => match reason {
+            CoreFailure::InvalidConfig => "请检查配置和全局覆写，或启用其他配置",
+            CoreFailure::IntegrityCheck => "请修复 Meridian 安装后再启动",
+            CoreFailure::Spawn => "请检查内核文件和访问权限后重试",
+            CoreFailure::HealthCheck => "请检查端口占用和 TUN 设置后重试",
+            CoreFailure::CrashLoop => "已暂停自动重试，请检查配置或换用其他配置",
+            CoreFailure::StopTimeout => "请先重试停止，内核退出后才能重新启动",
+        },
+        _ => "内核运行后可查看此页",
+    }
+}
+
 fn stopped(ui: &Ui<'_, '_>) -> Div {
     let state = ui.model.snapshot.state;
-    let start = matches!(
-        state,
-        crate::bridge::State::Stopped | crate::bridge::State::Failed
-    );
     GlassCard::panel()
         .p(px(26.))
         .gap(px(14.))
         .child(crate::typography::display(state.title(), 23.))
-        .child(div().text_color(rgb(MUTED)).child("内核运行后可查看此页。"))
-        .child(row().child(if start {
-            ActionButton::Primary.render(ui, "启动内核", Action::Start)
-        } else {
-            ActionButton::Secondary.render(ui, "刷新", Action::Refresh)
-        }))
+        .child(div().text_color(rgb(MUTED)).child(core_hint(state)))
+        .child(core_buttons(ui))
 }
 
 fn table(

@@ -138,11 +138,11 @@ impl Service for Preview {
     fn snapshot(&mut self) -> impl Future<Output = Snapshot> {
         std::future::ready(self.current())
     }
-    async fn execute(&mut self, c: Command) -> Outcome {
+    async fn execute(&mut self, c: Command) -> super::CommandResult {
         if let Some(presentation) = &self.presentation {
             presentation.simulate(&c, &self.state.providers).await;
         }
-        self.apply(c)
+        self.apply(c).map_err(Into::into)
     }
     fn progress(&mut self) -> impl Future<Output = super::worker::Progress> {
         if let Some(update) = &mut self.state.update {

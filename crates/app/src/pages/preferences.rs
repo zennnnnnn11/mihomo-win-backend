@@ -1,5 +1,5 @@
 use crate::{
-    bridge::{Snapshot, Sniff},
+    bridge::{ConfigSync, Snapshot, Sniff, State},
     components::{
         ActionButton, GlassCard, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, field,
         row, section,
@@ -18,13 +18,13 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
     let f = ui.fields;
     let (title, first, second, save) = match kind {
         Form::Mrs => ("MRS 规则集", &f.mrs, None, "更新 MRS"),
-        Form::Listener => ("混合端口与绕过列表", &f.port, Some(&f.bypass), "应用端口"),
-        Form::Mtu => ("MTU  ·  留空沿用配置或内核默认值", &f.mtu, None, "应用 MTU"),
+        Form::Listener => ("混合端口与绕过列表", &f.port, Some(&f.bypass), "保存端口"),
+        Form::Mtu => ("MTU  ·  留空沿用配置或内核默认值", &f.mtu, None, "保存 MTU"),
         Form::Dns => (
             "首选与备用 DNS  ·  仅补充缺失的解析设置",
             &f.primary,
             Some(&f.additional),
-            "应用 DNS",
+            "保存 DNS",
         ),
     };
     let entry = |e: &gpui::Entity<crate::text_field::TextField>| {
@@ -83,7 +83,10 @@ fn network(ui: &Ui<'_, '_>) -> Div {
             ui,
             Setting::Tun,
             "TUN 虚拟网卡模式",
-            "接管终端、桌面应用与 UDP 流量",
+            ui.model
+                .snapshot
+                .tun_difference()
+                .unwrap_or("接管终端、桌面应用与 UDP 流量"),
         ),
         field(
             ui,
@@ -319,19 +322,22 @@ fn update(s: &Snapshot) -> String {
 }
 fn core(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
-    let detail = format!(
-        "{}  ·  CORE {}",
-        s.state.title(),
-        s.version.as_deref().unwrap_or("—")
-    );
+    let detail = match &s.version {
+        Some(version) => format!("{}  ·  {version}", s.state.title()),
+        None => s.state.title().to_owned(),
+    };
     let service = field(
         ui,
         "服务与内核",
         detail,
         row()
-            .child(ActionButton::Ghost.render(ui, "刷新状态", Action::Refresh))
-            .child(ActionButton::Ghost.render(ui, "释放内存", Action::Collect))
-            .child(ActionButton::Secondary.render(ui, "重启内核", Action::Restart)),
+            .when(s.sync != ConfigSync::Unknown, |el| {
+                el.child(ActionButton::Ghost.render(ui, "刷新状态", Action::Refresh))
+            })
+            .when(s.state == State::Running, |el| {
+                el.child(ActionButton::Ghost.render(ui, "释放内存", Action::Collect))
+                    .child(ActionButton::Secondary.render(ui, "重启内核", Action::Restart))
+            }),
     );
     let Some(caps) = s.capabilities.as_deref().filter(|c| !c.assets.is_empty()) else {
         let hint = if s.capabilities.is_some() {
@@ -385,15 +391,21 @@ fn core(ui: &Ui<'_, '_>) -> Div {
     ])
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
+    let s = &ui.model.snapshot;
+    let description = match s.sync {
+        ConfigSync::Pending => "有更改待应用。下方显示已保存的设置，可直接改回。",
+        ConfigSync::Unknown => "无法核对已保存的配置，请检查配置文件后刷新。",
+        ConfigSync::Current if ui.model.preview => "预览模式使用示例数据，不会写入系统设置。",
+        ConfigSync::Current => "调整网络接管、Windows 集成与窗口外观。",
+    };
     column()
-        .child(PageHeader::render(
+        .child(PageHeader::with_actions(
             ui,
             Page::Preferences,
-            if ui.model.preview {
-                "预览模式使用示例数据，不会写入系统设置。"
-            } else {
-                "调整网络接管、Windows 集成与窗口外观。"
-            },
+            description,
+            row().when_some(super::sync_action(s.sync), |el, (label, action)| {
+                el.child(ActionButton::Secondary.render(ui, label, action))
+            }),
         ))
         .children(
             [

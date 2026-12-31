@@ -94,7 +94,7 @@ impl Symbol {
         match snapshot.state {
             State::Starting | State::Retrying | State::Reloading => Self::Breath,
             State::Stopped | State::Stopping => Self::Stopped,
-            State::Offline | State::Connecting | State::Failed => Self::Offline,
+            State::Offline | State::Connecting | State::Failed(_) => Self::Offline,
             State::Running => match snapshot.mode() {
                 RoutingMode::Rule => Self::Rule,
                 RoutingMode::Global => Self::Global,

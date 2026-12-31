@@ -226,7 +226,7 @@ pub(super) fn review_profiles(
     capture(handle, "ExtractNodes", cx)?;
     let escape = gpui::Keystroke::parse("escape")?;
     raw.update(cx, |_, w, cx| {
-        assert!(w.dispatch_keystroke(escape.clone(), cx));
+        assert!(w.dispatch_keystroke(escape, cx));
     })?;
     handle.update(cx, |view, w, cx| {
         assert!(!view.model.drawer());
@@ -234,14 +234,35 @@ pub(super) fn review_profiles(
         assert_eq!(view.model.desk.mode, mihomo_backend::ProfileMode::Preserve);
     })?;
     capture(handle, "LocalMode", cx)?;
-    raw.update(cx, |_, w, cx| assert!(w.dispatch_keystroke(escape, cx)))?;
     handle.update(cx, |view, w, cx| {
+        use crate::bridge::{CommandError, Event};
+        for error in [
+            CommandError::Failed("保存失败"),
+            CommandError::Saved("已保存，未生效"),
+        ] {
+            view.model.pending = Some(Action::Desk(Task::Submit));
+            view.event(Event::Done(Err(error)), w, cx);
+            assert_eq!(view.model.notice, Some(error.message()));
+            assert_eq!(
+                view.model.drawer(),
+                matches!(error, CommandError::Failed(_))
+            );
+        }
+        view.model.notice = None;
         view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
         assert_eq!(view.model.desk.tab, 1);
     })?;
     capture(handle, "Override", cx)?;
     handle.update(cx, |view, w, cx| {
-        view.activate(Action::Desk(Task::Strip(Strip::Tab, 0)), w, cx);
+        let original = view.model.snapshot.state;
+        view.model.snapshot.state = crate::bridge::State::Stopped;
+        view.activate(Action::Navigate(Page::Preferences), w, cx);
+        view.activate(Action::Navigate(Page::Profiles), w, cx);
+        assert_eq!(view.model.desk.tab, 1);
+        view.activate(Action::Navigate(Page::Overview), w, cx);
+        view.activate(Action::ChooseProfile, w, cx);
+        assert_eq!(view.model.desk.tab, 0);
+        view.model.snapshot.state = original;
     })?;
     Ok(())
 }

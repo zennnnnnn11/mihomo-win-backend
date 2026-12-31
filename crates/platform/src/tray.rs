@@ -40,6 +40,7 @@ pub enum Action {
     Proxy(bool),
     Tun(bool),
     Route(RoutingMode),
+    Apply,
     Exit,
 }
 
@@ -48,7 +49,9 @@ pub struct Summary {
     pub tooltip: String,
     pub proxy: bool,
     pub tun: bool,
+    pub applied_tun: Option<bool>,
     pub mode: RoutingMode,
+    pub pending: bool,
 }
 
 fn tip(text: &str) -> [u16; 128] {
