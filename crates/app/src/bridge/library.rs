@@ -1,12 +1,26 @@
 use super::{
-    Outcome, Snapshot, State,
+    ConfigSync, Outcome, Snapshot, State,
     catalog::{Catalog, Nodes, Probe, Profile, ProfileOp, Remote, slug},
     live::message,
 };
 use mihomo_backend::{
-    Backend, ConfigName, Error, MAX_CONFIG_BYTES, controller::Proxy, lifecycle::CoreState,
+    Backend, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, RuntimeSettings,
+    controller::Proxy, lifecycle::CoreState, update::Sha256Digest,
 };
 use std::{collections::HashMap, io::Read, path::Path, sync::Arc};
+
+// Do not parse a multi-megabyte profile for every full status refresh.
+// The cache never contains raw YAML or subscription credentials.
+#[derive(PartialEq, Eq)]
+struct Recipe {
+    profile: ProfileMetadata,
+    runtime: RuntimeSettings,
+    overrides: Option<Sha256Digest>,
+}
+pub(super) struct PreviewDigest {
+    recipe: Recipe,
+    digest: Sha256Digest,
+}
 
 fn available(b: &Backend, n: &ConfigName) -> Result<(), &'static str> {
     if b.list_profiles()
@@ -44,8 +58,7 @@ impl Catalog {
     pub(super) fn record_batch(
         &mut self,
         entries: &[mihomo_backend::SubscriptionRefreshOutcome],
-    ) -> (bool, bool) {
-        let mut reload = false;
+    ) -> bool {
         let mut failed = false;
         for entry in entries {
             if entry.error.is_some() {
@@ -53,28 +66,62 @@ impl Catalog {
                 self.errors.insert(entry.config.clone());
             } else {
                 self.errors.remove(&entry.config);
-                reload |= entry.reloaded;
             }
         }
-        (reload, failed)
+        failed
     }
+    fn compare(&mut self, b: &Backend, s: &Snapshot, profile: &ProfileMetadata) -> ConfigSync {
+        let Some(applied) = s.applied else {
+            return ConfigSync::Current;
+        };
+        let recipe = Recipe {
+            profile: profile.clone(),
+            runtime: s.settings.runtime.clone(),
+            overrides: s
+                .settings
+                .override_yaml
+                .as_ref()
+                .map(|v| mihomo_config::digest(v.as_bytes())),
+        };
+        let digest = if let Some(cached) = &self.compiled
+            && cached.recipe == recipe
+        {
+            cached.digest
+        } else {
+            let Ok(digest) = b.preview_digest(profile, &s.settings) else {
+                return ConfigSync::Unknown;
+            };
+            self.compiled = Some(PreviewDigest { recipe, digest });
+            digest
+        };
+        if digest == applied.digest {
+            ConfigSync::Current
+        } else {
+            ConfigSync::Pending
+        }
+    }
+
     pub(super) fn project(&mut self, b: &Backend, s: &mut Snapshot) {
         s.nodes = self.nodes.clone();
-        let subscriptions = b.list_subscriptions();
-        if let Ok(entries) = &subscriptions {
-            self.schedule
-                .plan(entries.iter().filter_map(|s| s.next_update_unix_ms));
+        let list = if let Ok(entries) = b.profile_library() {
+            self.schedule.plan(
+                entries
+                    .iter()
+                    .filter_map(|(_, v)| v.as_ref()?.next_update_unix_ms),
+            );
+            entries
         } else {
             self.schedule.unavailable();
-        }
-        let Ok(list) = b.list_profiles() else { return };
-        let mut subscriptions: HashMap<_, _> = subscriptions
-            .unwrap_or_default()
-            .into_iter()
-            .map(|v| (v.config.clone(), v))
-            .collect();
-        for p in list {
-            let remote = subscriptions.remove(&p.config).map(|v| Remote {
+            let Ok(entries) = b.list_profiles() else {
+                return;
+            };
+            entries.into_iter().map(|p| (p, None)).collect()
+        };
+        for (p, subscription) in list {
+            if s.settings.active_profile.as_ref() == Some(&p.config) {
+                s.sync = self.compare(b, s, &p);
+            }
+            let remote = subscription.map(|v| Remote {
                 masked_url: v.masked_url,
                 kind: v.source_kind,
                 usage: v.usage,
@@ -209,19 +256,9 @@ impl Catalog {
                 mode,
                 patch,
             } => {
-                if let Some(mode) = mode {
-                    b.set_profile_mode(&name, mode)
-                        .await
-                        .map_err(|e| message(&e))?;
-                }
-                if let Some(p) = patch {
-                    b.update_subscription_options(&name, p)
-                        .map_err(|e| message(&e))?;
-                }
-                if let Some(display) = display {
-                    b.rename_profile(&name, &display)
-                        .map_err(|_| "重命名失败，请检查显示名称和已保存的订阅选项")?;
-                }
+                b.edit_profile(&name, display.as_deref(), mode, patch)
+                    .await
+                    .map_err(|e| message(&e))?;
             }
             ProfileOp::Refresh(name) => {
                 if let Err(e) = b.refresh_subscription(&name).await {
@@ -236,21 +273,13 @@ impl Catalog {
                     .await
                     .map_err(|e| message(&e))?;
                 self.errors.clear();
-                if self.record_batch(&results).1 {
+                if self.record_batch(&results) {
                     return Err("部分订阅未完成刷新，请查看标记的配置");
                 }
             }
             ProfileOp::Override(yaml) => {
                 b.set_override_yaml(yaml).map_err(|e| message(&e))?;
-                match b.service_status().await {
-                    Ok(status) if matches!(status.core, Some(CoreState::Running { .. })) => {
-                        b.reload_active()
-                            .await
-                            .map_err(|_| "覆写已保存，重载失败，请检查当前配置")?;
-                        return Ok("覆写已应用");
-                    }
-                    _ => return Ok("覆写已保存，下次启动生效"),
-                }
+                return super::live::apply_saved(b).await;
             }
         }
         Ok("配置已更新")

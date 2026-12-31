@@ -2,13 +2,13 @@ use crate::{
     BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, ProfileMode, Result,
     RuntimeSettings, ServiceTransport, Settings, WinInetBackend,
     controller::DelayProbeOverride,
-    lifecycle::{BackendState, CoreState},
+    lifecycle::{AppliedConfig, BackendState, CoreState},
     monitor::Instance,
     rpc::{NamedPipe, Rpc},
     state::Data,
     windows::{AutostartStatus, ProxyOwnership, ServiceStatus, SystemProxyStatus},
 };
-use mihomo_config::{ProfileStore, compiler::mixed_port, write_atomic};
+use mihomo_config::{ProfileStore, compiler::mixed_port, digest, write_atomic};
 use mihomo_contract::ipc::Request;
 use mihomo_platform::{autostart::Autostart, monitor::SessionMonitor, paths, proxy::WinInet};
 use mihomo_subscription::ReqwestTransport;
@@ -21,6 +21,24 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::watch, task::JoinHandle};
+
+impl Settings {
+    fn profile_digest(
+        &self,
+        meta: &ProfileMetadata,
+        raw: &[u8],
+        mode: ProfileMode,
+    ) -> Result<crate::update::Sha256Digest> {
+        let candidate = mihomo_config::compile_profile(
+            raw,
+            mode,
+            meta.proxy_fragment,
+            &self.runtime,
+            self.override_yaml.as_deref().map(str::as_bytes),
+        )?;
+        Ok(digest(candidate.as_bytes()))
+    }
+}
 
 /// A short-lived command hands off committed proxy ownership through the
 /// journal. A monitored GUI session restores on shutdown and on drop.
@@ -123,6 +141,8 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
                 client.data.restore(false)?;
             }
         }
+        // Recover profile edits on library and preferences access. A locked
+        // subscription index must never prevent stopping the core.
         Ok(client)
     }
 
@@ -157,11 +177,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         bytes: &[u8],
         mode: ProfileMode,
     ) -> Result<ProfileMetadata> {
-        let _lock = self.data.subscription_lock()?;
-        Ok(self
-            .data
-            .profiles
-            .import_with_mode(name, display, bytes, mode, false)?)
+        self.data.import_local(name, display, bytes, mode)
     }
 
     /// # Errors
@@ -177,6 +193,21 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         Ok(self.data.profiles.update_display_name(name, display)?)
     }
 
+    /// Compute a preview for the exact revision shown by the caller.
+    /// # Errors
+    /// A concurrent edit invalidates the preview until the next library read.
+    pub fn preview_digest(
+        &self,
+        profile: &ProfileMetadata,
+        settings: &Settings,
+    ) -> Result<crate::update::Sha256Digest> {
+        let (meta, raw) = self.data.profiles.read(&profile.config)?;
+        if meta != *profile {
+            return Err(Error::StaleProfile);
+        }
+        settings.profile_digest(&meta, &raw, meta.mode)
+    }
+
     /// Validate the proposed base before committing metadata. A failed live
     /// reload leaves the selected mode saved, as for subscription refreshes.
     /// # Errors
@@ -186,27 +217,43 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         name: &ConfigName,
         mode: ProfileMode,
     ) -> Result<ProfileMetadata> {
-        let lease = self.data.lease()?;
-        let updated = {
-            let _lock = self.data.subscription_lock()?;
+        self.edit_profile(name, None, Some(mode), None).await
+    }
+
+    /// Validate the complete edit before publishing metadata and subscription
+    /// options together. Only a requested recipe change considers a live reload.
+    /// # Errors
+    /// Returns validation and storage errors, or a saved edit with a failed reload.
+    pub async fn edit_profile(
+        &self,
+        name: &ConfigName,
+        display: Option<&str>,
+        mode: Option<ProfileMode>,
+        patch: Option<crate::SubscriptionOptionsPatch>,
+    ) -> Result<ProfileMetadata> {
+        let activation = mode
+            .map(|m| self.data.lease().map(|lease| (m, lease)))
+            .transpose()?;
+        let store = self.data.subscriptions()?;
+        let (meta, reload) = if let Some((mode, lease)) = activation {
             let (meta, raw) = self.data.profiles.read(name)?;
-            if meta.mode == mode {
-                return Ok(meta);
-            }
-            let s = self.settings()?;
-            mihomo_config::compile_profile(
-                &raw,
-                mode,
-                meta.proxy_fragment,
-                &s.runtime,
-                s.override_yaml.as_deref().map(str::as_bytes),
-            )?;
-            self.data.profiles.update_mode(name, mode)?
+            let digest = self.data.settings()?.profile_digest(&meta, &raw, mode)?;
+            (meta, Some((lease, digest)))
+        } else {
+            let meta = self
+                .data
+                .profiles
+                .metadata(name)?
+                .ok_or(crate::ConfigError::NotFound)?;
+            (meta, None)
         };
-        self.session()
-            .reload_current(name, lease)
-            .await
-            .map_err(|e| Error::ProfileReload(Box::new(e)))?;
+        let updated = store.edit(meta, display, mode, patch)?;
+        if let Some((lease, digest)) = reload {
+            self.session()
+                .reload_current(name, lease, Some(digest))
+                .await
+                .map_err(|e| Error::ProfileReload(Box::new(e)))?;
+        }
         Ok(updated)
     }
 
@@ -214,15 +261,12 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// Refuses to remove the running profile and propagates storage errors.
     pub async fn delete_profile(&self, name: &ConfigName) -> Result<()> {
         let _lease = self.data.lease()?;
-        if self.settings()?.active_profile.as_ref() == Some(name) {
-            if self.service_status().await?.core != Some(CoreState::Stopped) {
-                return Err(Error::Busy);
-            }
-            self.data.edit(|s| {
-                s.active_profile = None;
-                s.active_port = None;
-                Ok(())
-            })?;
+        // A start or reload can commit even when its reply is lost. Only
+        // the service can tell us which profile is safe to remove.
+        match self.service_status().await?.core {
+            Some(CoreState::Stopped) => {}
+            Some(CoreState::Running { config, .. }) if &config != name => {}
+            _ => return Err(Error::Busy),
         }
         self.data.delete_with_subscription(name)
     }
@@ -230,6 +274,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Returns state file read or decoding errors.
     pub fn settings(&self) -> Result<Settings> {
+        self.data.recover_profile_change()?;
         self.data.settings()
     }
 
@@ -251,6 +296,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         &self,
         edit: impl FnOnce(&mut RuntimeSettings, &mut String, &mut DelayProbeOverride),
     ) -> Result<Settings> {
+        self.data.recover_profile_change()?;
         self.data.edit(|s| {
             edit(
                 &mut s.runtime,
@@ -305,6 +351,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
 
 // A background refresh can share activation and cancellation handling without
 // owning the GUI's registrations or running Backend::drop.
+#[derive(Clone)]
 pub(crate) struct Session<B> {
     pub(crate) data: Arc<Data<B>>,
     rpc: Arc<Rpc>,
@@ -348,16 +395,20 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         result
     }
 
-    async fn stage(&self, name: &ConfigName, lease: File) -> Result<(File, std::num::NonZeroU16)> {
+    async fn stage(
+        &self,
+        name: &ConfigName,
+        lease: File,
+    ) -> Result<(File, crate::update::Sha256Digest)> {
         let data = self.data.clone();
         let name = name.clone();
         // A cancelled spawn_blocking still runs. Hold the lease in the worker
         // so it cannot publish over the next transaction after cancellation.
         tokio::task::spawn_blocking(move || {
             let candidate = data.compile(&name)?;
-            let port = mixed_port(&candidate)?;
+            let digest = digest(candidate.as_bytes());
             (data.publish)(&data.config.inbox_dir, &name, candidate.as_bytes())?;
-            Ok((lease, port))
+            Ok((lease, digest))
         })
         .await?
     }
@@ -368,7 +419,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         request: Request,
         lease: File,
     ) -> Result<ServiceStatus> {
-        let (_lease, port) = self.stage(name, lease).await?;
+        let (_lease, digest) = self.stage(name, lease).await?;
         let mut fallback = PendingActivation(Some(&self.data));
         let result = self.lifecycle_request(request).await;
         fallback.0 = None;
@@ -384,18 +435,14 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
                 return Err(e);
             }
         };
-        if !matches!(&status.core, Some(CoreState::Running {config,..}) if config == name) {
-            self.data.restore(false)?;
-            return Err(Error::NoListener);
-        }
-        let commit = self
-            .data
-            .edit(|s| {
-                s.active_profile = Some(name.clone());
-                s.active_port = Some(port);
-                Ok(())
-            })
-            .and_then(|_| self.data.apply(name, false));
+        let commit = match &status.core {
+            Some(CoreState::Running {
+                config, applied, ..
+            }) if config == name && applied.digest == digest => {
+                self.data.apply(config, applied.runtime.mixed_port, false)
+            }
+            _ => Err(Error::NoListener),
+        };
         if let Err(e) = commit {
             self.data.restore(false)?;
             return Err(e);
@@ -414,20 +461,46 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         .await
     }
 
-    pub(crate) async fn reload_if_active(&self, name: &ConfigName) -> Result<bool> {
-        if self.data.settings()?.active_profile.as_ref() != Some(name) {
-            return Ok(false);
+    // Only a confirmed stop is a safe reason to defer changes to next start.
+    async fn running_profile(&self) -> Result<Option<(ConfigName, AppliedConfig)>> {
+        match self.lifecycle_request(Request::Status).await?.core {
+            Some(CoreState::Running {
+                config, applied, ..
+            }) => Ok(Some((config, applied))),
+            Some(CoreState::Stopped) => Ok(None),
+            Some(CoreState::Failed { .. }) => Err(Error::CoreFailed),
+            Some(_) => Err(Error::Busy),
+            None => Err(Error::Disconnected),
         }
-        // Exclude switches between the status check and staging. The download
-        // and both storage commits have already completed.
-        self.reload_current(name, self.data.lease()?).await
     }
 
-    async fn reload_current(&self, name: &ConfigName, lease: File) -> Result<bool> {
-        if self.data.settings()?.active_profile.as_ref() != Some(name)
-            || !matches!(self.lifecycle_request(Request::Status).await?.core,
-                Some(CoreState::Running { config, .. }) if config == *name)
-        {
+    pub(crate) async fn reload_if_active(&self, name: &ConfigName) -> Result<bool> {
+        // Exclude switches between the status check and staging. The download
+        // and both storage commits have already completed.
+        self.reload_current(name, self.data.lease()?, None).await
+    }
+
+    async fn reload_current(
+        &self,
+        name: &ConfigName,
+        lease: File,
+        skip_applied: Option<crate::update::Sha256Digest>,
+    ) -> Result<bool> {
+        // A lost reply may leave the local selection stale or empty. Inspect
+        // the service under the same lease used for staging and activation.
+        let (config, applied) = match self.running_profile().await {
+            Ok(Some(profile)) => profile,
+            Ok(None) => return Ok(false),
+            // A standalone profile library is usable without an installed pipe.
+            Err(Error::Platform(ref e))
+                if mihomo_platform::pipe::not_ready(e)
+                    && self.data.settings()?.active_profile.as_ref() != Some(name) =>
+            {
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
+        };
+        if config != *name || skip_applied == Some(applied.digest) {
             return Ok(false);
         }
         self.reload_profile(name, lease).await?;
@@ -470,11 +543,43 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             .await
     }
 
+    /// Returns false only for a confirmed stop.
     /// # Errors
-    /// Requires a previously activated profile and a successful reload.
+    /// Reports failures to check the service or a core which is not in a stable state.
+    pub async fn core_running(&self) -> Result<bool> {
+        Ok(self.session().running_profile().await?.is_some())
+    }
+
+    /// Apply now or save for the next start. Returns false for a confirmed stop.
+    /// # Errors
+    /// Reports unknown service state, concurrent activation, controller or storage errors.
+    pub async fn set_routing_preference(&self, mode: crate::config::RoutingMode) -> Result<bool> {
+        // Keep another client from starting between Status and the saved edit.
+        let lease = self.data.lease()?;
+        if !self.core_running().await? {
+            self.update_settings(|r, _| r.mode = mode)?;
+            return Ok(false);
+        }
+        self.change_live_mode(mode, lease).await?;
+        Ok(true)
+    }
+
+    /// Reload the service's current selection. A stopped core needs no reload.
+    /// # Errors
+    /// Reports uncertain state, concurrent lifecycle operations and activation failures.
+    pub async fn reload_if_running(&self) -> Result<Option<ServiceStatus>> {
+        let lease = self.data.lease()?;
+        let session = self.session();
+        let Some((config, _)) = session.running_profile().await? else {
+            return Ok(None);
+        };
+        session.reload_profile(&config, lease).await.map(Some)
+    }
+
+    /// # Errors
+    /// Requires a running profile and a successful reload.
     pub async fn reload_active(&self) -> Result<ServiceStatus> {
-        self.reload_profile(&self.settings()?.active_profile.ok_or(Error::NoProfile)?)
-            .await
+        self.reload_if_running().await?.ok_or(Error::CoreStopped)
     }
 
     /// # Errors
@@ -483,8 +588,11 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         let _lease = self.data.lease()?;
         self.data.restore(false)?;
         let status = self.session().lifecycle_request(Request::Restart).await?;
-        if let Some(CoreState::Running { config, .. }) = &status.core {
-            self.data.apply(config, false)?;
+        if let Some(CoreState::Running {
+            config, applied, ..
+        }) = &status.core
+        {
+            self.data.apply(config, applied.runtime.mixed_port, false)?;
         }
         Ok(status)
     }
@@ -509,9 +617,12 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         let _lease = self.data.lease()?;
         let result = match self.service_status().await {
             Ok(ServiceStatus {
-                core: Some(CoreState::Running { config, .. }),
+                core:
+                    Some(CoreState::Running {
+                        config, applied, ..
+                    }),
                 ..
-            }) => self.data.apply(&config, true),
+            }) => self.data.apply(&config, applied.runtime.mixed_port, true),
             Ok(_) => Err(Error::NoListener),
             Err(e) => Err(e),
         };

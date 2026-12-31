@@ -470,3 +470,61 @@ In GPUI 0.3.0, `Div::on_mouse_move` in `elements/div.rs` runs only during bubbli
 ### G-042 — Escape needs a focused drawer descendant
 
 GPUI 0.3.0 dispatches key events along the focus path. Blurring the window after a segmented selection bypasses the drawer's ancestor key listener. Keep focus when changing a drawer segment. The hidden D3D11 test switches compilation mode and then presses Escape before opening the next profile.
+
+---
+
+## 4. Configuration and session consistency
+
+### C-001 — A lost reply can hide a successful activation
+
+The service can accept a start or reload before the client loses its pipe. The local active name can still be empty and the cached proxy port can point to the previous listener. Replaying a write risks a second activation. The backend reports an ambiguous result, checks service state before deletion and reconciles the confirmed endpoint on reconnect. A restart must keep the profile reserved even while the old child exits. Acquire the lifecycle lease before the watchdog reads status and hold it through reconciliation. Taking it only after the reply lets a delayed observation undo a newer port change.
+
+Regression coverage in [remote.rs](../crates/backend/src/tests/remote.rs) drops the reply after the mock service changes state. It checks that deletion is refused, WinINet moves to the new port and only one mutation reached the service.
+
+### C-002 — A saved setting can still need a reload
+
+A rejected preflight leaves the new profile mode on disk. Comparing the next edit with that metadata used to suppress the retry. Compare the compiled candidate with the accepted digest. Compare the port, mode and TUN flag with the child controller before announcing success. Private injection changes the emitted YAML, so hashing that output would incorrectly mark every restart as pending. A cache entry must use the exact settings and profile revision shown in the view.
+
+See [mode retry and lost replies](../crates/backend/src/tests/remote.rs), [preview races](../crates/backend/src/tests.rs) and [controller readback](../crates/controller/src/tests.rs).
+
+### C-003 — A live routing PATCH does not update restart input
+
+Mihomo changes the current mode in memory. A later supervised restart recompiles the service's last accepted bytes. Patch the mode in that snapshot, keep private YAML consistent and publish the replacement only after controller readback. Reopening the inbox could pick up an unrelated pending edit. A full reload can reset catalogues even when the file is unchanged, so track its generation separately from the digest.
+
+The [compiler test](../crates/config/src/tests.rs) compares a mode patch with a fresh compilation. The isolated [M4 guest test](../crates/service/tests/m4_vm.rs) checks the mode again after a real restart.
+
+### C-004 — A local replacement can inherit a remote schedule
+
+Overwriting a profile without removing its subscription lets the next refresh undo the user's import. Use the existing pending transaction to detach the old source, advance the deletion watermark and publish the local bytes. Failed validation must leave the original subscription intact. A download started before replacement must fail the revision check even if a later import reuses the name.
+
+### C-005 — Keep network waits out of the command handler
+
+A slow automatic fetch can delay every foreground command. Keep the bounded download stream in the session and poll it alongside incoming commands. Cancelling a wait must retain its request. Execute only the ordered commit and optional reload in the writer queue. Recheck eligibility before contacting a queued source. A cancelled batch owns no detached tasks.
+
+The [batch tests](../crates/backend/src/tests/remote.rs) hold the first response, verify the concurrency bound, interrupt a wait and replace a profile before commit. The [desktop worker tests](../crates/app/src/bridge/tests/automation.rs) exercise a foreground action and shutdown while a download is stalled.
+
+### C-006 — An async helper can accidentally borrow the whole worker
+
+After the worker acquired a single-owner download stream, taking `&Live` across an await required the entire worker to implement `Sync`. The spawned future only needs to be `Send`. Give read-only helpers the `&Backend` they actually use. Keep exclusive polling in the worker. This preserves the ownership boundary without wrapping the stream in another lock.
+
+### C-007 — A single Save can span several files
+
+The profile editor can change the title, compilation mode and subscription options at once. Saving fields one by one allowed a late error to leave a partial edit. Validate the complete change before committing metadata. Reuse the [subscription recovery record](../crates/backend/src/subscriptions/store.rs) to publish the exact next revision. A retry must never increment that revision twice. A deletion also has to clear the old selection and port, but only while the selection still names the deleted profile.
+
+The [Windows file sharing tests](../crates/backend/src/tests/remote.rs) allow reading a destination and deny replacement. Leave the recovery record in place if publication fails. Retry on the next library or settings access. Keeping recovery out of backend construction lets another client stop the core even while the file remains locked.
+
+### C-008 — A missing start reply can leave the saved selection empty
+
+The supervisor can accept a start before the client receives its reply. A local selection check can then skip a needed reload or permit deletion of an active profile. Hold the lifecycle lease while asking the supervisor which profile it owns and while acting on that answer. A different live selection takes precedence over the name on disk. The [lost-reply tests](../crates/backend/src/tests/remote.rs) cover deletion, mode changes and subscription updates.
+
+Only a confirmed stop allows the desktop to promise that a saved change will apply on the next start. A transition, a failed core and an unreachable service need distinct outcomes. During backoff the supervisor still owns the profile. Offer cancellation while a restart is scheduled and keep the stop action available after a failure.
+
+### C-009 — The controller can respond before TUN is ready
+
+In the Windows 11 [full-stack test](../crates/backend/tests/m5_e2e_vm.rs), starting without TUN succeeded and enabling TUN on the next start produced `CoreFailure`. Mihomo v1.19.36 [starts the controller](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/hub/hub.go#L54-L58) before [creating listeners and TUN](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/hub/executor/executor.go#L107-L108). A successful version request alone cannot establish readiness.
+
+During startup, poll only `GET /configs` under the existing readiness deadline. Wait for the expected nonzero mixed port, mode and TUN flag. Fail on malformed data or transport errors. Keep immediate verification and rollback for PUT and PATCH. The [controller tests](../crates/controller/src/tests.rs) cover a zero port, a bound listener with pending TUN, a complete response and a deadline that never resets.
+
+### C-010 — Session 0 has no notification area
+
+PowerShell Direct runs the guest verification harness in Session 0. The native tray test there reported `Registered(false)`. An elevated token does not supply an Explorer taskbar. Run the [native tray test](../crates/platform/src/tray.rs) separately on the signed-in guest desktop. Keep the registration, taskbar recreation, activation and cleanup assertions intact. See [VM verification](ARCHITECTURE.md#vm-verification).

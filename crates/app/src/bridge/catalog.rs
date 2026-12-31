@@ -183,6 +183,7 @@ impl Snapshot {
 
 #[derive(Default)]
 pub(super) struct Catalog {
+    pub(super) compiled: Option<super::library::PreviewDigest>,
     pub(super) schedule: super::worker::Schedule,
     pub(super) nodes: std::sync::Arc<Nodes>,
     pub(super) errors: HashSet<ConfigName>,

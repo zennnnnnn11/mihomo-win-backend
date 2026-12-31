@@ -575,7 +575,7 @@ async fn reload_only_the_active_running_profile_and_preserve_saved_profile_on_re
     import(&b).await?;
     b.refresh_subscription(&name()).await?;
     assert_eq!(f.service.count(&reload), 0);
-    assert_eq!(f.service.count(&Request::Status), 0);
+    assert_eq!(f.service.count(&Request::Status), 2);
     b.start_profile(&name()).await?;
     import(&b).await?;
     assert_eq!(f.service.count(&reload), 1);
@@ -750,15 +750,31 @@ async fn due_batch_uses_server_hint_floor_and_isolates_failed_source() -> TestRe
 async fn disabling_queued_source_prevents_automatic_fetch() -> TestResult {
     let f = Fixture::new();
     let (blocked, entered, release) = Reply::body(UPDATED).blocked();
-    let panel = Panel::new([Reply::provider(), Reply::provider(), blocked]);
+    let (third, third_started, finish_third) = Reply::body(UPDATED).blocked();
+    let panel = Panel::new([
+        Reply::provider(),
+        Reply::provider(),
+        Reply::provider(),
+        Reply::provider(),
+        blocked,
+        Reply::body(UPDATED),
+        third,
+    ]);
     let client = f.open().await.with_subscription_transport(panel.clone());
-    client
-        .import_subscription(&"a.yaml".parse()?, URL, None, Options::default())
-        .await?;
+    for key in ["a.yaml", "b.yaml", "c.yaml"] {
+        client
+            .import_subscription(&key.parse()?, URL, None, Options::default())
+            .await?;
+    }
     import(&client).await?;
     age_records(&f)?;
     let task = tokio::spawn(async move { client.refresh_due_subscriptions().await });
     timeout(WAIT, entered).await??;
+    timeout(WAIT, third_started).await??;
+    // b finished downloading. It must wait for a to commit, and work.yaml
+    // must still be queued outside the bounded download window.
+    assert_eq!(f.open().await.read_profile(&"b.yaml".parse()?)?, ORIGINAL);
+    assert_eq!(panel.take_calls()?.len(), 7);
     f.open().await.update_subscription_options(
         &name(),
         Patch {
@@ -766,11 +782,18 @@ async fn disabling_queued_source_prevents_automatic_fetch() -> TestResult {
             ..Patch::default()
         },
     )?;
+    finish_third.send(()).map_err(|()| "third cancelled")?;
     release.send(()).map_err(|()| "refresh cancelled")?;
     let outcomes = timeout(WAIT, task).await???;
-    assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes[0].config.as_str(), "a.yaml");
-    assert_eq!(panel.take_calls()?.len(), 3);
+    assert!(outcomes.iter().all(|o| o.error.is_none()));
+    assert_eq!(
+        outcomes
+            .iter()
+            .map(|o| o.config.as_str())
+            .collect::<Vec<_>>(),
+        ["a.yaml", "b.yaml", "c.yaml"]
+    );
+    assert!(panel.take_calls()?.is_empty());
     Ok(())
 }
 
@@ -939,7 +962,7 @@ async fn mode_switches_keep_source_and_reload_only_the_running_profile() -> Test
     let reload = Request::Reload { config: name() };
     let preserved = b.set_profile_mode(&name(), Preserve).await?;
     assert_eq!(original.sha256, preserved.sha256);
-    assert_eq!(f.service.count(&Request::Status), 0);
+    assert_eq!(f.service.count(&Request::Status), 2);
     assert!(b.compile_preview(&name())?.contains("MATCH,Proxy"));
     b.start_profile(&name()).await?;
     b.set_profile_mode(&name(), ExtractNodes).await?;
@@ -1015,5 +1038,347 @@ async fn mode_change_during_network_io_invalidates_the_download() -> TestResult 
         Err(Error::StaleSubscription)
     ));
     assert_eq!(writer.read_profile(&name())?, FRAGMENT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_start_reply_does_not_allow_deleting_a_running_profile() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await;
+    b.import_profile(&name(), "work", RAW)?;
+    f.service.lose_reply.store(true, SeqCst);
+    assert!(matches!(
+        b.start_profile(&name()).await,
+        Err(Error::Ambiguous(_))
+    ));
+    assert!(matches!(b.delete_profile(&name()).await, Err(Error::Busy)));
+    assert_eq!(b.read_profile(&name())?, RAW);
+    assert_eq!(f.service.count(&Request::Start { config: name() }), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_replacement_detaches_the_old_schedule() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider()]));
+    import(&b).await?;
+    assert_eq!(b.due_subscriptions(u64::MAX)?, [name()]);
+    let before = b.profile_library()?;
+    assert!(before[0].1.is_some());
+    assert!(b.import_profile(&name(), "Invalid", b"x: [").is_err());
+    assert_eq!(b.profile_library()?, before);
+    b.import_profile(&name(), "Manual", RAW)?;
+    assert!(b.profile_library()?[0].1.is_none());
+    assert_eq!(b.due_subscriptions(u64::MAX)?, []);
+    assert_eq!(b.list_subscriptions()?, []);
+    assert_eq!(b.read_profile(&name())?, RAW);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mode_retry_after_rejection_only_skips_an_applied_recipe() -> TestResult {
+    use crate::ProfileMode::ExtractNodes;
+    let f = Fixture::new();
+    let b = f.open().await;
+    b.import_profile(&name(), "Local", FRAGMENT)?;
+    b.start_profile(&name()).await?;
+    f.service.reject_reload.store(true, SeqCst);
+    assert!(matches!(
+        b.set_profile_mode(&name(), ExtractNodes).await,
+        Err(Error::ProfileReload(_))
+    ));
+    f.service.reject_reload.store(false, SeqCst);
+    b.set_profile_mode(&name(), ExtractNodes).await?;
+    b.set_profile_mode(&name(), ExtractNodes).await?;
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn watchdog_confirms_new_port_after_a_lost_reload_reply() -> TestResult {
+    let f = Fixture::new();
+    let mut b = f.start().await;
+    b.update_settings(|r, _| r.mixed_port = std::num::NonZeroU16::new(17891).unwrap())?;
+    f.service.lose_reply.store(true, SeqCst);
+    assert!(matches!(
+        b.reload_profile(&name()).await,
+        Err(Error::Ambiguous(_))
+    ));
+    assert_ne!(f.inet.current().server.as_deref(), Some("127.0.0.1:7890"));
+    let (_tx, rx) = mpsc::channel(4);
+    let mut states = b.backend_state();
+    b.start_injected_monitor(rx, false)?;
+    state(&mut states, BackendState::Ready).await;
+    assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:17891"));
+    assert_eq!(b.settings()?.active_port.unwrap().get(), 17891);
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 1);
+    b.shutdown(false).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduled_download_survives_interrupted_wait_and_rechecks_before_commit() -> TestResult {
+    let f = Fixture::new();
+    let (blocked, started, release) = Reply::body(UPDATED).blocked();
+    let panel = Panel::new([Reply::provider(), blocked]);
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    let original = import(&b).await?;
+    let mut batch = b.scheduled_batch(u64::MAX)?;
+    tokio::select! {
+        _ = batch.ready() => return Err("blocked download reported ready".into()),
+        result = timeout(WAIT, started) => result??,
+    }
+    release
+        .send(())
+        .map_err(|()| "interrupted wait cancelled the download")?;
+    assert!(timeout(WAIT, batch.ready()).await?);
+    assert!(batch.ready().await);
+    assert_eq!(b.get_subscription(&name())?, original);
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    b.import_profile(&name(), "Manual", RAW)?;
+    let rejected = batch.commit_next().await.ok_or("missing result")?;
+    assert!(rejected.error.is_some());
+    assert!(!rejected.reloaded);
+    assert!(!batch.ready().await);
+    assert!(batch.commit_next().await.is_none());
+    assert_eq!(b.read_profile(&name())?, RAW);
+    assert_eq!(b.list_subscriptions()?, []);
+    assert_eq!(panel.take_calls()?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn completed_download_cannot_publish_after_session_shutdown() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider(), Reply::body(UPDATED)]));
+    let original = import(&b).await?;
+    let mut batch = b.scheduled_batch(u64::MAX)?;
+    assert!(batch.ready().await);
+    b.shutdown(false).await?;
+    assert!(batch.commit_next().await.is_none());
+    let reopened = f.open().await;
+    assert_eq!(reopened.read_profile(&name())?, ORIGINAL);
+    assert_eq!(reopened.get_subscription(&name())?, original);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_start_reply_does_not_skip_a_live_mode_edit() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await;
+    b.import_profile(&name(), "Work", FRAGMENT)?;
+    f.service.lose_reply.store(true, SeqCst);
+    assert!(matches!(
+        b.start_profile(&name()).await,
+        Err(Error::Ambiguous(_))
+    ));
+    assert!(b.settings()?.active_profile.is_none());
+    b.set_profile_mode(&name(), crate::ProfileMode::ExtractNodes)
+        .await?;
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 1);
+    assert_eq!(b.settings()?.active_profile.as_ref(), Some(&name()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_start_reply_does_not_skip_a_subscription_reload() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider(), Reply::body(UPDATED)]));
+    import(&b).await?;
+    f.service.lose_reply.store(true, SeqCst);
+    assert!(matches!(
+        b.start_profile(&name()).await,
+        Err(Error::Ambiguous(_))
+    ));
+    let results = b.refresh_all_subscriptions().await?;
+    assert!(results[0].reloaded);
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_deletion_repairs_selection_before_settings_are_read() -> TestResult {
+    let f = Fixture::new();
+    let b = f.start().await;
+    b.stop_core().await?;
+    let pending = f.config.data_dir.join("subscriptions.pending");
+    let intent =
+        json!({"config":name(),"expected":null,"next":{"deleted_revision":0,"records":{}}});
+    // Crash before deletion must leave both the selection and source intact.
+    mihomo_config::write_atomic(&pending, &serde_json::to_vec(&intent)?)?;
+    assert_eq!(
+        f.open().await.settings()?.active_profile.as_ref(),
+        Some(&name())
+    );
+    assert!(!pending.exists());
+    // Crash after the profile commit must finish clearing both fields.
+    mihomo_config::write_atomic(&pending, &serde_json::to_vec(&intent)?)?;
+    b.data.profiles.delete(&name())?;
+    let recovered = f.open().await.settings()?;
+    assert!(recovered.active_profile.is_none());
+    assert!(recovered.active_port.is_none());
+    assert!(recovered.system_proxy_enabled);
+    assert!(!pending.exists());
+    assert!(b.settings()?.active_profile.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn composite_edit_validates_before_writing_and_publishes_before_reload() -> TestResult {
+    use crate::ProfileMode::ExtractNodes;
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::body(FRAGMENT)]));
+    import(&b).await?;
+    b.start_profile(&name()).await?;
+    let before = b.profile_library()?;
+    let bad = Patch {
+        timeout_secs: Some(0),
+        ..Patch::default()
+    };
+    assert!(matches!(
+        b.edit_profile(&name(), Some("Changed"), Some(ExtractNodes), Some(bad))
+            .await,
+        Err(Error::Subscription(SubscriptionError::InvalidTimeout))
+    ));
+    assert_eq!(b.profile_library()?, before);
+    let reload = Request::Reload { config: name() };
+    assert_eq!(f.service.count(&reload), 0);
+    f.service.reject_reload.store(true, SeqCst);
+    let patch = Patch {
+        timeout_secs: Some(45),
+        ..Patch::default()
+    };
+    assert!(matches!(
+        b.edit_profile(&name(), Some("Changed"), Some(ExtractNodes), Some(patch))
+            .await,
+        Err(Error::ProfileReload(_))
+    ));
+    let (meta, summary) = b.profile_library()?.pop().ok_or("missing profile")?;
+    let summary = summary.ok_or("missing subscription")?;
+    assert_eq!(meta.mode, ExtractNodes);
+    assert_eq!(meta.display_name, "Changed");
+    assert_eq!(summary.display_name.as_deref(), Some("Changed"));
+    assert_eq!(summary.timeout_secs, 45);
+    assert_eq!(summary.revision, 2);
+    assert_eq!(b.read_profile(&name())?, FRAGMENT);
+    assert_eq!(f.service.count(&reload), 1);
+    f.service.reject_reload.store(false, SeqCst);
+    b.set_profile_mode(&name(), ExtractNodes).await?;
+    assert_eq!(f.service.count(&reload), 2);
+    assert_eq!(b.get_subscription(&name())?, summary);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deletion_does_not_commit_if_preferences_cannot_be_read() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider()]));
+    import(&b).await?;
+    let before = b.profile_library()?;
+    fs::write(f.config.data_dir.join("backend-state.json"), b"{")?;
+    assert!(matches!(
+        b.delete_profile(&name()).await,
+        Err(Error::State(_))
+    ));
+    assert_eq!(b.profile_library()?, before);
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn hold_for_read(path: &std::path::Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Let validation read the old file but prevent atomic replacement.
+    fs::File::options().read(true).share_mode(1).open(path)
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn interrupted_composite_edit_replays_the_exact_subscription_revision() -> TestResult {
+    use crate::ProfileMode::ExtractNodes;
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::body(FRAGMENT)]));
+    let before = import(&b).await?;
+    b.start_profile(&name()).await?;
+    let held = hold_for_read(&f.config.data_dir.join("subscriptions.json"))?;
+    let patch = Patch {
+        auto_update: Some(false),
+        ..Patch::default()
+    };
+    let edited = b
+        .edit_profile(&name(), Some("Saved"), Some(ExtractNodes), Some(patch))
+        .await;
+    assert!(matches!(edited, Err(Error::PublicationPending(_))));
+    assert!(f.config.data_dir.join("subscriptions.pending").exists());
+    let reopened = f.open().await;
+    assert!(reopened.settings().is_err());
+    assert!(reopened.profile_library().is_err());
+    assert_eq!(reopened.stop_core().await?.core, Some(CoreState::Stopped));
+    drop(held);
+    let (meta, summary) = reopened.profile_library()?.pop().ok_or("missing profile")?;
+    let summary = summary.ok_or("missing subscription")?;
+    assert_eq!(meta.display_name, "Saved");
+    assert_eq!(meta.mode, ExtractNodes);
+    assert!(!summary.auto_update);
+    assert_eq!(summary.revision, before.revision + 1);
+    assert_eq!(b.get_subscription(&name())?, summary);
+    assert!(!f.config.data_dir.join("subscriptions.pending").exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn interrupted_delete_retries_selection_cleanup_on_the_same_handle() -> TestResult {
+    let f = Fixture::new();
+    let b = f.start().await;
+    b.stop_core().await?;
+    let held = hold_for_read(&f.config.data_dir.join("backend-state.json"))?;
+    assert!(matches!(
+        b.delete_profile(&name()).await,
+        Err(Error::PublicationPending(_))
+    ));
+    assert!(f.config.data_dir.join("subscriptions.pending").exists());
+    drop(held);
+    assert!(b.settings()?.active_profile.is_none());
+    assert!(b.settings()?.active_port.is_none());
+    assert_eq!(b.list_profiles()?, []);
+    assert!(!f.config.data_dir.join("subscriptions.pending").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_different_live_selection_wins_over_stale_local_metadata() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await;
+    b.import_profile(&name(), "Work", FRAGMENT)?;
+    b.start_profile(&name()).await?;
+    let mut other = running(51);
+    let CoreState::Running { config, .. } = &mut other else {
+        return Err("fixture".into());
+    };
+    *config = "other.yaml".parse()?;
+    f.service.change(other.clone());
+    b.set_profile_mode(&name(), crate::ProfileMode::ExtractNodes)
+        .await?;
+    assert_eq!(b.service_status().await?.core, Some(other));
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 0);
     Ok(())
 }

@@ -3,6 +3,11 @@
 
 use std::num::NonZeroU16;
 
+use mihomo_contract::{
+    config::RoutingMode,
+    lifecycle::{AppliedConfig, LiveRuntime},
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -167,6 +172,42 @@ fn apply_dns_defaults(root: &mut Mapping, settings: &RuntimeSettings) {
     }
 }
 
+/// Extract the expected controller readback from a compiled client candidate.
+/// # Errors
+/// Rejects missing or invalid runtime fields.
+pub fn candidate_state(bytes: &[u8]) -> Result<AppliedConfig> {
+    expected_state(bytes, &yaml::parse(bytes)?)
+}
+
+fn expected_state(bytes: &[u8], root: &Mapping) -> Result<AppliedConfig> {
+    let mode = root
+        .get("mode")
+        .and_then(|v| RoutingMode::deserialize(v).ok())
+        .ok_or(ConfigError::Policy("mode"))?;
+    let tun_enabled = root
+        .get("tun")
+        .and_then(|v| v.get("enable"))
+        .and_then(Value::as_bool)
+        .ok_or(ConfigError::Policy("tun.enable"))?;
+    Ok(AppliedConfig {
+        digest: crate::digest(bytes),
+        runtime: LiveRuntime {
+            mixed_port: listener(root)?,
+            mode,
+            tun_enabled,
+        },
+    })
+}
+
+/// Update the mode in a previously validated candidate without replaying the inbox.
+/// # Errors
+/// Rejects malformed or oversized configuration.
+pub fn with_routing_mode(bytes: &[u8], mode: RoutingMode) -> Result<String> {
+    let mut root = yaml::parse(bytes)?;
+    root.insert("mode".into(), json!(mode));
+    yaml::emit(root)
+}
+
 /// Compile an unprivileged candidate with file providers disabled.
 ///
 /// # Errors
@@ -180,8 +221,11 @@ pub fn compile(raw: &[u8], settings: &RuntimeSettings, overrides: Option<&[u8]>)
 /// # Errors
 /// Rejects a missing, disabled, or invalid mixed listener.
 pub fn mixed_port(candidate: &str) -> Result<NonZeroU16> {
-    yaml::parse(candidate.as_bytes())?
-        .get("mixed-port")
+    listener(&yaml::parse(candidate.as_bytes())?)
+}
+
+fn listener(root: &Mapping) -> Result<NonZeroU16> {
+    root.get("mixed-port")
         .and_then(Value::as_u64)
         .and_then(|n| u16::try_from(n).ok())
         .and_then(NonZeroU16::new)
@@ -262,6 +306,20 @@ pub fn compile_for_service(
     policy: Policy,
 ) -> Result<String> {
     finish(yaml::parse(candidate)?, policy, Some(controller))
+}
+
+/// Prepare the private YAML and the expected public readback from one parse.
+/// The digest identifies the candidate before controller credentials are added.
+/// # Errors
+/// Rejects unsafe profiles and missing runtime fields.
+pub fn prepare_for_service(
+    candidate: &[u8],
+    controller: &ControllerInjection,
+    policy: Policy,
+) -> Result<(String, AppliedConfig)> {
+    let root = yaml::parse(candidate)?;
+    let expected = expected_state(candidate, &root)?;
+    Ok((finish(root, policy, Some(controller))?, expected))
 }
 
 fn finish(

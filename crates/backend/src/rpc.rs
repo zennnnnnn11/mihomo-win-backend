@@ -125,24 +125,6 @@ pub(crate) struct Rpc {
     pub(crate) lost: watch::Sender<()>,
 }
 
-fn read_only(request: &Request) -> bool {
-    matches!(
-        request,
-        Request::Status
-            | Request::GetCoreVersion
-            | Request::GetProxies
-            | Request::GetGroups
-            | Request::GetRuleProviders
-            | Request::GetProxyProviders
-            | Request::GetRules
-            | Request::GetConnections
-            | Request::GetFirewallStatus
-            | Request::ListUwpLoopback
-            | Request::GetCapabilities
-            | Request::GetUpdateStatus
-    )
-}
-
 impl Error {
     fn transport_loss(&self) -> bool {
         matches!(
@@ -182,7 +164,16 @@ impl Rpc {
             last: Instant::now(),
             epoch: 0,
         };
-        c.exchange(Request::Hello).await?;
+        match c.exchange(Request::Hello).await {
+            // The other service writes the error using its own envelope
+            // version. The frame reader rejects that before decoding the body.
+            Err(Error::Frame(FrameError::VersionMismatch { .. })) => {
+                return Err(ErrorCode::VersionMismatch.into());
+            }
+            result => {
+                result?;
+            }
+        }
         Ok(c)
     }
 
@@ -199,7 +190,7 @@ impl Rpc {
     async fn control(&self, request: Request, required: Option<u64>) -> Result<(Response, u64)> {
         static EPOCH: AtomicU64 = AtomicU64::new(1);
         let mut slot = self.slot.lock().await;
-        let read = read_only(&request);
+        let read = request.is_read_only();
         let mut retry = read;
         loop {
             if slot.as_ref().is_some_and(|c| {

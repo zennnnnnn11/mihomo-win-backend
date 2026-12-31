@@ -51,15 +51,20 @@ impl Resume {
 
 fn summary(snapshot: &Snapshot) -> Summary {
     let title = snapshot.state.title();
-    let tooltip = match snapshot.endpoint() {
+    let mut tooltip = match snapshot.endpoint() {
         Some(address) => format!("Meridian · {title} ({address})"),
         None => format!("Meridian · {title}"),
     };
+    match snapshot.sync {
+        crate::bridge::ConfigSync::Pending => tooltip.push_str(" · 有更改待应用"),
+        crate::bridge::ConfigSync::Unknown => tooltip.push_str(" · 配置状态待确认"),
+        crate::bridge::ConfigSync::Current => {}
+    }
     Summary {
         tooltip,
         proxy: snapshot.ownership() == Some(ProxyOwnership::Owned),
-        tun: snapshot.settings.runtime.tun.enable,
-        mode: snapshot.settings.runtime.mode,
+        tun: snapshot.tun_enabled(),
+        mode: snapshot.mode(),
     }
 }
 
@@ -421,6 +426,10 @@ mod tests {
         assert_eq!(projected.tooltip, "Meridian · 已连接 (127.0.0.1:7890)");
         assert!(!projected.proxy && projected.tun);
         assert_eq!(projected.mode, RoutingMode::Global);
+        snapshot.sync = crate::bridge::ConfigSync::Pending;
+        assert!(summary(&snapshot).tooltip.contains("有更改待应用"));
+        snapshot.sync = crate::bridge::ConfigSync::Unknown;
+        assert!(summary(&snapshot).tooltip.contains("配置状态待确认"));
     }
 
     #[test]

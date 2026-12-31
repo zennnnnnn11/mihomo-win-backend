@@ -15,6 +15,8 @@ struct Fixture {
     preview: Preview,
     due: Option<u64>,
     refreshed: bool,
+    waiting: bool,
+    download: tokio::sync::oneshot::Receiver<()>,
 }
 impl Service for Fixture {
     fn catalogues(&self) -> Option<Catalogues> {
@@ -27,9 +29,24 @@ impl Service for Fixture {
     fn next_due(&self) -> Option<u64> {
         self.due
     }
+    fn refreshing(&self) -> bool {
+        self.waiting
+    }
+    async fn changed(&mut self) -> Command {
+        if !self.waiting {
+            return std::future::pending().await;
+        }
+        (&mut self.download).await.unwrap();
+        Command::RefreshDue
+    }
     async fn execute(&mut self, command: Command) -> Outcome {
         match command {
+            Command::RefreshDue if !self.waiting => {
+                self.waiting = true;
+                Ok("fetching")
+            }
             Command::RefreshDue => {
+                self.waiting = false;
                 assert!(self.due.take().is_some());
                 self.refreshed = true;
                 Err("部分订阅未能自动更新")
@@ -40,9 +57,6 @@ impl Service for Fixture {
             }
             _ => self.preview.execute(command).await,
         }
-    }
-    async fn changed(&mut self) {
-        std::future::pending::<()>().await;
     }
     async fn progress(&mut self) -> Progress {
         self.preview.progress().await
@@ -60,7 +74,7 @@ struct Harness {
     tx: mpsc::UnboundedSender<Option<Command>>,
     events: mpsc::UnboundedReceiver<Event>,
     visible: watch::Sender<bool>,
-    _stop: tokio::sync::oneshot::Sender<()>,
+    release: Option<tokio::sync::oneshot::Sender<()>>,
     worker: JoinHandle<()>,
 }
 impl Harness {
@@ -68,20 +82,21 @@ impl Harness {
         let (tx, requests) = mpsc::unbounded_channel();
         let (output, mut events) = mpsc::unbounded_channel();
         let (visible, inspect) = watch::channel(false);
-        let (stop, shutdown) = tokio::sync::oneshot::channel();
         let mut session = Session {
             inspect,
-            shutdown,
             requests,
             events: output,
             running: watch::channel(false).0,
             samples: watch::channel(Metrics::default()).0,
         };
+        let (release, download) = tokio::sync::oneshot::channel();
         let worker = tokio::spawn(async move {
             let mut fixture = Fixture {
                 preview: Preview::new(),
                 due: None,
                 refreshed: false,
+                waiting: false,
+                download,
             };
             serve(&mut fixture, &mut session).await;
         });
@@ -90,7 +105,7 @@ impl Harness {
             tx,
             events,
             visible,
-            _stop: stop,
+            release: Some(release),
             worker,
         }
     }
@@ -149,7 +164,7 @@ fn earliest_backend_deadline_and_no_immediate_loop_on_failure() {
 }
 
 #[test]
-fn active_reload_and_partial_failure_are_independent() {
+fn batch_marks_and_clears_only_the_affected_sources() {
     let mut catalog = catalog::Catalog::default();
     let mut active = SubscriptionRefreshOutcome {
         config: "active.yaml".parse().unwrap(),
@@ -163,16 +178,14 @@ fn active_reload_and_partial_failure_are_independent() {
         summary: None,
         reloaded: false,
     };
-    assert_eq!(
-        catalog.record_batch(&[active.clone(), other.clone()]),
-        (true, true)
-    );
+    assert!(catalog.record_batch(&[active.clone(), other.clone()]));
+    assert!(!catalog.errors.contains(&active.config));
     assert!(catalog.errors.contains(&other.config));
     active.reloaded = false;
-    assert_eq!(catalog.record_batch(&[active]), (false, false));
+    assert!(!catalog.record_batch(&[active]));
     assert!(catalog.errors.contains(&other.config));
     other.error = None;
-    assert_eq!(catalog.record_batch(&[other]), (false, false));
+    assert!(!catalog.record_batch(&[other]));
     assert!(catalog.errors.is_empty());
 }
 
@@ -187,6 +200,13 @@ async fn tray_sleeps_until_replanned_and_due_never_acknowledges_a_manual_action(
         h.next().await,
         Event::Background(Background::RefreshDue)
     ));
+    // A slow network response must not block a foreground command, start
+    // the same batch twice or clear the user's pending state.
+    h.tx.send(Some(Command::RefreshRules)).unwrap();
+    assert!(matches!(h.next().await, Event::Catalogues(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    h.quiet().await;
+    h.release.take().unwrap().send(()).unwrap();
     assert!(matches!(
         h.next().await,
         Event::Background(Background::Idle)
@@ -257,4 +277,25 @@ fn failed_and_missing_assets_have_no_timer() {
     };
     assert!(worker::next_check(Some(&failed)).is_none());
     assert!(worker::next_check(None).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_accepts_queued_commands_then_drops_an_unfinished_download() {
+    let mut h = Harness::new().await;
+    h.tx.send(Some(Command::ReloadCore)).unwrap();
+    assert!(matches!(h.next().await, Event::Snapshot(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    assert!(matches!(
+        h.next().await,
+        Event::Background(Background::RefreshDue)
+    ));
+    h.tx.send(Some(Command::RefreshRules)).unwrap();
+    h.tx.send(None).unwrap();
+    assert!(matches!(h.next().await, Event::Catalogues(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    timeout(Duration::from_secs(1), h.worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(h.release.unwrap().is_closed());
 }

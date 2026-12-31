@@ -221,6 +221,8 @@ impl Supervisor {
         if let Some(live) = &self.live {
             self.transition(State::Running {
                 pid: live.pid,
+                generation: live.generation,
+                applied: live.active.applied,
                 config: live.active.candidate.name.clone(),
             });
         }
@@ -268,6 +270,16 @@ impl Supervisor {
                 self.reload(Source::Inbox(config))
                     .await
                     .map_err(rpc_error)?;
+            }
+            Request::SetRoutingMode { mode } => {
+                if !self.running() {
+                    return Err(Error::InvalidState);
+                }
+                let current = self.desired.clone().ok_or(Error::InvalidState)?;
+                self.reload(Source::Route(current, mode))
+                    .await
+                    .map_err(rpc_error)?;
+                return Ok(Response::Applied);
             }
             Request::TriggerUpdate { asset } => return self.update(asset),
             other => {
@@ -326,10 +338,7 @@ impl Supervisor {
         if self.live.is_some() {
             return Err(Failure::StopTimeout);
         }
-        let config = match &source {
-            Source::Saved(c) => c.name.clone(),
-            Source::Inbox(name) => name.clone(),
-        };
+        let config = source.name().clone();
         self.transition(State::Validating {
             config: config.clone(),
         });
@@ -339,7 +348,7 @@ impl Supervisor {
             let live = Live::start(self.ctx.clone(), self.pin, prepared).await?;
             self.live = Some(live);
             let live = self.live.as_ref().ok_or(Failure::Spawn)?;
-            if !live.healthy().await {
+            if !live.ready().await {
                 self.quiesce().await?;
                 return Err(Failure::HealthCheck);
             }
@@ -355,14 +364,10 @@ impl Supervisor {
 
     async fn reload(&mut self, source: Source) -> Result<(), Failure> {
         let live = self.live.as_ref().ok_or(Failure::HealthCheck)?;
-        let candidate = match &source {
-            Source::Inbox(name) => name.clone(),
-            Source::Saved(c) => c.name.clone(),
-        };
         self.transition(State::Reloading {
             pid: live.pid,
             active: live.active.candidate.name.clone(),
-            candidate,
+            candidate: source.name().clone(),
         });
         let result =
             core::prepare(self.ctx.clone(), self.pin, source, Some(live.injection())).await;
@@ -393,7 +398,6 @@ impl Supervisor {
                 .inspect_err(|&reason| self.transition(State::Failed { reason }))?;
             self.live = None;
         }
-        self.transition(State::Stopped);
         Ok(())
     }
 
@@ -404,7 +408,11 @@ impl Supervisor {
             self.download.shutdown().await;
             self.update_failed(UpdateFailure::Download);
         }
-        self.quiesce().await
+        self.quiesce().await?;
+        // Restarts and update rollbacks also quiesce the child. They still
+        // own its profile until the user explicitly stops the supervisor.
+        self.transition(State::Stopped);
+        Ok(())
     }
 
     fn update_failed(&self, reason: UpdateFailure) {

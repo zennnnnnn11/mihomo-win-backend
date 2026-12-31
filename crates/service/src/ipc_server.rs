@@ -72,26 +72,6 @@ impl Default for Limits {
     }
 }
 
-fn mutates(req: &Request) -> bool {
-    !matches!(
-        req,
-        Request::Hello
-            | Request::Status
-            | Request::GetCoreVersion
-            | Request::GetProxies
-            | Request::GetGroups
-            | Request::GetRuleProviders
-            | Request::GetProxyProviders
-            | Request::GetRules
-            | Request::GetConnections
-            | Request::GetFirewallStatus
-            | Request::ListUwpLoopback // Dedicated worker limit shared with UWP writes.
-            | Request::GetCapabilities
-            | Request::GetUpdateStatus
-            | Request::Subscribe { .. }
-    )
-}
-
 enum Feed {
     Lifecycle(Receiver<CoreState>),
     Traffic(Receiver<Traffic>),
@@ -284,7 +264,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
         let mut stream = None;
         let response = if !allowed {
             Response::Error(Error::AccessDenied)
-        } else if mutates(&request.body)
+        } else if request.body.mutates()
             && !limits
                 .mutations
                 .lock()

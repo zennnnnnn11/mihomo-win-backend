@@ -25,6 +25,15 @@ fn status() -> Response {
         state: ServiceState::Running,
         core: Some(CoreState::Running {
             pid: NonZeroU32::new(712).unwrap(),
+            generation: 0,
+            applied: crate::lifecycle::AppliedConfig {
+                digest: crate::update::Sha256Digest([7; 32]),
+                runtime: crate::lifecycle::LiveRuntime {
+                    mixed_port: 7890.try_into().unwrap(),
+                    mode: crate::config::RoutingMode::Rule,
+                    tun_enabled: false,
+                },
+            },
             config: "main.yaml".parse().unwrap(),
         }),
     })
@@ -46,7 +55,7 @@ async fn stable_wire_examples_use_big_endian_payload_lengths() {
     write_frame(&mut bytes, &envelope(1, Request::Hello))
         .await
         .unwrap();
-    assert_eq!(bytes, wire(br#"{"version":1,"id":1,"body":"hello"}"#));
+    assert_eq!(bytes, wire(br#"{"version":2,"id":1,"body":"hello"}"#));
 
     bytes.clear();
     let start = Request::Start {
@@ -55,7 +64,7 @@ async fn stable_wire_examples_use_big_endian_payload_lengths() {
     write_frame(&mut bytes, &envelope(2, start)).await.unwrap();
     assert_eq!(
         bytes,
-        wire(br#"{"version":1,"id":2,"body":{"start":{"config":"a.yaml"}}}"#)
+        wire(br#"{"version":2,"id":2,"body":{"start":{"config":"a.yaml"}}}"#)
     );
 
     bytes.clear();
@@ -63,7 +72,7 @@ async fn stable_wire_examples_use_big_endian_payload_lengths() {
     write_frame(&mut bytes, &failure).await.unwrap();
     assert_eq!(
         bytes,
-        wire(br#"{"version":1,"id":2,"body":{"error":"invalid_config"}}"#)
+        wire(br#"{"version":2,"id":2,"body":{"error":"invalid_config"}}"#)
     );
     let decoded = read_frame::<Response>(&mut bytes.as_slice(), FRAME_TIMEOUT)
         .await
@@ -119,7 +128,7 @@ async fn consecutive_frames_end_at_clean_eof() {
 
 #[tokio::test]
 async fn every_truncation_boundary_is_distinguishable_from_clean_eof() {
-    let json = br#"{"version":1,"id":7,"body":"stop"}"#;
+    let json = br#"{"version":2,"id":7,"body":"stop"}"#;
     let valid = wire(json);
     assert!(decode(&[]).await.unwrap().is_none());
     for end in 1..4 {
@@ -236,16 +245,16 @@ async fn malformed_or_ambiguous_commands_are_rejected() {
     }
     for json in [
         b"{".as_slice(),
-        b"{\"version\":1,\"id\":1,\"body\":\"\xff\"}",
-        br#"{"version":1,"id":0,"body":"hello"}"#,
-        br#"{"version":1,"id":1,"id":2,"body":"hello"}"#,
-        br#"{"version":1,"id":1,"body":"hello","sid":"SY"}"#,
-        br#"{"version":1,"id":1,"body":"hello"}{}"#,
-        br#"{"version":1,"id":1,"body":"exec"}"#,
-        br#"{"version":1,"id":1,"body":{"start":{"config":"../bad.yaml"}}}"#,
-        br#"{"version":1,"id":1,"body":{"start":{"config":"a.yaml","exe":"x"}}}"#,
-        br#"{"version":1,"id":1,"body":{"start":{"config":"a.yaml","config":"b.yaml"}}}"#,
-        br#"{"version":1,"id":1,"body":{"stop":null,"restart":null}}"#,
+        b"{\"version\":2,\"id\":1,\"body\":\"\xff\"}",
+        br#"{"version":2,"id":0,"body":"hello"}"#,
+        br#"{"version":2,"id":1,"id":2,"body":"hello"}"#,
+        br#"{"version":2,"id":1,"body":"hello","sid":"SY"}"#,
+        br#"{"version":2,"id":1,"body":"hello"}{}"#,
+        br#"{"version":2,"id":1,"body":"exec"}"#,
+        br#"{"version":2,"id":1,"body":{"start":{"config":"../bad.yaml"}}}"#,
+        br#"{"version":2,"id":1,"body":{"start":{"config":"a.yaml","exe":"x"}}}"#,
+        br#"{"version":2,"id":1,"body":{"start":{"config":"a.yaml","config":"b.yaml"}}}"#,
+        br#"{"version":2,"id":1,"body":{"stop":null,"restart":null}}"#,
     ] {
         assert!(
             matches!(decode(&wire(json)).await, Err(FrameError::Json(_))),
@@ -256,9 +265,12 @@ async fn malformed_or_ambiguous_commands_are_rejected() {
 
 #[tokio::test]
 async fn check_version_before_interpreting_unknown_body_or_emitting_bytes() {
-    let future = wire(br#"{"version":2,"id":3,"body":{"future":42}}"#);
+    let previous = wire(br#"{"version":1,"id":1,"body":"hello"}"#);
+    assert!(matches!(decode(&previous).await,
+        Err(FrameError::VersionMismatch { received: 1, id }) if id.get() == 1));
+    let future = wire(br#"{"version":3,"id":3,"body":{"future":42}}"#);
     assert!(matches!(decode(&future).await,
-        Err(FrameError::VersionMismatch { received: 2, id }) if id.get() == 3));
+        Err(FrameError::VersionMismatch { received: 3, id }) if id.get() == 3));
     let mut bytes = Vec::new();
     let mut old = envelope(3, Response::Hello);
     old.version = 0;
@@ -455,4 +467,28 @@ async fn check_exchanges(exchanges: impl IntoIterator<Item = (Request, Response)
         session.on_response(&reply).unwrap();
     }
     assert!(!session.is_closed());
+}
+
+#[test]
+fn handshake_and_stream_setup_are_neither_read_retries_nor_mutations() {
+    for request in [
+        Request::Hello,
+        Request::Subscribe {
+            topic: super::StreamTopic::LifecycleEvents,
+        },
+    ] {
+        assert!(!request.is_read_only());
+        assert!(!request.mutates());
+    }
+    assert!(Request::Status.is_read_only());
+    assert!(!Request::Status.mutates());
+    for request in [
+        Request::Restart,
+        Request::SetRoutingMode {
+            mode: crate::config::RoutingMode::Global,
+        },
+    ] {
+        assert!(!request.is_read_only());
+        assert!(request.mutates());
+    }
 }

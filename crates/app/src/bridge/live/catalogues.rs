@@ -1,4 +1,4 @@
-use super::{Live, Outcome, State, message};
+use super::{Live, Outcome, message, running};
 use crate::bridge::{
     catalog::Probe,
     providers::{Job, Kind, Providers},
@@ -26,36 +26,42 @@ impl Live<'_> {
         Ok("规则已刷新")
     }
     pub(super) async fn refresh_due(&mut self) -> Outcome {
-        let started = worker::unix_ms();
-        let entries = self
-            .backend
-            .refresh_due_subscriptions()
-            .await
-            .map_err(|_| {
+        let Some(job) = &mut self.refresh else {
+            let started = worker::unix_ms();
+            let batch = self.backend.scheduled_batch(started).map_err(|_| {
                 self.catalog.schedule.retry(started);
                 "暂时无法读取订阅计划"
             })?;
-        let (reload, failed) = self.catalog.record_batch(&entries);
+            self.refresh = Some(super::Refresh {
+                batch,
+                started,
+                failed: false,
+            });
+            return Ok("正在自动更新订阅");
+        };
+        // changed() has already awaited the download. Only publication and
+        // an optional active reload occupy the serial command handler.
+        if let Some(item) = job.batch.commit_next().await {
+            job.failed |= self.catalog.record_batch(&[item]);
+            return Ok("正在自动更新订阅");
+        }
+        let (failed, started) = (job.failed, job.started);
+        self.refresh = None;
         if failed {
             self.catalog.schedule.retry(started);
-        }
-        if reload {
-            self.refresh_catalog().await;
-        }
-        if failed {
             return Err("部分订阅未能自动更新，请查看配置订阅");
         }
         Ok("订阅已自动更新")
     }
     pub(super) async fn maintain(&mut self, job: Job, source: &Providers) -> Outcome {
-        if self.status().await != State::Running {
+        if !running(self.backend).await? {
             return Err("请先启动内核");
         }
         let result = self
             .providers
             .maintain(self.backend, source, job, &self.events)
             .await;
-        if self.status().await != State::Running {
+        if !running(self.backend).await? {
             self.providers = Providers::default();
             return Err("内核已停止，请重新启动后查看集合");
         }

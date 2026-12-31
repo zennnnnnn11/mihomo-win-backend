@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU32, path::Path, time::Duration};
 
 use hyper::Method;
-use mihomo_contract::config::RoutingMode;
+use mihomo_contract::{config::RoutingMode, lifecycle::LiveRuntime};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
 use url::form_urlencoded;
@@ -47,6 +47,46 @@ impl<C: Connector> Client<C> {
     /// Reports transport, deadline, HTTP, size or decoding errors.
     pub async fn version(&self) -> Result<CoreVersion> {
         wire::decode(&self.request(Method::GET, "/version", None).await?)
+    }
+
+    /// A zero mixed port means the listener has not bound yet.
+    /// # Errors
+    /// Reports an incomplete response or failed request.
+    pub async fn runtime(&self) -> Result<Option<LiveRuntime>> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        struct General {
+            mixed_port: u16,
+            mode: RoutingMode,
+            tun: Tun,
+        }
+        #[derive(serde::Deserialize)]
+        struct Tun {
+            enable: bool,
+        }
+        let info: General = wire::decode(&self.request(Method::GET, "/configs", None).await?)?;
+        Ok(
+            std::num::NonZeroU16::new(info.mixed_port).map(|mixed_port| LiveRuntime {
+                mixed_port,
+                mode: info.mode,
+                tun_enabled: info.tun.enable,
+            }),
+        )
+    }
+
+    /// Mihomo starts the controller before the mixed listener and TUN.
+    /// Only poll during startup, never retry a mutation.
+    /// # Errors
+    /// Fails on a malformed reply, transport failure or expired request budget.
+    pub async fn wait_for_runtime(&self, expected: LiveRuntime) -> Result<()> {
+        tokio::time::timeout(self.timeouts.request, async {
+            while self.runtime().await? != Some(expected) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
     }
 
     /// Reload a service-verified staged path. Never pass an inbox path.

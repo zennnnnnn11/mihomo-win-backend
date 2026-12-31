@@ -79,7 +79,14 @@ async fn review(
         if page == Page::Overview {
             handle.update(cx, |view, _, _| view.model.appearance.mica = true)?;
             capture(handle, "OverviewMica", cx)?;
-            handle.update(cx, |view, _, _| view.model.appearance.mica = false)?;
+            handle.update(cx, |view, _, _| {
+                view.model.appearance.mica = false;
+                view.model.snapshot.sync = crate::bridge::ConfigSync::Pending;
+            })?;
+            capture(handle, "OverviewPending", cx)?;
+            handle.update(cx, |view, _, _| {
+                view.model.snapshot.sync = crate::bridge::ConfigSync::Current;
+            })?;
         }
         capture(handle, &format!("{page:?}"), cx)?;
         match page {

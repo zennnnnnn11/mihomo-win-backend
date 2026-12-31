@@ -54,7 +54,12 @@ pub(super) trait Service {
     fn catalogues(&self) -> Option<super::Catalogues> {
         None
     }
-    async fn changed(&mut self);
+    async fn changed(&mut self) -> Command {
+        std::future::pending().await
+    }
+    fn refreshing(&self) -> bool {
+        false
+    }
     async fn progress(&mut self) -> Progress;
     fn next_due(&self) -> Option<u64> {
         None
@@ -161,8 +166,11 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
                 if change.is_err() { break; }
                 continue;
             }
-            () = service.changed() => (Command::Observe, false),
-            () = wait(due) => (Command::RefreshDue, false),
+            command = service.changed() => (command, false),
+            () = wait(due), if !service.refreshing() => {
+                session.send(Event::Background(Background::RefreshDue));
+                (Command::RefreshDue, false)
+            },
             () = wait(updates.check), if inspect => (Command::RefreshUpdateStatus, true),
         };
         if !permitted(&command, updates.capabilities.as_deref()) {
@@ -171,74 +179,82 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             )));
             continue;
         }
-        if matches!(command, Command::Inspect(_)) {
-            // The drawer owns a typed one-shot. No global pending action,
-            // snapshot reload, completion banner or retained document.
-            let _ = service.execute(command).await;
-            continue;
+        match command {
+            Command::Inspect(_) => {
+                // The drawer owns its one-shot, with no global completion.
+                let _ = service.execute(command).await;
+            }
+            Command::Save(_) => session.send(Event::Saved(service.execute(command).await)),
+            Command::RefreshUpdateStatus => updates.refresh(service, session, poll).await,
+            Command::Observe => updates = Updates::publish(service, session).await,
+            _ => updates.dispatch(service, session, command).await,
         }
-        if matches!(command, Command::RefreshUpdateStatus) {
-            updates.refresh(service, session, poll).await;
-            continue;
-        }
-        if matches!(command, Command::Observe) {
-            updates = Updates::publish(service, session).await;
-            continue;
-        }
-        if matches!(command, Command::StopCore | Command::RestartCore) {
-            session.running(false);
-            tokio::task::yield_now().await;
-        }
-        let incremental = controller_only(&command);
-        let save = matches!(command, Command::Save(_));
-        let closed = match &command {
-            Command::CloseConnection(id) => Some(Some(*id)),
-            Command::CloseAllConnections => Some(None),
-            _ => None,
+    }
+}
+
+// Decide what to publish before moving the command into the service.
+// Background loads must never acknowledge a pending foreground action.
+enum Effect {
+    Snapshot,
+    Catalogues,
+    Load,
+    Due,
+    Collected,
+    Closed(Option<super::ConnectionId>),
+}
+
+impl Updates {
+    async fn dispatch(
+        &mut self,
+        service: &mut impl Service,
+        session: &mut Session,
+        command: Command,
+    ) {
+        let effect = match &command {
+            Command::RefreshDue => Effect::Due,
+            Command::Collect => Effect::Collected,
+            Command::CloseConnection(id) => Effect::Closed(Some(*id)),
+            Command::CloseAllConnections => Effect::Closed(None),
+            Command::LoadRules | Command::LoadProviders(_) => Effect::Load,
+            Command::Nodes(_)
+            | Command::RefreshRules
+            | Command::SetRulesDisabled { .. }
+            | Command::Maintain(..) => Effect::Catalogues,
+            Command::StopCore | Command::RestartCore => {
+                session.running(false);
+                tokio::task::yield_now().await;
+                Effect::Snapshot
+            }
+            _ => Effect::Snapshot,
         };
-        let collect = matches!(command, Command::Collect);
-        let automatic = matches!(
-            command,
-            Command::LoadRules | Command::RefreshDue | Command::LoadProviders(_)
-        );
-        let result = if matches!(command, Command::RefreshDue) {
-            session.send(Event::Background(Background::RefreshDue));
-            let outcome = tokio::select! {
-                biased;
-                _ = &mut session.shutdown => continue,
-                result = service.execute(command) => result,
-            };
+        let result = service.execute(command).await;
+        if matches!(effect, Effect::Due) {
+            if service.refreshing() {
+                return;
+            }
             session.send(Event::Background(Background::Idle));
-            outcome
-        } else {
-            service.execute(command).await
-        };
-        if collect && result.is_ok() {
-            session.samples.send_if_modified(super::Metrics::collected);
         }
-        if result.is_ok()
-            && let Some(id) = closed
-        {
-            session.samples.send_modify(|data| data.closed(id));
-        }
-        if save {
-            session.send(Event::Saved(result));
-            continue;
-        }
-        // Preserve the progress deadline across controller operations.
-        // On failure, refresh everything in case the core disconnected.
-        if incremental
-            && result.is_ok()
-            && let Some(data) = service.catalogues()
-        {
-            if closed.is_none() {
+
+        // Successful incremental operations preserve the progress deadline.
+        // Refresh everything after a failure in case the core disconnected.
+        match effect {
+            Effect::Closed(id) if result.is_ok() => {
+                session.samples.send_modify(|data| data.closed(id));
+            }
+            Effect::Load | Effect::Catalogues
+                if result.is_ok()
+                    && let Some(data) = service.catalogues() =>
+            {
                 session.send(Event::Catalogues(data));
             }
-        } else {
-            updates = Updates::publish(service, session).await;
+            _ => {
+                if matches!(effect, Effect::Collected) && result.is_ok() {
+                    session.samples.send_if_modified(super::Metrics::collected);
+                }
+                *self = Self::publish(service, session).await;
+            }
         }
-        // Background updates must never acknowledge an unrelated pending write.
-        if automatic {
+        if matches!(effect, Effect::Load | Effect::Due) {
             if let Err(error) = result {
                 session.send(Event::Warning(error));
             }
@@ -246,20 +262,6 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             session.send(Event::Done(result));
         }
     }
-}
-
-fn controller_only(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Nodes(_)
-            | Command::LoadRules
-            | Command::RefreshRules
-            | Command::SetRulesDisabled { .. }
-            | Command::LoadProviders(_)
-            | Command::Maintain(..)
-            | Command::CloseConnection(_)
-            | Command::CloseAllConnections
-    )
 }
 
 #[cfg(test)]

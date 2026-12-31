@@ -726,3 +726,63 @@ async fn chunked_response_limit_counts_across_frames_without_content_length() {
     let (response, ()) = tokio::join!(client.version(), serve);
     assert!(matches!(response, Err(Error::TooLarge)));
 }
+
+#[tokio::test]
+async fn runtime_requires_a_listener_mode_and_tun_readback() {
+    let (client, mut server) = pair(false);
+    let valid = r#"{"mode":"direct","mixed-port":7890,"tun":{"enable":true,"stack":"system"},"other":"ignored"}"#;
+    let (reply, ()) = tokio::join!(
+        client.runtime(),
+        server.check("GET /configs", Value::Null, valid)
+    );
+    let runtime = reply.unwrap().unwrap();
+    assert_eq!(runtime.mixed_port.get(), 7890);
+    assert_eq!(runtime.mode, RoutingMode::Direct);
+    assert!(runtime.tun_enabled);
+
+    for body in [
+        r#"{"mixed-port":7890,"tun":{"enable":true}}"#,
+        r#"{"mode":"global","mixed-port":7890,"tun":{}}"#,
+    ] {
+        let (reply, ()) = tokio::join!(
+            client.runtime(),
+            server.check("GET /configs", Value::Null, body)
+        );
+        assert!(matches!(reply, Err(Error::InvalidResponse)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_waits_for_both_listeners_with_one_deadline() {
+    const EARLY: &str = r#"{"mode":"rule","mixed-port":0,"tun":{"enable":false}}"#;
+    const BINDING: &str = r#"{"mode":"rule","mixed-port":7890,"tun":{"enable":false}}"#;
+    const READY: &str = r#"{"mode":"rule","mixed-port":7890,"tun":{"enable":true}}"#;
+    let expected = mihomo_contract::lifecycle::LiveRuntime {
+        mixed_port: NonZeroU16::new(7890).unwrap(),
+        mode: RoutingMode::Rule,
+        tun_enabled: true,
+    };
+    let (client, mut server) = pair(false);
+    let client = client.with_timeouts(Timeouts {
+        request: SECOND,
+        ..Timeouts::default()
+    });
+    let (result, ()) = tokio::join!(client.wait_for_runtime(expected), async {
+        for body in [EARLY, BINDING, READY] {
+            server.check("GET /configs", Value::Null, body).await;
+        }
+    });
+    result.unwrap();
+    let (result, ()) = tokio::join!(
+        client.wait_for_runtime(expected),
+        server.check("GET /configs", Value::Null, "{}")
+    );
+    assert!(matches!(result, Err(Error::InvalidResponse)));
+    let start = Instant::now();
+    let (result, ()) = tokio::join!(
+        client.wait_for_runtime(expected),
+        server.check("GET /configs", Value::Null, BINDING)
+    );
+    assert!(matches!(result, Err(Error::Timeout)));
+    assert_eq!(start.elapsed(), SECOND);
+}

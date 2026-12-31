@@ -13,7 +13,7 @@ pub use compiler::{
     ControllerInjection, Policy, compile, compile_for_service, compile_profile, compile_with_policy,
 };
 pub use mihomo_contract::config::{ConfigName, ProfileMetadata, ProfileMode, RuntimeSettings};
-pub use store::{ProfileStore, write_atomic};
+pub use store::{ProfileStore, digest, write_atomic};
 use thiserror::Error;
 
 pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;

@@ -13,6 +13,7 @@ mihomo-contract.workspace = true
 fancy-regex = "0.19"
 getrandom = "0.4"
 hex.workspace = true
+serde.workspace = true
 # DNS policies are evaluated in declaration order, including in standalone service builds.
 serde_json = { workspace = true, features = ["preserve_order"] }
 granit-parser = "2.2"

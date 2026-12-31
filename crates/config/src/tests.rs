@@ -813,3 +813,33 @@ sniffer:
     ));
     Ok(())
 }
+
+#[test]
+fn route_patch_matches_a_fresh_compile_and_survives_service_injection() -> Result<()> {
+    use compiler::{candidate_state, with_routing_mode};
+    use mihomo_contract::config::RoutingMode;
+    let mut s = settings();
+    let source = b"proxies: [{name: edge, type: socks5, server: 192.0.2.1, port: 1080}]";
+    let compile = |settings: &RuntimeSettings| {
+        compile_profile(source, ProfileMode::ExtractNodes, false, settings, None)
+    };
+    let initial = compile(&s)?;
+    s.mode = RoutingMode::Global;
+    let routed = with_routing_mode(initial.as_bytes(), s.mode)?;
+    assert_eq!(routed, compile(&s)?);
+    let applied = candidate_state(routed.as_bytes())?;
+    assert_ne!(applied.digest, candidate_state(initial.as_bytes())?.digest);
+    assert_eq!(applied.runtime.mode, s.mode);
+    assert!(applied.runtime.tun_enabled);
+    let (private, expected) = compiler::prepare_for_service(
+        routed.as_bytes(),
+        &ControllerInjection::named_pipe()?,
+        Policy::default(),
+    )?;
+    assert_eq!(expected, applied);
+    assert_eq!(
+        candidate_state(private.as_bytes())?.runtime,
+        applied.runtime
+    );
+    Ok(())
+}

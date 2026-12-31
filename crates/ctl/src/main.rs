@@ -305,7 +305,19 @@ async fn dispatch(b: &Backend, cmd: Command, json: bool) -> Result<ExitCode> {
 fn bounded_stream_accepts_a_live_core_during_reload() {
     let pid = std::num::NonZeroU32::MIN;
     let config = "work.yaml".parse().unwrap();
-    let running = CoreState::Running { pid, config };
+    let running = CoreState::Running {
+        pid,
+        config,
+        generation: 0,
+        applied: mihomo_backend::lifecycle::AppliedConfig {
+            digest: mihomo_backend::update::Sha256Digest([7; 32]),
+            runtime: mihomo_backend::lifecycle::LiveRuntime {
+                mixed_port: 7890.try_into().unwrap(),
+                mode: mihomo_backend::config::RoutingMode::Rule,
+                tun_enabled: false,
+            },
+        },
+    };
     let reload = CoreState::Reloading {
         pid,
         active: "work.yaml".parse().unwrap(),
@@ -384,6 +396,13 @@ async fn main() -> ExitCode {
                 let code = match e.downcast_ref::<Error>() {
                     Some(Error::Service(code)) => json!(code),
                     Some(Error::Ambiguous(_)) => json!("outcome_unknown"),
+                    Some(Error::CoreStopped) => json!("core_stopped"),
+                    Some(Error::CoreFailed) => json!("core_failed"),
+                    Some(Error::Disconnected) => json!("service_disconnected"),
+                    Some(Error::Busy) => json!("busy"),
+                    Some(Error::PublicationPending(_)) => json!("publication_pending"),
+                    Some(Error::ProfileReload(_)) => json!("profile_reload_failed"),
+                    Some(Error::RoutingModeSave(_)) => json!("routing_mode_save_failed"),
                     Some(Error::StaleAppContainer) => json!("stale_app_container"),
                     Some(Error::NoSubscription) => json!("no_subscription"),
                     Some(Error::StaleSubscription) => json!("stale_subscription"),

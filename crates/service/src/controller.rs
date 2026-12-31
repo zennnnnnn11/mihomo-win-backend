@@ -119,7 +119,6 @@ pub(crate) async fn dispatch<C: Connector>(
                 .map_err(map)?;
         }
         Request::RunCoreGc => client.gc().await.map_err(|e| gc_error(&e))?,
-        Request::SetRoutingMode { mode } => client.set_routing_mode(mode).await.map_err(map)?,
         Request::GetRules => return Ok(Response::Rules(client.rules().await.map_err(map)?)),
         Request::SetRulesDisabled { changes } => {
             check_rules(&client.rules().await.map_err(map)?, &changes)?;

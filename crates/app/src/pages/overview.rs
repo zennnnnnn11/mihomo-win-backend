@@ -1,5 +1,5 @@
 use crate::{
-    bridge::{Metrics, State},
+    bridge::{ConfigSync, Metrics, State},
     components::{
         ActionButton, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field, row, section,
     },
@@ -24,7 +24,14 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
     let detail = match state {
         State::Offline => "请检查 Windows 服务，再尝试连接".to_owned(),
         State::Connecting => "正在检查本机服务".into(),
-        State::Failed => "请检查当前配置和服务状态".into(),
+        State::Failed => "请检查配置，或先停止内核再切换配置".into(),
+        State::Retrying => "服务将使用上次生效的配置重新启动内核".into(),
+        State::Running if s.sync == ConfigSync::Pending => {
+            format!("当前为{mode}模式 · 已保存的更改待重载")
+        }
+        State::Running if s.sync == ConfigSync::Unknown => {
+            "内核运行中 · 请检查本地配置与服务状态".into()
+        }
         _ if s.profiles == Some(0) => "请前往「配置订阅」导入配置".into(),
         _ => format!(
             "{}  ·  {mode}模式",
@@ -33,6 +40,8 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
     };
     let (action, title) = match s.state {
         State::Running => (Action::Stop, "停止内核"),
+        State::Retrying => (Action::Stop, "取消重试"),
+        State::Starting | State::Reloading | State::Stopping => (Action::Refresh, "刷新状态"),
         State::Offline | State::Connecting => (Action::Refresh, "重新连接"),
         _ if s.profiles == Some(0) => (Action::Navigate(crate::model::Page::Profiles), "导入配置"),
         _ => (Action::Start, "启动内核"),
@@ -66,8 +75,16 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
                             .mt(px(9.))
                             .gap(px(8.))
                             .child(ActionButton::Primary.render(ui, title, action))
+                            .when(s.state == State::Failed, |el| {
+                                el.child(ActionButton::Ghost.render(ui, "停止内核", Action::Stop))
+                            })
                             .when(s.state == State::Running, |el| {
-                                el.child(ActionButton::Ghost.render(ui, "重载", Action::Reload))
+                                let label = if s.sync == ConfigSync::Pending {
+                                    "应用更改"
+                                } else {
+                                    "重载"
+                                };
+                                el.child(ActionButton::Ghost.render(ui, label, Action::Reload))
                             }),
                     ),
             )

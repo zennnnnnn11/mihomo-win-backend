@@ -151,9 +151,24 @@ impl<B: WinInetBackend + Clone> Backend<B> {
     }
 
     /// # Errors
-    /// Reports failed live mode changes.
+    /// Reports failed live changes or a failure to persist the confirmed mode.
     pub async fn set_routing_mode(&self, mode: RoutingMode) -> Result<()> {
-        self.apply(Request::SetRoutingMode { mode }).await
+        self.change_live_mode(mode, self.data.lease()?).await
+    }
+
+    pub(crate) async fn change_live_mode(
+        &self,
+        mode: RoutingMode,
+        _lease: std::fs::File,
+    ) -> Result<()> {
+        self.apply(Request::SetRoutingMode { mode }).await?;
+        self.data
+            .edit(|s| {
+                s.runtime.mode = mode;
+                Ok(())
+            })
+            .map_err(|e| crate::Error::RoutingModeSave(Box::new(e)))?;
+        Ok(())
     }
 
     /// # Errors

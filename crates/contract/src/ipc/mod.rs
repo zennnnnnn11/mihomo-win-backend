@@ -30,7 +30,7 @@ pub use frame::{
 };
 pub use session::{Session, SessionError};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -155,6 +155,32 @@ pub enum Request {
 }
 
 impl Request {
+    /// Only idempotent control reads may be retried after a transport loss.
+    /// Handshake and stream establishment have their own session rules.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Status
+                | Self::GetCoreVersion
+                | Self::GetProxies
+                | Self::GetGroups
+                | Self::GetRuleProviders
+                | Self::GetProxyProviders
+                | Self::GetRules
+                | Self::GetConnections
+                | Self::GetFirewallStatus
+                | Self::ListUwpLoopback
+                | Self::GetCapabilities
+                | Self::GetUpdateStatus
+        )
+    }
+
+    #[must_use]
+    pub const fn mutates(&self) -> bool {
+        !self.is_read_only() && !matches!(self, Self::Hello | Self::Subscribe { .. })
+    }
+
     /// Includes the current catalog lookup before a controller mutation.
     #[must_use]
     pub const fn controller_timeout(&self) -> Duration {

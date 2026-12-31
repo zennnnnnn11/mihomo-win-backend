@@ -370,7 +370,7 @@ impl Guest {
     async fn reject_bad_candidates(&self, b: &Backend, before: NonZeroU32) -> Result<()> {
         // Bypass CLI validation to exercise the privileged decoder itself.
         let mut io = self.authenticated().await?;
-        let payload = br#"{"version":1,"id":2,"body":{"reload":{"config":"../work.yaml"}}}"#;
+        let payload = br#"{"version":2,"id":2,"body":{"reload":{"config":"../work.yaml"}}}"#;
         let mut frame = u32::try_from(payload.len())?.to_be_bytes().to_vec();
         frame.extend_from_slice(payload);
         io.write_all(&frame).await?;
@@ -384,6 +384,9 @@ impl Guest {
             &self.config.inbox_dir,
             &config,
             br"
+mixed-port: 27891
+mode: rule
+tun: {enable: false}
 dns: {nameserver: ['tls://1.1.1.1:853']}
 proxy-groups:
   - {name: bad, type: select, proxies: [DIRECT], filter: '['}
@@ -418,9 +421,16 @@ rules: ['MATCH,bad']
             r.tun.stack = TunStack::Mips;
             r.tun.auto_route = true;
         })?;
-        let before = pid(b.start_profile(&name).await?)?;
+        let before = pid(b
+            .start_profile(&name)
+            .await
+            .map_err(|e| format!("TUN start: {e}"))?)?;
         adapter(true)?;
-        assert_eq!(pid(b.reload_active().await?)?, before);
+        let reloaded = b
+            .reload_active()
+            .await
+            .map_err(|e| format!("TUN reload: {e}"))?;
+        assert_eq!(pid(reloaded)?, before);
         adapter(true)?;
         self.reject_bad_candidates(&b, before).await?;
         cross_account::verify(self, &b, before).await?;
@@ -429,7 +439,10 @@ rules: ['MATCH,bad']
         adapter(false)?;
 
         b.update_settings(|r, _| r.tun.enable = false)?;
-        let first = pid(b.start_profile(&name).await?)?;
+        let first = pid(b
+            .start_profile(&name)
+            .await
+            .map_err(|e| format!("watchdog start: {e}"))?)?;
         b.enable_system_proxy().await?;
         b.start_monitor()?;
         let mut states = b.backend_state();

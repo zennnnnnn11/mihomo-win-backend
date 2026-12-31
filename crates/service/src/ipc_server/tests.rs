@@ -109,7 +109,7 @@ async fn handshake_order_dispatch_monotone_ids_and_per_frame_auth() {
 
 #[tokio::test]
 async fn policy_capabilities_are_read_only_and_authenticated_on_each_frame() {
-    assert!(!mutates(&Request::GetCapabilities));
+    assert!(!Request::GetCapabilities.mutates());
     let (mut c, _) = pair(2);
     assert_eq!(rpc(&mut c, 1, Request::Hello).await, Response::Hello);
     assert!(matches!(
@@ -198,18 +198,19 @@ fn owner_rate_window_and_control_reserve() {
     assert!(!limiter.take(now));
     assert!(limiter.take(now + Duration::from_secs(10)));
     assert_eq!(limits.streams.available_permits(), 6);
-    assert!(mutates(&Request::TestGroupDelay {
-        group: "g".into(),
-        probe: mihomo_contract::controller::DelayProbeOverride::default(),
-        keep_fixed: false
-    }));
-    assert!(!mutates(&Request::Status));
-    assert!(!mutates(&Request::GetRuleProviders));
-    assert!(!mutates(&Request::GetProxyProviders));
-    assert!(mutates(&Request::RunCoreGc));
-    assert!(mutates(&Request::HealthcheckProxyProvider {
-        name: "p".into()
-    }));
+    assert!(
+        Request::TestGroupDelay {
+            group: "g".into(),
+            probe: mihomo_contract::controller::DelayProbeOverride::default(),
+            keep_fixed: false
+        }
+        .mutates()
+    );
+    assert!(!Request::Status.mutates());
+    assert!(!Request::GetRuleProviders.mutates());
+    assert!(!Request::GetProxyProviders.mutates());
+    assert!(Request::RunCoreGc.mutates());
+    assert!(Request::HealthcheckProxyProvider { name: "p".into() }.mutates());
 }
 
 #[tokio::test(start_paused = true)]

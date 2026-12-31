@@ -8,10 +8,15 @@ pub(crate) use transport::SubscriptionClient;
 
 use std::{
     fmt, io,
-    sync::Arc,
+    pin::Pin,
+    sync::{Arc, atomic::Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::{
+    StreamExt,
+    stream::{self, BoxStream, Peekable},
+};
 use http::HeaderValue;
 use mihomo_subscription::{FetchedSubscription, SubscriptionSchedule, SubscriptionUrl, Transport};
 use serde::{Deserialize, Serialize};
@@ -320,6 +325,16 @@ fn safe_message(error: &Error) -> String {
     }
 }
 
+// Bound both network fan-out and the number of complete profiles waiting
+// for an earlier source. Never spawn a detached download on cancellation.
+const DOWNLOADS: usize = 3;
+
+struct Download {
+    snapshot: store::Snapshot,
+    mode: crate::ProfileMode,
+    result: Result<FetchedSubscription>,
+}
+
 impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
     async fn after_save(
         &self,
@@ -332,11 +347,11 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         Ok((summary, reloaded))
     }
 
-    async fn refresh_one(
+    async fn fetch_refresh(
         &self,
         name: &ConfigName,
         due_at: Option<u64>,
-    ) -> Result<Option<(SubscriptionSummary, bool)>> {
+    ) -> Result<Option<Download>> {
         let snap = self.data.subscriptions()?.snapshot(name)?;
         let record = snap.previous.as_ref().ok_or(Error::NoSubscription)?;
         // An earlier batch item may have blocked while this one was disabled,
@@ -345,7 +360,22 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
             return Ok(None);
         }
         let mode = snap.profile.as_ref().ok_or(ConfigError::NotFound)?.mode;
-        let fetched = match self.data.download(record, mode).await {
+        let result = self.data.download(record, mode).await;
+        Ok(Some(Download {
+            snapshot: snap,
+            mode,
+            result,
+        }))
+    }
+
+    async fn commit_refresh(&self, download: Download) -> Result<(SubscriptionSummary, bool)> {
+        let Download {
+            snapshot: snap,
+            mode,
+            result,
+        } = download;
+        let record = snap.previous.as_ref().ok_or(Error::NoSubscription)?;
+        let fetched = match result {
             Ok(fetched) => fetched,
             Err(Error::Subscription(err)) => {
                 self.data.subscriptions()?.failed(record, err)?;
@@ -357,40 +387,89 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
             self.data
                 .subscriptions()?
                 .finish(&snap, record.clone(), &fetched, mode, None)?;
-        self.after_save(summary).await.map(Some)
+        self.after_save(summary).await
     }
 
-    pub(crate) async fn refresh_batch(
-        &self,
-        due_at: Option<u64>,
-    ) -> Result<Vec<SubscriptionRefreshOutcome>> {
+    fn batch(&self, due_at: Option<u64>) -> Result<SubscriptionBatch<B>> {
         let names = self.data.subscriptions()?.selected(due_at);
-        let mut outcomes = Vec::with_capacity(names.len());
-        for config in names {
-            let (summary, error, reloaded) = match self.refresh_one(&config, due_at).await {
-                Ok(Some((summary, reloaded))) => (Some(summary), None, reloaded),
-                Ok(None) => continue,
-                Err(error) => {
-                    let summary = self
-                        .data
-                        .subscriptions()
-                        .and_then(|s| s.summary(&config))
-                        .ok();
-                    (summary, Some(safe_message(&error)), false)
+        let session = self.clone();
+        let downloads = stream::iter(names)
+            .map(move |config| {
+                let session = session.clone();
+                async move {
+                    let result = session.fetch_refresh(&config, due_at).await;
+                    (config, result)
                 }
-            };
-            outcomes.push(SubscriptionRefreshOutcome {
-                config,
-                summary,
-                error,
-                reloaded,
-            });
-        }
-        Ok(outcomes)
+            })
+            .buffered(DOWNLOADS)
+            .filter_map(|(config, result)| {
+                std::future::ready(result.transpose().map(|r| (config, r)))
+            })
+            .boxed()
+            .peekable();
+        Ok(SubscriptionBatch {
+            session: self.clone(),
+            downloads,
+        })
     }
 
     pub(crate) async fn refresh_due(&self) -> Result<Vec<SubscriptionRefreshOutcome>> {
-        self.refresh_batch(Some(now_ms()?)).await
+        Ok(self.batch(Some(now_ms()?))?.finish().await)
+    }
+}
+
+type BatchItem = (ConfigName, Result<Download>);
+
+/// Ordered, bounded downloads. Dropping a batch cancels outstanding requests.
+/// Only the caller of `commit_next` can publish a result or reload a profile.
+pub struct SubscriptionBatch<B = mihomo_platform::proxy::WinInet> {
+    session: Session<B>,
+    downloads: Peekable<BoxStream<'static, BatchItem>>,
+}
+
+impl<B: WinInetBackend + Clone + Send + Sync + 'static> SubscriptionBatch<B> {
+    /// Cancel-safe wait suitable for a desktop event loop. Returns false at the end.
+    pub async fn ready(&mut self) -> bool {
+        !self.session.data.shutting_down.load(Ordering::Acquire)
+            && Pin::new(&mut self.downloads).peek().await.is_some()
+    }
+
+    /// Commit one result in the writer's queue. Await this through completion.
+    pub async fn commit_next(&mut self) -> Option<SubscriptionRefreshOutcome> {
+        if !self.ready().await || self.session.data.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let (config, download) = self.downloads.next().await?;
+        let result = match download {
+            Ok(download) => self.session.commit_refresh(download).await,
+            Err(error) => Err(error),
+        };
+        let (summary, error, reloaded) = match result {
+            Ok((summary, reloaded)) => (Some(summary), None, reloaded),
+            Err(error) => {
+                let summary = self
+                    .session
+                    .data
+                    .subscriptions()
+                    .and_then(|s| s.summary(&config))
+                    .ok();
+                (summary, Some(safe_message(&error)), false)
+            }
+        };
+        Some(SubscriptionRefreshOutcome {
+            config,
+            summary,
+            error,
+            reloaded,
+        })
+    }
+
+    async fn finish(mut self) -> Vec<SubscriptionRefreshOutcome> {
+        let mut outcomes = Vec::new();
+        while let Some(item) = self.commit_next().await {
+            outcomes.push(item);
+        }
+        outcomes
     }
 }
 
@@ -404,6 +483,15 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(transport);
         self
+    }
+
+    /// Read profiles and their optional subscriptions in one consistent pass.
+    /// # Errors
+    /// Reports unreadable or invalid subscription and profile indexes.
+    pub fn profile_library(
+        &self,
+    ) -> Result<Vec<(crate::ProfileMetadata, Option<SubscriptionSummary>)>> {
+        self.data.subscriptions()?.library()
     }
 
     /// # Errors
@@ -463,24 +551,35 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Reports missing records, concurrent edits, download, storage or reload failures.
     pub async fn refresh_subscription(&self, name: &ConfigName) -> Result<SubscriptionSummary> {
-        self.session()
-            .refresh_one(name, None)
+        let session = self.session();
+        let download = session
+            .fetch_refresh(name, None)
             .await?
+            .ok_or(Error::NoSubscription)?;
+        session
+            .commit_refresh(download)
+            .await
             .map(|(summary, _)| summary)
-            .ok_or(Error::NoSubscription)
     }
 
-    /// Refresh each source in config name order, including disabled schedules.
+    /// Download concurrently and commit in config name order, including disabled schedules.
     /// # Errors
     /// Only an initial index error aborts the batch.
     pub async fn refresh_all_subscriptions(&self) -> Result<Vec<SubscriptionRefreshOutcome>> {
-        self.session().refresh_batch(None).await
+        Ok(self.session().batch(None)?.finish().await)
     }
 
     /// # Errors
     /// Reports index or locking errors.
     pub fn due_subscriptions(&self, now_unix_ms: u64) -> Result<Vec<ConfigName>> {
         Ok(self.data.subscriptions()?.selected(Some(now_unix_ms)))
+    }
+
+    /// Prepare scheduled work for an event loop which serializes writes.
+    /// # Errors
+    /// Reports an unreadable subscription index.
+    pub fn scheduled_batch(&self, now_unix_ms: u64) -> Result<SubscriptionBatch<B>> {
+        self.session().batch(Some(now_unix_ms))
     }
 
     /// Refresh enabled sources whose deadline has passed.

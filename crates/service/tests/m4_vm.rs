@@ -18,7 +18,7 @@ use mihomo_contract::{
         Envelope, FRAME_TIMEOUT, REQUEST_TIMEOUT, Request, Response, Session, StreamEvent,
         StreamTopic, read_frame, write_frame,
     },
-    lifecycle::CoreState,
+    lifecycle::{AppliedConfig, CoreState},
     windows::{FirewallRuleState, FirewallStatus, ServiceStatus},
 };
 use mihomo_platform::{
@@ -271,6 +271,67 @@ fn firewall(state: FirewallRuleState) -> Response {
     })
 }
 
+async fn verify_mode_restart(
+    c: &mut Client,
+    config: ConfigName,
+    initial: AppliedConfig,
+) -> Result<()> {
+    assert_eq!(initial.runtime.mixed_port.get(), 27890);
+    assert_eq!(initial.runtime.mode, RoutingMode::Rule);
+    assert!(!initial.runtime.tun_enabled);
+    assert_eq!(
+        c.rpc(Request::SetRoutingMode {
+            mode: RoutingMode::Direct
+        })
+        .await?,
+        Response::Applied
+    );
+    let Response::Status(ServiceStatus {
+        core:
+            Some(CoreState::Running {
+                generation: 0,
+                applied: patched,
+                ..
+            }),
+        ..
+    }) = c.rpc(Request::Status).await?
+    else {
+        return Err("mode patch unexpectedly replaced the generation".into());
+    };
+    assert_eq!(patched.runtime.mode, RoutingMode::Direct);
+    assert_ne!(initial.digest, patched.digest);
+    let Response::Status(ServiceStatus {
+        core:
+            Some(CoreState::Running {
+                pid,
+                generation: 0,
+                applied: restarted,
+                ..
+            }),
+        ..
+    }) = c.rpc(Request::Restart).await?
+    else {
+        return Err("restart failed".into());
+    };
+    assert_eq!(restarted, patched);
+    let Response::Status(ServiceStatus {
+        core:
+            Some(CoreState::Running {
+                pid: after,
+                generation: 1,
+                applied: reloaded,
+                ..
+            }),
+        ..
+    }) = c.rpc(Request::Reload { config }).await?
+    else {
+        return Err("full reload did not advance the generation".into());
+    };
+    assert_eq!(pid, after);
+    assert_eq!(reloaded, initial);
+    Ok(())
+}
+
 async fn exercise(guard: &mut Installed<'_>) -> Result<()> {
     let f = guard.fixture;
     let config = f.config.clone();
@@ -290,7 +351,7 @@ async fn exercise(guard: &mut Installed<'_>) -> Result<()> {
         Response::Validated
     );
     let Response::Status(ServiceStatus {
-        core: Some(CoreState::Running { pid, .. }),
+        core: Some(CoreState::Running { applied, .. }),
         ..
     }) = c
         .rpc(Request::Start {
@@ -309,16 +370,7 @@ async fn exercise(guard: &mut Installed<'_>) -> Result<()> {
     assert!(
         matches!(c.rpc(Request::GetGroups).await?,Response::Groups(v) if v.iter().any(|g|g.name=="vm-select"))
     );
-    assert_eq!(
-        c.rpc(Request::SetRoutingMode {
-            mode: RoutingMode::Direct
-        })
-        .await?,
-        Response::Applied
-    );
-    assert!(
-        matches!(c.rpc(Request::Reload{config}).await?,Response::Status(ServiceStatus{core:Some(CoreState::Running{pid:after,..}),..}) if pid==after)
-    );
+    verify_mode_restart(&mut c, config, applied).await?;
     assert!(matches!(c.rpc(Request::GetRules).await?,Response::Rules(v) if !v.is_empty()));
     assert_eq!(c.rpc(Request::FlushDnsCache).await?, Response::Applied);
     drop(c);

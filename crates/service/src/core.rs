@@ -4,9 +4,13 @@ mod assets;
 mod output;
 
 use mihomo_config::{
-    ConfigName, ControllerInjection, MAX_CONFIG_BYTES, Policy, compile_for_service, write_atomic,
+    ConfigName, ControllerInjection, MAX_CONFIG_BYTES, Policy, compiler::prepare_for_service,
+    write_atomic,
 };
-use mihomo_contract::lifecycle::CoreFailure as Failure;
+use mihomo_contract::{
+    config::RoutingMode,
+    lifecycle::{AppliedConfig, CoreFailure as Failure, LiveRuntime},
+};
 use mihomo_controller::{Client, Connector, ControllerError};
 use mihomo_platform::{
     job::JobObject,
@@ -94,6 +98,8 @@ pub(crate) struct Prepared {
     pub candidate: Candidate,
     injection: Arc<ControllerInjection>,
     yaml: String,
+    pub applied: AppliedConfig,
+    patch: Option<RoutingMode>,
 }
 
 fn launch(
@@ -142,6 +148,16 @@ fn launch(
 pub(crate) enum Source {
     Inbox(ConfigName),
     Saved(Candidate),
+    Route(Candidate, RoutingMode),
+}
+
+impl Source {
+    pub(crate) fn name(&self) -> &ConfigName {
+        match self {
+            Self::Inbox(name) => name,
+            Self::Saved(c) | Self::Route(c, _) => &c.name,
+        }
+    }
 }
 
 pub(crate) async fn prepare(
@@ -151,9 +167,16 @@ pub(crate) async fn prepare(
     reuse: Option<Arc<ControllerInjection>>,
 ) -> Result<Prepared> {
     spawn_blocking(move || {
-        let candidate = match source {
-            Source::Saved(saved) => saved,
-            Source::Inbox(name) => Candidate::read(&ctx, name)?,
+        let (candidate, patch) = match source {
+            Source::Route(mut saved, mode) => {
+                saved.bytes = mihomo_config::compiler::with_routing_mode(&saved.bytes, mode)
+                    .map_err(failure("update saved mode", Failure::InvalidConfig))?
+                    .into_bytes()
+                    .into();
+                (saved, Some(mode))
+            }
+            Source::Saved(saved) => (saved, None),
+            Source::Inbox(name) => (Candidate::read(&ctx, name)?, None),
         };
         let injection = match reuse {
             Some(active) => active,
@@ -162,7 +185,7 @@ pub(crate) async fn prepare(
                     .map_err(failure("create controller endpoint", Failure::Spawn))?,
             ),
         };
-        let yaml = compile_for_service(
+        let (yaml, applied) = prepare_for_service(
             &candidate.bytes,
             &injection,
             Policy {
@@ -170,12 +193,24 @@ pub(crate) async fn prepare(
             },
         )
         .map_err(failure("compile candidate", Failure::InvalidConfig))?;
+        let prepared = Prepared {
+            candidate,
+            injection,
+            yaml,
+            applied,
+            patch,
+        };
+        // The only input to a mode PATCH is an enum. The rest of the candidate
+        // comes from the running generation and has already passed preflight.
+        if patch.is_some() {
+            return Ok(prepared);
+        }
         let temp = tempfile::tempdir_in(ctx.runtime.path())
             .map_err(failure("create preflight directory", Failure::Spawn))?;
         let check = ProtectedDirectory::pin(temp.path())
             .map_err(failure("pin preflight directory", Failure::IntegrityCheck))?;
         assets::preflight(&ctx, &check)?;
-        write_atomic(&check.path().join(ACTIVE), yaml.as_bytes())
+        write_atomic(&check.path().join(ACTIVE), prepared.yaml.as_bytes())
             .map_err(failure("stage preflight config", Failure::Spawn))?;
         let test = launch(&ctx, &check, pin, true)?;
         let valid = match test.child.wait(PREFLIGHT) {
@@ -197,11 +232,7 @@ pub(crate) async fn prepare(
             test.terminate()?;
             return Err(Failure::InvalidConfig);
         }
-        Ok(Prepared {
-            candidate,
-            injection,
-            yaml,
-        })
+        Ok(prepared)
     })
     .await
     .map_err(failure("join preflight", Failure::Spawn))?
@@ -251,6 +282,7 @@ pub(crate) struct Live {
     process: Arc<Process>,
     home: ProtectedDirectory,
     pub pid: NonZeroU32,
+    pub generation: u64,
     pub client: Client<ChildPipe>,
     pub active: Prepared,
 }
@@ -280,6 +312,7 @@ impl Live {
                 process,
                 home,
                 pid,
+                generation: 0,
                 client,
                 active,
             })
@@ -302,8 +335,30 @@ impl Live {
         }
     }
 
+    pub(crate) async fn ready(&self) -> bool {
+        controller_ok("wait for core listeners", READY, async {
+            self.client.version().await?;
+            self.client
+                .wait_for_runtime(self.active.applied.runtime)
+                .await
+        })
+        .await
+    }
+
     pub(crate) async fn healthy(&self) -> bool {
-        self.probe(READY).await
+        self.confirm(self.active.applied.runtime).await
+    }
+
+    async fn confirm(&self, expected: LiveRuntime) -> bool {
+        !self.exited()
+            && controller_ok("confirm core runtime", READY, async {
+                self.client.version().await?;
+                if self.client.runtime().await? != Some(expected) {
+                    return Err(ControllerError::InvalidResponse);
+                }
+                Ok(())
+            })
+            .await
     }
 
     pub(crate) async fn probe(&self, deadline: Duration) -> bool {
@@ -321,14 +376,21 @@ impl Live {
         let path = self.home.path().join(ACTIVE);
         write_atomic(&path, new.yaml.as_bytes())
             .map_err(failure("stage reload", Failure::Spawn))?;
-        if !controller_ok("reload core", READY, self.client.reload_config(&path)).await
-            || !self.healthy().await
-        {
+        let applied = match new.patch {
+            Some(mode) => {
+                controller_ok("change mode", READY, self.client.set_routing_mode(mode)).await
+            }
+            None => controller_ok("reload core", READY, self.client.reload_config(&path)).await,
+        };
+        if !applied || !self.confirm(new.applied.runtime).await {
             // The caller always restarts from the saved bytes in this case,
-            // even if the controller timed out halfway through the PUT.
+            // even if the controller timed out during the PUT or PATCH.
             write_atomic(&path, self.active.yaml.as_bytes())
                 .map_err(failure("restore active config", Failure::HealthCheck))?;
             return Err(Failure::HealthCheck);
+        }
+        if new.patch.is_none() {
+            self.generation = self.generation.wrapping_add(1);
         }
         self.active = new;
         Ok(())

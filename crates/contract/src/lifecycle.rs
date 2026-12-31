@@ -4,7 +4,27 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::ConfigName;
+use crate::{
+    config::{ConfigName, RoutingMode},
+    update::Sha256Digest,
+};
+
+/// Fields confirmed over the child-bound controller after a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveRuntime {
+    pub mixed_port: std::num::NonZeroU16,
+    pub mode: RoutingMode,
+    pub tun_enabled: bool,
+}
+
+/// Digest covers the user candidate, before private controller injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppliedConfig {
+    pub digest: Sha256Digest,
+    pub runtime: LiveRuntime,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +61,10 @@ pub enum CoreState {
     },
     Running {
         pid: NonZeroU32,
+        /// A full reload can reset controller catalogues even with identical YAML.
+        /// Increments per child on full reload. A mode-only PATCH preserves it.
+        generation: u64,
+        applied: AppliedConfig,
         config: ConfigName,
     },
     Reloading {

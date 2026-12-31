@@ -33,7 +33,7 @@ async fn confirmed_end_restores_inline_despite_lease_and_queued_recovery() -> Re
     timeout(WAIT, tx.closed()).await.unwrap();
     for explicit in [false, true] {
         assert!(matches!(
-            b.data.apply(&name(), explicit),
+            b.data.apply(&name(), test_port(), explicit),
             Err(Error::Disconnected)
         ));
     }
@@ -41,7 +41,7 @@ async fn confirmed_end_restores_inline_despite_lease_and_queued_recovery() -> Re
     assert_eq!(f.service.count(&Request::Stop), 0);
     b.shutdown(false).await?;
     let restarted = f.open().await;
-    restarted.data.apply(&name(), false)?;
+    restarted.data.apply(&name(), test_port(), false)?;
     assert_eq!(f.inet.current().server.as_deref(), Some("127.0.0.1:7890"));
     Ok(())
 }
@@ -63,7 +63,7 @@ async fn outside_edit_at_logoff_survives_the_next_monitor_until_explicit_enable(
 
     let b = f.open().await;
     assert!(b.settings()?.system_proxy_overridden);
-    b.data.apply(&name(), false)?;
+    b.data.apply(&name(), test_port(), false)?;
     assert_eq!(f.inet.current(), outside);
     b.enable_system_proxy().await?;
     assert!(!b.settings()?.system_proxy_overridden);
@@ -123,7 +123,7 @@ async fn failed_session_restore_is_retried_on_start_even_with_a_running_core() -
     assert_eq!(b.data.ownership()?, ProxyOwnership::RestorePending);
     assert!(b.settings()?.system_proxy_enabled);
     assert!(matches!(
-        b.data.apply(&name(), false),
+        b.data.apply(&name(), test_port(), false),
         Err(Error::Disconnected)
     ));
     drop(b);
@@ -156,7 +156,7 @@ async fn session_end_serializes_with_a_native_write_already_in_progress() -> Res
     b.update_settings(|_, bypass| *bypass = "edited".into())?;
     pause.store(true, SeqCst);
     let data = b.data.clone();
-    let writer = thread::spawn(move || data.apply(&name(), false));
+    let writer = thread::spawn(move || data.apply(&name(), test_port(), false));
     writing.recv_timeout(WAIT).unwrap();
     let mut cancel = b.cancel.subscribe();
     let ending = thread::spawn(b.session_end_handler());
@@ -192,7 +192,7 @@ async fn lock_contention_cannot_stall_logoff_or_discard_the_journal() -> Result<
     assert_eq!(std::fs::read(&journal)?, before);
     drop(lock);
     assert!(matches!(
-        b.data.apply(&name(), false),
+        b.data.apply(&name(), test_port(), false),
         Err(Error::Disconnected)
     ));
     drop(b);

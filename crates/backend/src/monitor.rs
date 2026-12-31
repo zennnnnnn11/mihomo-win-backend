@@ -161,6 +161,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             rpc: self.rpc.clone(),
             state: self.state.clone(),
             lifecycle: self.subscribe_lifecycle(),
+            last_running: None,
             source,
             lost: self.rpc.lost.subscribe(),
             refresh: self.refresh.clone(),
@@ -171,20 +172,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             // set also aborts its worker if Backend is dropped mid-refresh.
             let mut workers = JoinSet::new();
             if let Some(subscriptions) = subscriptions {
-                workers.spawn(async move {
-                loop {
-                    if let Ok(outcomes) = subscriptions.refresh_due().await {
-                        for item in outcomes {
-                            if let Some(error) = item.error {
-                                tracing::warn!(config = %item.config, %error, "subscription refresh failed");
-                            }
-                        }
-                    } else {
-                        tracing::warn!("subscription schedule unavailable");
-                    }
-                    time::sleep(Duration::from_secs(60)).await;
-                }
-                });
+                workers.spawn(subscriptions.run_schedule());
             }
             let result = tokio::select! {
                 biased;
@@ -201,11 +189,29 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     }
 }
 
+impl<B: WinInetBackend + Clone + Send + Sync + 'static> crate::facade::Session<B> {
+    async fn run_schedule(self) {
+        loop {
+            if let Ok(outcomes) = self.refresh_due().await {
+                for item in outcomes {
+                    if let Some(error) = item.error {
+                        tracing::warn!(config = %item.config, %error, "subscription refresh failed");
+                    }
+                }
+            } else {
+                tracing::warn!("subscription schedule unavailable");
+            }
+            time::sleep(Duration::from_secs(60)).await;
+        }
+    }
+}
+
 struct Watchdog<B> {
     data: Arc<Data<B>>,
     rpc: Arc<Rpc>,
     state: watch::Sender<State>,
     lifecycle: Subscription<CoreState>,
+    last_running: Option<CoreState>,
     source: Source,
     lost: watch::Receiver<()>,
     refresh: watch::Sender<()>,
@@ -232,7 +238,14 @@ fn offline(core: &CoreState) -> Option<State> {
     }
 }
 
-async fn probe(rpc: &Rpc, recovery: bool) -> Result<CoreState> {
+async fn probe<B: WinInetBackend + Clone>(
+    rpc: &Rpc,
+    data: &Data<B>,
+    recovery: bool,
+) -> Result<(CoreState, std::fs::File)> {
+    // A lease acquired only after Status could let a delayed reply undo
+    // another client's port change. Loss and session end still preempt us.
+    let lease = data.lease()?;
     let core = rpc
         .status(Request::Status)
         .await?
@@ -242,7 +255,7 @@ async fn probe(rpc: &Rpc, recovery: bool) -> Result<CoreState> {
         rpc.call(Request::GetCoreVersion).await?;
         rpc.call(Request::FlushDnsCache).await?;
     }
-    Ok(core)
+    Ok((core, lease))
 }
 
 impl<B: WinInetBackend + Clone> Watchdog<B> {
@@ -255,17 +268,24 @@ impl<B: WinInetBackend + Clone> Watchdog<B> {
         }
     }
 
-    fn reconcile(&self, core: &CoreState) {
+    fn reconcile(&mut self, core: &CoreState) {
         if let Some(state) = offline(core) {
             self.protect(state);
-        } else if let CoreState::Running { config, .. } = core {
-            let result = self
-                .data
-                .lease()
-                .and_then(|_lease| self.data.apply(config, false));
-            match result {
-                Ok(()) => publish(&self.state, State::Ready),
-                Err(Error::Busy) => (),
+        } else if let CoreState::Running {
+            config, applied, ..
+        } = core
+        {
+            match self.data.apply(config, applied.runtime.mixed_port, false) {
+                Ok(()) => {
+                    // A second client can reload or change mode while the
+                    // connection stays Ready. Notify views once per change.
+                    if self.last_running.as_ref() == Some(core) {
+                        publish(&self.state, State::Ready);
+                    } else {
+                        self.last_running = Some(core.clone());
+                        self.state.send_replace(State::Ready);
+                    }
+                }
                 Err(e) => {
                     tracing::error!(error = %e, "proxy reconciliation failed");
                     self.protect(State::Failed);
@@ -322,10 +342,16 @@ impl<B: WinInetBackend + Clone> Watchdog<B> {
                     }
                     None => {self.protect(State::Failed); return Err(Error::StreamClosed);}
                 },
-                result = probe(&self.rpc, recovery), if due && online && !suspended && !debounce => {
+                result = probe(&self.rpc, &self.data, recovery), if due && online && !suspended && !debounce => {
                     due = false;
                     match result {
-                        Ok(core) => {recovery = false; self.reconcile(&core);}
+                        Ok((core, _lease)) => {
+                            recovery = false;
+                            self.reconcile(&core);
+                        }
+                        // A foreground transaction owns the next observation.
+                        // Its lifecycle event or the timer will wake us again.
+                        Err(Error::Busy) => {}
                         Err(e) => {
                             tracing::warn!(error=%e, "service probe failed");
                             self.protect(State::Offline);

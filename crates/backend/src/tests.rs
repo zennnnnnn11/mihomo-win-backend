@@ -10,7 +10,7 @@ use mihomo_contract::ipc::{
     self, Envelope, Request, Response, Session, StreamEvent, StreamTopic, read_frame, write_frame,
 };
 use std::{
-    num::{NonZeroU32, NonZeroU64},
+    num::{NonZeroU16, NonZeroU32, NonZeroU64},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -78,6 +78,7 @@ impl WinInetBackend for Inet {
 }
 
 struct Service {
+    inbox: std::path::PathBuf,
     core: Mutex<CoreState>,
     requests: Mutex<Vec<Request>>,
     events: broadcast::Sender<Option<CoreState>>,
@@ -89,10 +90,23 @@ struct Service {
     unavailable: AtomicBool,
 }
 
+fn test_port() -> NonZeroU16 {
+    NonZeroU16::new(7890).unwrap()
+}
+
 fn running(pid: u32) -> CoreState {
     CoreState::Running {
         pid: NonZeroU32::new(pid).unwrap(),
         config: name(),
+        generation: 0,
+        applied: lifecycle::AppliedConfig {
+            digest: update::Sha256Digest([0; 32]),
+            runtime: lifecycle::LiveRuntime {
+                mixed_port: test_port(),
+                mode: config::RoutingMode::Rule,
+                tun_enabled: false,
+            },
+        },
     }
 }
 
@@ -112,7 +126,24 @@ impl Service {
             Request::Reload { .. } if self.reject_reload.load(SeqCst) => {
                 return Response::Error(ErrorCode::InvalidConfig);
             }
-            Request::Start { .. } | Request::Reload { .. } => self.change(running(42)),
+            Request::Start { config } | Request::Reload { config } => {
+                let candidate = std::fs::read(self.inbox.join(config)).unwrap();
+                self.change(CoreState::Running {
+                    config: config.clone(),
+                    pid: NonZeroU32::new(42).unwrap(),
+                    generation: 1,
+                    applied: mihomo_config::compiler::candidate_state(&candidate).unwrap(),
+                });
+            }
+            Request::SetRoutingMode { mode } => {
+                let mut current = self.core.lock().unwrap().clone();
+                let CoreState::Running { applied, .. } = &mut current else {
+                    return Response::Error(ErrorCode::InvalidState);
+                };
+                applied.runtime.mode = *mode;
+                self.change(current);
+                return Response::Applied;
+            }
             Request::Restart => self.change(running(43)),
             Request::Stop => self.change(CoreState::Stopped),
             Request::Validate { .. } => return Response::Validated,
@@ -171,7 +202,8 @@ impl Service {
             if frame.body != Request::Hello && self.lose_reply.swap(false, SeqCst) {
                 break;
             }
-            if frame.body != Request::Hello && self.stall_reply.swap(false, SeqCst) {
+            if matches!(frame.body, Request::Reload { .. }) && self.stall_reply.swap(false, SeqCst)
+            {
                 let _ = io.read_u8().await;
                 break;
             }
@@ -268,9 +300,9 @@ impl Fixture {
         std::fs::create_dir(&config.inbox_dir).unwrap();
         Self {
             _tmp: dir,
-            config,
             inet: Inet::new(),
             service: Arc::new(Service {
+                inbox: config.inbox_dir.clone(),
                 core: Mutex::new(CoreState::Stopped),
                 requests: Mutex::default(),
                 events: broadcast::channel(16).0,
@@ -281,6 +313,7 @@ impl Fixture {
                 reject_reload: AtomicBool::default(),
                 unavailable: AtomicBool::default(),
             }),
+            config,
         }
     }
     async fn open(&self) -> Backend<Inet> {
@@ -462,7 +495,7 @@ async fn unwritable_preference_cannot_block_opt_out_or_startup_after_an_outside_
             *bypass = "corp".into();
         })?;
         assert!(!repaired.system_proxy_enabled);
-        b.data.apply(&name(), false)?;
+        b.data.apply(&name(), test_port(), false)?;
         assert_eq!(f.inet.current(), expected);
     }
     Ok(())
@@ -483,7 +516,7 @@ async fn empty_preference_compares_as_null_and_reconciles_without_rewriting() ->
     assert_eq!(b.settings()?.system_proxy_bypass, "");
     // An equivalent write must skip even the listener probe.
     Arc::get_mut(&mut b.data).unwrap().verify_listener = |_| Err(Error::NoListener);
-    b.data.apply(&name(), false)?;
+    b.data.apply(&name(), test_port(), false)?;
     assert_eq!(f.inet.history.lock().unwrap().len(), 2);
     b.disable_system_proxy()?;
     assert_eq!(f.inet.current(), before);
@@ -497,7 +530,7 @@ async fn failed_replacement_cannot_reclaim_an_ambiguous_bypass_on_the_next_probe
     let b = f.start().await;
     b.update_settings(|_, bypass| *bypass = "new".into())?;
     *f.inet.rewrite_once.lock().unwrap() = Some("ambiguous".into());
-    assert!(b.data.apply(&name(), false).is_err());
+    assert!(b.data.apply(&name(), test_port(), false).is_err());
     let rolled_back = ProxySettings {
         bypass: Some("ambiguous".into()),
         ..before
@@ -505,7 +538,7 @@ async fn failed_replacement_cannot_reclaim_an_ambiguous_bypass_on_the_next_probe
     assert_eq!(f.inet.current(), rolled_back);
     assert_eq!(b.data.ownership()?, ProxyOwnership::Unowned);
     assert!(!b.settings()?.system_proxy_enabled);
-    b.data.apply(&name(), false)?;
+    b.data.apply(&name(), test_port(), false)?;
     assert_eq!(f.inet.current(), rolled_back);
     b.enable_system_proxy().await?;
     assert_eq!(f.inet.current().bypass.as_deref(), Some("new"));
@@ -838,5 +871,153 @@ async fn provider_catalogs_retry_but_maintenance_is_never_replayed() -> Result<(
         ));
         assert_eq!(f.service.count(&req), 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_confirmed_routing_changes_update_preferences() {
+    use config::RoutingMode::{Direct, Global, Rule};
+    let f = Fixture::new();
+    let b = f.open().await;
+    assert!(matches!(
+        b.set_routing_mode(Direct).await,
+        Err(Error::Service(ErrorCode::InvalidState))
+    ));
+    assert_eq!(b.settings().unwrap().runtime.mode, Rule);
+    f.service.change(running(42));
+    b.set_routing_mode(Direct).await.unwrap();
+    assert_eq!(b.settings().unwrap().runtime.mode, Direct);
+    f.service.lose_reply.store(true, SeqCst);
+    assert!(matches!(
+        b.set_routing_mode(Global).await,
+        Err(Error::Ambiguous(_))
+    ));
+    assert_eq!(b.settings().unwrap().runtime.mode, Direct);
+    assert_eq!(
+        f.service.count(&Request::SetRoutingMode { mode: Global }),
+        1
+    );
+}
+
+#[tokio::test]
+async fn monitor_notifies_once_per_change_while_ready() -> Result<()> {
+    let f = Fixture::new();
+    let mut b = f.start().await;
+    let (_tx, rx) = mpsc::channel(2);
+    let mut states = b.backend_state();
+    b.start_injected_monitor(rx, false)?;
+    state(&mut states, BackendState::Ready).await;
+    let mut next = f.service.core.lock().unwrap().clone();
+    let CoreState::Running { generation, .. } = &mut next else {
+        return Err(Error::NoProfile);
+    };
+    *generation += 1;
+    f.service.change(next.clone());
+    timeout(WAIT, states.changed()).await.unwrap().unwrap();
+    assert_eq!(*states.borrow_and_update(), BackendState::Ready);
+    let calls = f.service.count(&Request::Status);
+    f.service.change(next);
+    until(|| f.service.count(&Request::Status) > calls).await;
+    assert!(!states.has_changed().unwrap());
+    b.shutdown(false).await
+}
+
+#[tokio::test]
+async fn preview_uses_the_shown_settings_and_rejects_racing_profile_edits() -> Result<()> {
+    let f = Fixture::new();
+    let b = f.open().await;
+    let profile = b.import_profile(&name(), "Work", RAW)?;
+    let shown = b.settings()?;
+    let expected = mihomo_config::digest(b.compile_preview(&name())?.as_bytes());
+    b.update_settings(|r, _| r.mode = config::RoutingMode::Direct)?;
+    assert_eq!(b.preview_digest(&profile, &shown)?, expected);
+    assert_ne!(b.preview_digest(&profile, &b.settings()?)?, expected);
+    b.import_profile(&name(), "Work", b"rules: [MATCH]")?;
+    assert!(matches!(
+        b.preview_digest(&profile, &shown),
+        Err(Error::StaleProfile)
+    ));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn watchdog_defers_status_until_the_foreground_lease_is_free() -> Result<()> {
+    let f = Fixture::new();
+    let mut b = f.start().await;
+    let lease = b.data.lease()?;
+    let (_tx, rx) = mpsc::channel(2);
+    let mut states = b.backend_state();
+    let calls = f.service.count(&Request::Status);
+    b.start_injected_monitor(rx, false)?;
+    until(|| {
+        f.service.count(&Request::Subscribe {
+            topic: StreamTopic::LifecycleEvents,
+        }) == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(f.service.count(&Request::Status), calls);
+    drop(lease);
+    f.service.change(running(45));
+    state(&mut states, BackendState::Ready).await;
+    assert!(f.service.count(&Request::Status) > calls);
+    b.shutdown(false).await
+}
+
+#[tokio::test]
+async fn only_confirmed_stop_defers_saved_changes() -> Result<()> {
+    use config::RoutingMode::{Direct, Global, Rule};
+    let f = Fixture::new();
+    let b = f.open().await;
+    let lease = b.data.lease()?;
+    assert!(matches!(
+        b.set_routing_preference(Direct).await,
+        Err(Error::Busy)
+    ));
+    assert_eq!(b.settings()?.runtime.mode, Rule);
+    drop(lease);
+    assert!(!b.set_routing_preference(Direct).await?);
+    assert_eq!(b.settings()?.runtime.mode, Direct);
+    assert_eq!(
+        f.service.count(&Request::SetRoutingMode { mode: Direct }),
+        0
+    );
+    assert!(!b.core_running().await?);
+    assert!(b.reload_if_running().await?.is_none());
+    assert!(matches!(b.reload_active().await, Err(Error::CoreStopped)));
+    f.service.change(CoreState::Starting { config: name() });
+    assert!(matches!(
+        b.set_routing_preference(Global).await,
+        Err(Error::Busy)
+    ));
+    assert_eq!(b.settings()?.runtime.mode, Direct);
+    assert!(matches!(b.core_running().await, Err(Error::Busy)));
+    assert!(matches!(b.reload_if_running().await, Err(Error::Busy)));
+    f.service.change(CoreState::Failed {
+        reason: CoreFailure::CrashLoop,
+    });
+    assert!(matches!(b.core_running().await, Err(Error::CoreFailed)));
+    assert!(matches!(
+        b.reload_if_running().await,
+        Err(Error::CoreFailed)
+    ));
+    f.service.change(running(42));
+    assert!(b.set_routing_preference(Global).await?);
+    assert_eq!(b.settings()?.runtime.mode, Global);
+    assert_eq!(
+        f.service.count(&Request::SetRoutingMode { mode: Global }),
+        1
+    );
+    f.service.unavailable.store(true, SeqCst);
+    let offline = f.open().await;
+    assert!(matches!(
+        offline.core_running().await,
+        Err(Error::Disconnected)
+    ));
+    assert!(matches!(
+        offline.reload_if_running().await,
+        Err(Error::Disconnected)
+    ));
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 0);
     Ok(())
 }

@@ -43,7 +43,9 @@ fn read_bounded(file: File) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn digest(raw: &[u8]) -> Sha256Digest {
+/// SHA-256 of the exact bytes of a profile, override or compiled candidate.
+#[must_use]
+pub fn digest(raw: &[u8]) -> Sha256Digest {
     Sha256Digest(Sha256::digest(raw).into())
 }
 
@@ -214,6 +216,21 @@ impl ProfileStore {
     /// Fails on a missing profile or index transaction error.
     pub fn update_mode(&self, name: &ConfigName, mode: ProfileMode) -> Result<ProfileMetadata> {
         self.update(name, |meta| meta.mode = mode)
+    }
+
+    /// Commit the display name and recipe together without rewriting source bytes.
+    /// # Errors
+    /// Returns missing profile or index transaction errors.
+    pub fn update_details(
+        &self,
+        name: &ConfigName,
+        display: &str,
+        mode: ProfileMode,
+    ) -> Result<ProfileMetadata> {
+        self.update(name, |meta| {
+            display.clone_into(&mut meta.display_name);
+            meta.mode = mode;
+        })
     }
 
     fn update(

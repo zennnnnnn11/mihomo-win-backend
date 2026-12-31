@@ -203,6 +203,19 @@ impl<B: WinInetBackend + Clone> Data<B> {
         Ok(s)
     }
 
+    /// Called under the subscription lock, after the profile index committed.
+    /// Replay must preserve a subsequent selection and unrelated legacy settings.
+    pub(crate) fn forget_profile(&self, name: &ConfigName) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut s = self.read_settings()?;
+        if s.active_profile.as_ref() == Some(name) {
+            s.active_profile = None;
+            s.active_port = None;
+            self.save(&s)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn compile(&self, name: &ConfigName) -> Result<String> {
         let s = self.settings()?;
         Ok(self.profiles.compile(
@@ -292,21 +305,29 @@ impl<B: WinInetBackend + Clone> Data<B> {
         Ok(recovery?)
     }
 
-    pub(crate) fn apply(&self, config: &ConfigName, explicit: bool) -> Result<()> {
+    pub(crate) fn apply(
+        &self,
+        config: &ConfigName,
+        port: NonZeroU16,
+        explicit: bool,
+    ) -> Result<()> {
         let _lock = self.lock()?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(Error::Disconnected);
         }
         let mut s = self.settings()?;
+        // Reconcile even when proxy takeover is disabled. A reply may have
+        // been lost between the service commit and the local settings write.
+        if s.active_profile.as_ref() != Some(config) || s.active_port != Some(port) {
+            s.active_profile = Some(config.clone());
+            s.active_port = Some(port);
+            self.save(&s)?;
+        }
         let automatic = s.system_proxy_enabled && !s.system_proxy_overridden;
         if !explicit && !automatic {
             self.manager()?.recover()?;
             return Ok(());
         }
-        let port = s
-            .active_port
-            .filter(|_| s.active_profile.as_ref() == Some(config))
-            .ok_or(Error::NoListener)?;
         let mut manager = self.manager()?;
         let status = manager.status()?;
         if status.ownership == ProxyOwnership::ExternallyChanged {

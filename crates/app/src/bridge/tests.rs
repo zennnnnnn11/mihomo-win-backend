@@ -424,3 +424,25 @@ fn maintenance_drains_accepted_commands_and_seals_retained_clients() {
     assert_eq!(completed, 1);
     assert!(!enabled);
 }
+
+#[test]
+fn live_controls_follow_confirmed_values_with_pending_edits() {
+    use mihomo_backend::lifecycle::{AppliedConfig, LiveRuntime};
+    let mut s = Snapshot::empty(State::Running);
+    s.settings.runtime.mode = RoutingMode::Rule;
+    s.settings.runtime.tun.enable = true;
+    s.sync = ConfigSync::Pending;
+    s.applied = Some(AppliedConfig {
+        digest: mihomo_backend::update::Sha256Digest([1; 32]),
+        runtime: LiveRuntime {
+            mode: RoutingMode::Direct,
+            mixed_port: s.settings.runtime.mixed_port,
+            tun_enabled: false,
+        },
+    });
+    assert_eq!(s.mode(), RoutingMode::Direct);
+    assert!(!s.tun_enabled());
+    s.applied = None;
+    assert_eq!(s.mode(), RoutingMode::Rule);
+    assert!(s.tun_enabled());
+}

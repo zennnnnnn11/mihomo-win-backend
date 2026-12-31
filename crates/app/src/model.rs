@@ -93,7 +93,7 @@ impl Group {
     pub(crate) fn index(self, s: &Snapshot) -> usize {
         let r = &s.settings.runtime;
         match self {
-            Self::Route => ROUTES.iter().position(|v| *v == r.mode),
+            Self::Route => ROUTES.iter().position(|v| *v == s.mode()),
             Self::Stack => STACKS.iter().position(|v| *v == r.tun.stack),
             Self::Process => PROCESSES.iter().position(|v| *v == r.find_process_mode),
             Self::Log => LEVELS.iter().position(|v| *v == r.log_level),
@@ -231,7 +231,7 @@ impl AppModel {
             Setting::Mica => self.appearance.mica,
             Setting::Motion => self.appearance.motion,
             Setting::Proxy => snap.ownership() == Some(ProxyOwnership::Owned),
-            Setting::Tun => r.tun.enable,
+            Setting::Tun => snap.tun_enabled(),
             Setting::AutoRoute => r.tun.auto_route,
             Setting::StrictRoute => r.tun.strict_route,
             Setting::Lan => r.allow_lan,

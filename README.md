@@ -2,6 +2,10 @@
 
 Meridian is a GPUI 0.3.0 desktop client for mihomo v1.19.36. The desktop app and `mihomo-ctl` share a Rust backend in the user session. A `LocalSystem` service authenticates requests over a local named pipe, verifies the pinned core, runs `mihomo -t` and supervises the process in a kill-on-close Job Object. The user session owns profiles, subscription credentials and WinINet proxy settings.
 
+**Upgrade together.** The desktop client, CLI and Windows service now use [IPC v2](docs/ARCHITECTURE.md#ipc-v2). Replace all three from the same build. A mixed v1/v2 pair rejects the handshake. Existing profile and preference files keep their formats.
+
+Overview shows the confirmed port, routing mode and TUN state. If saved changes have not reached the running core, use “应用更改” to reload them. Restart uses the last accepted configuration.
+
 ## Try the desktop client
 
 Use Rust 1.101+ with the MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK. Run PowerShell from the workspace root.
@@ -12,9 +16,11 @@ cargo run -p mihomo-app -- --preview
 
 Preview uses in-memory fixtures. It skips service discovery, live profile storage, network requests, tray registration and single-instance election. Explore core controls and traffic, proxy groups and providers, profiles and YAML overrides, rules, connections and logs, and Windows preferences. DNS and subscription actions use offline examples.
 
-Meridian keeps local and downloaded YAML byte for byte. Profiles default to **Preserve**. Choose **Extract nodes** in the subscription drawer or edit any profile to use its inline proxies with the [desktop base](crates/config/src/desktop.yaml). Switching modes reuses the stored source and reloads the active running profile. Share links generate a YAML source once per download.
+Meridian keeps local and downloaded YAML byte for byte. Profiles default to **Preserve**. Choose **Extract nodes** in the subscription drawer or edit any profile to use its inline proxies with the [desktop base](crates/config/src/desktop.yaml). Switching modes reuses the stored source. Meridian checks which profile the service is running before reloading it. Share links generate a YAML source once per download.
 
 The compiler applies global YAML over the chosen base, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
+
+Meridian saves the name, compilation mode and subscription options together. If a live reload fails, the saved edit survives. Use **应用更改** to retry. The tray distinguishes saved changes awaiting application (待应用) from an unconfirmed comparison (待确认).
 
 Meridian refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
 
@@ -67,6 +73,7 @@ Meridian looks beside the executable in `fonts\` first. Only debug builds and te
 | [mihomo-backend](crates/backend) | Shared client API, profile activation, monitoring and proxy recovery |
 | [mihomo-ctl](crates/ctl) | Headless client and JSON output |
 | [mihomo-service](crates/service) | SCM, authorization, core lifecycle and watchdog |
+| [mihomo-provision](crates/provision) | MSI provisioning, rollback and cleanup |
 | [mihomo-contract](crates/contract) | Validated types, IPC frames and sessions |
 | [mihomo-platform](crates/platform) | Win32 adapters, ACLs, pipes, jobs and OS integration |
 | [mihomo-config](crates/config) | Profile store, layered YAML compilation and policy |

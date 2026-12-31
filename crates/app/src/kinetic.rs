@@ -92,10 +92,10 @@ impl Symbol {
             return Self::Orbit;
         }
         match snapshot.state {
-            State::Starting | State::Reloading => Self::Breath,
+            State::Starting | State::Retrying | State::Reloading => Self::Breath,
             State::Stopped | State::Stopping => Self::Stopped,
             State::Offline | State::Connecting | State::Failed => Self::Offline,
-            State::Running => match snapshot.settings.runtime.mode {
+            State::Running => match snapshot.mode() {
                 RoutingMode::Rule => Self::Rule,
                 RoutingMode::Global => Self::Global,
                 RoutingMode::Direct => Self::Direct,

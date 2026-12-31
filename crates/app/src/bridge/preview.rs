@@ -162,9 +162,6 @@ impl Service for Preview {
         }
         std::future::ready(Ok(self.state.update.clone()))
     }
-    async fn changed(&mut self) {
-        std::future::pending::<()>().await;
-    }
 }
 impl Preview {
     fn current(&mut self) -> Snapshot {

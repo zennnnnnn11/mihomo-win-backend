@@ -27,8 +27,8 @@ pub use rpc::{AppContainerId, LoopbackEntry, ServiceTransport};
 pub use state::{BackendConfig, Settings};
 pub use streams::Subscription;
 pub use subscriptions::{
-    SubscriptionImportOptions, SubscriptionOptionsPatch, SubscriptionRefreshOutcome,
-    SubscriptionSummary,
+    SubscriptionBatch, SubscriptionImportOptions, SubscriptionOptionsPatch,
+    SubscriptionRefreshOutcome, SubscriptionSummary,
 };
 
 /// Protocol version required by this backend build.
@@ -62,16 +62,26 @@ pub enum Error {
     StaleAppContainer,
     #[error("no active profile")]
     NoProfile,
+    #[error("core is stopped")]
+    CoreStopped,
+    #[error("core is in a failed state")]
+    CoreFailed,
+    #[error("profile change committed, local recovery is pending")]
+    PublicationPending(#[source] Box<Self>),
+    #[error("profile changed during preview")]
+    StaleProfile,
     #[error(transparent)]
     Subscription(#[from] SubscriptionError),
     #[error("subscription not found")]
     NoSubscription,
     #[error("subscription or profile changed during download")]
     StaleSubscription,
-    #[error("subscription saved but active profile reload failed")]
+    #[error("subscription saved but live application was not confirmed")]
     SubscriptionReload(#[source] Box<Self>),
-    #[error("profile mode saved but active profile reload failed")]
+    #[error("profile edits saved but live application was not confirmed")]
     ProfileReload(#[source] Box<Self>),
+    #[error("live routing mode changed but the preference could not be saved")]
+    RoutingModeSave(#[source] Box<Self>),
     #[error("running profile has no confirmed mixed listener")]
     NoListener,
     #[error("expected an HTTP(S) probe URL without credentials and a timeout of 500 to 30000 ms")]

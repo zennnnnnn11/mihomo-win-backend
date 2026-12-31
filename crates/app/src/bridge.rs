@@ -89,6 +89,7 @@ pub(crate) enum State {
     Stopped,
     Running,
     Starting,
+    Retrying,
     Reloading,
     Stopping,
     Failed,
@@ -101,14 +102,25 @@ impl State {
             Self::Stopped => "内核已停止",
             Self::Running => "已连接",
             Self::Starting => "正在启动",
+            Self::Retrying => "等待自动重试",
             Self::Reloading => "正在重载",
             Self::Stopping => "正在停止",
-            Self::Failed => "连接失败",
+            Self::Failed => "内核运行异常",
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ConfigSync {
+    #[default]
+    Current,
+    Pending,
+    Unknown,
+}
+
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub(crate) applied: Option<mihomo_backend::lifecycle::AppliedConfig>,
+    pub(crate) sync: ConfigSync,
     pub(crate) providers: providers::Providers,
     pub(crate) rules: Arc<Vec<Rule>>,
     pub(crate) nodes: Arc<catalog::Nodes>,
@@ -146,6 +158,8 @@ impl Snapshot {
     pub(crate) fn empty(state: State) -> Self {
         Self {
             state,
+            applied: None,
+            sync: ConfigSync::Current,
             nodes: Arc::default(),
             providers: providers::Providers::default(),
             rules: Arc::default(),
@@ -165,6 +179,16 @@ impl Snapshot {
             update_known: false,
         }
     }
+    pub(crate) fn mode(&self) -> RoutingMode {
+        self.applied
+            .map_or(self.settings.runtime.mode, |a| a.runtime.mode)
+    }
+
+    pub(crate) fn tun_enabled(&self) -> bool {
+        self.applied
+            .map_or(self.settings.runtime.tun.enable, |a| a.runtime.tun_enabled)
+    }
+
     pub(crate) fn ownership(&self) -> Option<ProxyOwnership> {
         self.proxy.as_ref().map(|v| v.ownership).map(|o| {
             if o == ProxyOwnership::Unowned && self.settings.system_proxy_overridden {
@@ -333,7 +357,6 @@ pub(crate) enum Event {
 }
 struct Session {
     inspect: watch::Receiver<bool>,
-    shutdown: tokio::sync::oneshot::Receiver<()>,
     events: mpsc::UnboundedSender<Event>,
     requests: mpsc::UnboundedReceiver<Option<Command>>,
     running: watch::Sender<bool>,
@@ -438,7 +461,6 @@ pub(crate) struct Connection {
 pub(crate) struct BackendBridge {
     client: Client,
     runtime: Runtime,
-    stop: tokio::sync::oneshot::Sender<()>,
     worker: JoinHandle<mihomo_backend::Result<()>>,
 }
 impl BackendBridge {
@@ -454,10 +476,8 @@ impl BackendBridge {
         let (running, active) = watch::channel(false);
         let (samples, metrics) = watch::channel(Metrics::default());
         let (observe, inspect) = watch::channel(false);
-        let (stop, shutdown) = tokio::sync::oneshot::channel();
         let mut session = Session {
             inspect,
-            shutdown,
             events: tx,
             requests: rx,
             running,
@@ -489,7 +509,6 @@ impl BackendBridge {
                 client: client.clone(),
                 runtime,
                 worker,
-                stop,
             },
             Connection {
                 recovery: Some(recovery),
@@ -502,7 +521,6 @@ impl BackendBridge {
     // The stop marker follows accepted writes even if GPUI retains its client.
     pub(crate) fn shutdown(self) -> mihomo_backend::Result<()> {
         self.client.close();
-        let _ = self.stop.send(());
         self.runtime.block_on(self.worker)?
     }
 }
