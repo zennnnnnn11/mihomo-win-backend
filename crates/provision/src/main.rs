@@ -3,12 +3,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod layout;
+mod machine;
+#[cfg(test)]
+mod model;
 mod transaction;
 
 use layout::Layout;
 use mihomo_platform::pipe;
 use std::{env, process::ExitCode};
-use transaction::Journal;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -81,13 +83,7 @@ fn run(phase: &mut &str) -> Result<()> {
         Action::Rollback | Action::UndoHandoff => "rollback",
         Action::Commit | Action::FinishHandoff => "commit",
     };
-    let layout = Layout::resolve()?;
-    match action {
-        Action::Install(_) | Action::Handoff | Action::Maintain | Action::Uninstall { .. } => {
-            Journal::prepare(&layout, id, action)
-        }
-        _ => Journal::resume(&layout, id, action),
-    }
+    transaction::run(&Layout::resolve()?, id, action)
 }
 
 fn main() -> ExitCode {
