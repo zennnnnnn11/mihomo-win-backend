@@ -409,3 +409,65 @@ fn loader_rejects_invalid_stage_and_evidence_combinations() {
         }
     }
 }
+
+#[test]
+fn query_guards_reject_external_drift_on_idempotent_enable_and_rollback_recheck() {
+    use super::Unverified;
+
+    // Owned transaction: an external edit must fail idempotent enable(A) with Conflict.
+    let owned = Machine::load(
+        Some(ProxyJournal {
+            connection: None,
+            previous: INITIAL.settings(),
+            intended: A.settings(),
+            replacing: None,
+            unverified: None,
+            state: ProxyOwnership::Owned,
+        }),
+        None,
+    )
+    .unwrap();
+    let Step::Query(query) = owned.begin(Operation::Enable, A.settings()) else {
+        panic!("expected idempotent check query");
+    };
+    assert!(matches!(
+        query.clone().complete(Ok(A.settings())),
+        Step::Done(_)
+    ));
+    assert!(matches!(
+        query.complete(Ok(EDITS[0].settings())),
+        Step::Failed(_, Error::Conflict(_))
+    ));
+
+    // Pinned rollback: an external edit between inspect and recheck must abort before apply.
+    let pinned = EDITS[1].settings();
+    let restoring = Machine::load(
+        Some(ProxyJournal {
+            connection: None,
+            previous: INITIAL.settings(),
+            intended: A.settings(),
+            replacing: None,
+            unverified: Some(Unverified::Mismatch(pinned.clone())),
+            state: ProxyOwnership::RestorePending,
+        }),
+        None,
+    )
+    .unwrap();
+    let Step::Save(journal, saved) = restoring.recover() else {
+        panic!("expected restore save");
+    };
+    let Step::Query(inspect) = saved.complete(journal, Ok(())) else {
+        panic!("expected inspect query");
+    };
+    let Step::Query(recheck) = inspect.complete(Ok(pinned.clone())) else {
+        panic!("expected recheck query");
+    };
+    assert!(matches!(
+        recheck.clone().complete(Ok(pinned)),
+        Step::Apply(_)
+    ));
+    assert!(matches!(
+        recheck.complete(Ok(EDITS[0].settings())),
+        Step::Failed(_, Error::Conflict(_))
+    ));
+}

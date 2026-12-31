@@ -149,11 +149,14 @@ mod tests {
         for (n, base) in (1..=5).zip([1000, 2000, 4000, 8000, 16000]) {
             let low = Retry::next(attempt, now, 0).unwrap();
             let high = Retry::next(attempt, now, base / 5).unwrap();
+            let wrapped = Retry::next(attempt, now, base / 5 + 1).unwrap();
+            let max = Retry::next(attempt, now, u32::MAX).unwrap();
             assert_eq!(low.attempt.number().get(), n);
             assert_eq!(
-                (low.delay_ms, high.delay_ms),
-                (base * 9 / 10, base * 11 / 10)
+                (low.delay_ms, high.delay_ms, wrapped.delay_ms),
+                (base * 9 / 10, base * 11 / 10, base * 9 / 10)
             );
+            assert!((base * 9 / 10..=base * 11 / 10).contains(&max.delay_ms));
             attempt = Some(low.attempt);
         }
         assert_eq!(Retry::next(attempt, now, 0), None);
