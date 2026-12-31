@@ -234,15 +234,7 @@ fn status(ui: &Ui<'_, '_>) -> Div {
         .py(ui.fit(14., 10.))
         .gap(px(8.))
         .text_size(px(13.))
-        .child(
-            row()
-                .justify_between()
-                .child(body_strong("运行状态"))
-                .child(crate::components::badge(
-                    ui,
-                    format!("代理 · {}", super::proxy_label(s)),
-                )),
-        )
+        .child(body_strong("运行状态"))
         .child(
             row()
                 .justify_between()
