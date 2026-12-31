@@ -46,6 +46,8 @@ fn normalize(mut names: Vec<String>) -> Result<Vec<String>> {
                     | "GLOBAL"
                     | "Proxy"
                     | "Auto"
+                    | "节点选择"
+                    | "自动测速"
             ))
         });
         if *suffix == 0 {

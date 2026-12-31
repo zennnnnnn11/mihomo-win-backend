@@ -229,7 +229,7 @@ async fn compiled_profiles() -> TestResult<Vec<(SourceKind, String)>> {
             &runtime,
             None,
         )?;
-        assert!(extracted.contains("cn-domains") && extracted.contains("MATCH,GLOBAL"));
+        assert!(extracted.contains("cn-domains") && extracted.contains("MATCH,节点选择"));
         profiles.push((kind, extracted));
     }
     Ok(profiles)

@@ -108,7 +108,7 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 
 ### P-022 — The implicit global selector and HTTP fallback
 
-[parseProxies](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/config/config.go#L882-L1001) puts `DIRECT` first in the implicit `GLOBAL` group. Define `GLOBAL` explicitly with `Auto` first when using it for DNS and provider downloads. The [HTTP vehicle](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/resource/vehicle.go#L138-L162) forwards the requested proxy, but the [HTTP transport](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/http/http.go#L77-L86) can fall back to the ordinary dialer if the internal tunnel handoff itself fails. Do not promise a network kill switch.
+[parseProxies](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/config/config.go#L882-L1001) puts `DIRECT` first in the implicit `GLOBAL` group. Define `GLOBAL` explicitly with the primary selector (`节点选择`, starting on `自动测速`) first so Global mode does not default to `DIRECT`. The [HTTP vehicle](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/resource/vehicle.go#L138-L162) forwards the requested proxy, but the [HTTP transport](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/http/http.go#L77-L86) can fall back to the ordinary dialer if the internal tunnel handoff itself fails. Do not promise a network kill switch.
 
 ---
 

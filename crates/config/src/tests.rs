@@ -843,3 +843,40 @@ fn route_patch_matches_a_fresh_compile_and_survives_service_injection() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn desktop_base_puts_manual_selector_first_and_reserves_its_group_names() -> Result<()> {
+    let source = r"
+proxies:
+  - {name: 节点选择, type: socks5, server: 192.0.2.1, port: 1080}
+  - {name: 自动测速, type: socks5, server: 192.0.2.2, port: 1080}
+"
+    .as_bytes();
+    let compiled = compile_profile(source, ProfileMode::ExtractNodes, false, &settings(), None)?;
+    let map = yaml::parse(compiled.as_bytes())?;
+    let groups = map["proxy-groups"].as_array().unwrap();
+    let names: Vec<_> = groups.iter().map(|g| g["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["节点选择", "自动测速", "GLOBAL"]);
+    assert_eq!(groups[0]["proxies"], json!(["自动测速"]));
+    assert_eq!(groups[2]["proxies"], json!(["节点选择", "自动测速"]));
+    assert_eq!(
+        map["dns"]["nameserver"],
+        json!([
+            "https://1.1.1.1/dns-query#节点选择",
+            "https://8.8.8.8/dns-query#节点选择"
+        ])
+    );
+    assert_eq!(map["rule-providers"]["gfw"]["proxy"], "节点选择");
+    assert_eq!(
+        map["rules"].as_array().unwrap().last().unwrap(),
+        "MATCH,节点选择"
+    );
+    let proxies: Vec<_> = map["proxies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(proxies, vec!["节点选择-1", "自动测速-1"]);
+    Ok(())
+}

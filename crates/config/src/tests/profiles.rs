@@ -36,14 +36,14 @@ fn assert_desktop_rules(root: &yaml::Mapping) {
         let provider = &root["rule-providers"][key];
         assert_eq!(provider["format"], "mrs");
         assert_eq!(provider["behavior"], behavior);
-        assert_eq!(provider["proxy"], "GLOBAL");
+        assert_eq!(provider["proxy"], "节点选择");
     }
     assert!(root["rule-providers"].get("category-ads-all").is_none());
     let rules = root["rules"].as_array().unwrap();
     let pos = |rule: &str| rules.iter().position(|r| r == rule).unwrap();
-    assert!(pos("RULE-SET,microsoft@cn,DIRECT") < pos("RULE-SET,google,GLOBAL"));
-    assert!(pos("RULE-SET,geolocation-!cn,GLOBAL") < pos("RULE-SET,cn-domains,DIRECT"));
-    assert_eq!(rules.last(), Some(&json!("MATCH,GLOBAL")));
+    assert!(pos("RULE-SET,microsoft@cn,DIRECT") < pos("RULE-SET,google,节点选择"));
+    assert!(pos("RULE-SET,geolocation-!cn,节点选择") < pos("RULE-SET,cn-domains,DIRECT"));
+    assert_eq!(rules.last(), Some(&json!("MATCH,节点选择")));
 }
 
 #[test]
@@ -84,8 +84,14 @@ dns: {nameserver: [system]}
         assert_eq!(nodes[0]["name"], "Auto-1");
         assert_eq!(nodes[2]["name"], "Zürich-2");
         assert!(nodes.iter().all(|n| n["server"] == "edge.example"));
-        assert_eq!(root["proxy-groups"][0]["name"], "GLOBAL");
-        assert_eq!(root["proxy-groups"][0]["proxies"], json!(["Auto"]));
+        assert_eq!(root["proxy-groups"][0]["name"], "节点选择");
+        assert_eq!(root["proxy-groups"][0]["proxies"], json!(["自动测速"]));
+        assert_eq!(root["proxy-groups"][1]["name"], "自动测速");
+        assert_eq!(root["proxy-groups"][2]["name"], "GLOBAL");
+        assert_eq!(
+            root["proxy-groups"][2]["proxies"],
+            json!(["节点选择", "自动测速"])
+        );
         assert_eq!(
             root["tun"]["route-exclude-address"],
             json!(["192.0.2.0/24"])
@@ -103,8 +109,8 @@ dns: {nameserver: [system]}
         assert_eq!(
             root["dns"]["nameserver"],
             json!([
-                "https://1.1.1.1/dns-query#GLOBAL",
-                "https://8.8.8.8/dns-query#GLOBAL"
+                "https://1.1.1.1/dns-query#节点选择",
+                "https://8.8.8.8/dns-query#节点选择"
             ])
         );
         assert_eq!(root["sniffer"]["skip-domain"], json!(["+.example"]));
