@@ -262,7 +262,7 @@ Run these commands as the enrolled user. Use `--json` for compact output. A `Sub
 
 | Command after `mihomo-ctl profile` | Result |
 | --- | --- |
-| `import <name> <display-name> <file>` | Save a local file. A same-name import detaches its old subscription. Both import commands accept `--mode preserve` (default) or `--mode extract-nodes`. |
+| `import <name> <display-name> <file>` | Save a local file. A same-name import detaches its old subscription. Both import commands accept `--mode extract-nodes` (default) or `--mode preserve`. |
 | `set-mode <name> <mode>` | Validate and save a mode without downloading. Print the profile metadata. |
 | `import-url <name> <url>` | Fetch, validate and save the profile. Print its summary. An optional `--display-name <TEXT>` takes precedence over the suggested filename and profile name. |
 | `subscriptions` | List all remote profile summaries. |

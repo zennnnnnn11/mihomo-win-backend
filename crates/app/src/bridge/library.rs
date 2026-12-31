@@ -209,9 +209,25 @@ impl Catalog {
         self.project(b, &mut s, None);
         let name = slug("", display, &s.library)?;
         available(b, &name)?;
-        b.import_profile(&name, display, &bytes)
-            .map_err(|e| message(&e))?;
-        Ok("配置已更新")
+        match b.import_profile_with_mode(
+            &name,
+            display,
+            &bytes,
+            mihomo_backend::ProfileMode::ExtractNodes,
+        ) {
+            Ok(_) => Ok("配置已更新"),
+            Err(Error::Config(mihomo_backend::ConfigError::NoProxies)) => {
+                b.import_profile_with_mode(
+                    &name,
+                    display,
+                    &bytes,
+                    mihomo_backend::ProfileMode::Preserve,
+                )
+                .map_err(|e| message(&e))?;
+                Ok("配置已更新")
+            }
+            Err(e) => Err(message(&e)),
+        }
     }
 
     pub(super) async fn profile(&mut self, b: &Backend, op: ProfileOp) -> CommandResult {

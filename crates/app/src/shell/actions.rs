@@ -40,7 +40,7 @@ impl Meridian {
         let p = idx.and_then(|i| self.model.snapshot.library.get(i));
         let r = p.and_then(|p| p.remote.as_ref());
         let d = &mut self.model.desk;
-        d.mode = p.map_or_default(|p| p.mode);
+        d.mode = p.map_or(mihomo_backend::ProfileMode::ExtractNodes, |p| p.mode);
         d.edit = p.map(|p| p.name.clone());
         d.automatic = r.is_none_or(|r| r.auto);
         d.insecure = r.is_some_and(|r| r.insecure);

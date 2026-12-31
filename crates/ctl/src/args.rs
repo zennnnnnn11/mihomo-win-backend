@@ -82,7 +82,7 @@ pub(crate) enum Profile {
         name: ConfigName,
         display_name: String,
         file: PathBuf,
-        #[arg(long, value_enum, default_value = "preserve")]
+        #[arg(long, value_enum, default_value = "extract-nodes")]
         mode: Compilation,
     },
     /// Switch compilation mode without replacing or downloading the source.
@@ -165,7 +165,7 @@ impl From<SubscriptionProxy> for ProxyStrategy {
 
 #[derive(Args)]
 pub(crate) struct ImportOptions {
-    #[arg(long, value_enum, default_value = "preserve")]
+    #[arg(long, value_enum, default_value = "extract-nodes")]
     mode: Compilation,
     #[arg(long, value_enum, default_value = "auto")]
     proxy: SubscriptionProxy,

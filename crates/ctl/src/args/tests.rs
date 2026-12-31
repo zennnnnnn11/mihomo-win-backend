@@ -394,25 +394,34 @@ fn profile_modes_apply_to_both_imports_and_offline_edits() -> TestResult {
     assert!(matches!(
         profile_command("import a.yaml A file.yaml")?,
         Profile::Import {
-            mode: Compilation::Preserve,
-            ..
-        }
-    ));
-    assert!(matches!(
-        profile_command("import a.yaml A file.yaml --mode extract-nodes")?,
-        Profile::Import {
             mode: Compilation::ExtractNodes,
             ..
         }
     ));
+    assert!(matches!(
+        profile_command("import a.yaml A file.yaml --mode preserve")?,
+        Profile::Import {
+            mode: Compilation::Preserve,
+            ..
+        }
+    ));
     let Profile::ImportUrl { options, .. } =
-        profile_command("import-url a.yaml https://example.org --mode extract-nodes")?
+        profile_command("import-url a.yaml https://example.org")?
     else {
         return Err("expected URL import".into());
     };
     assert_eq!(
         SubscriptionImportOptions::from(options).mode,
         ProfileMode::ExtractNodes
+    );
+    let Profile::ImportUrl { options, .. } =
+        profile_command("import-url a.yaml https://example.org --mode preserve")?
+    else {
+        return Err("expected URL import".into());
+    };
+    assert_eq!(
+        SubscriptionImportOptions::from(options).mode,
+        ProfileMode::Preserve
     );
     assert!(matches!(
         profile_command("set-mode a.yaml preserve")?,

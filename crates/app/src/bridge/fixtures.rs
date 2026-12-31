@@ -157,7 +157,7 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
             s.library.push(Profile {
                 name,
                 display: "本地示例 · Local".into(),
-                mode: mihomo_backend::ProfileMode::Preserve,
+                mode: mihomo_backend::ProfileMode::ExtractNodes,
                 remote: None,
             });
         }
