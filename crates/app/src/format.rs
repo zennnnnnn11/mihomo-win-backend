@@ -68,6 +68,20 @@ pub(crate) fn timestamp(ms: u64) -> String {
         |t| format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second()),
     )
 }
+pub(crate) fn timestamp_zone(ms: u64) -> Option<String> {
+    unix(ms / 1000).map(|t| offset_label(t.offset()))
+}
+fn offset_label(offset: UtcOffset) -> String {
+    if offset.is_utc() {
+        return "UTC".into();
+    }
+    let sign = if offset.is_negative() { '-' } else { '+' };
+    let hours = offset.whole_hours().unsigned_abs();
+    match offset.minutes_past_hour().unsigned_abs() {
+        0 => format!("UTC{sign}{hours}"),
+        minutes => format!("UTC{sign}{hours}:{minutes:02}"),
+    }
+}
 pub(crate) fn updated(timestamp: Option<&str>) -> String {
     timestamp
         .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
@@ -100,5 +114,21 @@ mod tests {
         assert_eq!(text, updated(Some("2023-12-31T16:30:00Z")));
         assert!(text.contains(&date(1_704_040_200)));
         assert_eq!(date(u64::MAX), "—");
+    }
+    #[test]
+    fn offset_labels_keep_sign_and_minutes() -> Result<(), time::error::ComponentRange> {
+        assert_eq!(offset_label(UtcOffset::UTC), "UTC");
+        for (hours, minutes, label) in [
+            (8, 0, "UTC+8"),
+            (-5, 0, "UTC-5"),
+            (5, 30, "UTC+5:30"),
+            (5, 45, "UTC+5:45"),
+            (-3, -30, "UTC-3:30"),
+            (0, 5, "UTC+0:05"),
+            (0, -30, "UTC-0:30"),
+        ] {
+            assert_eq!(offset_label(UtcOffset::from_hms(hours, minutes, 0)?), label);
+        }
+        Ok(())
     }
 }

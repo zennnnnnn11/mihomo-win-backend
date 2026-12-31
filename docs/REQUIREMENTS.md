@@ -38,7 +38,8 @@ This contract covers the Windows 11 desktop client, CLI and backend for mihomo v
 - Let an explicit start replace a scheduled retry or recover from a failed launch. Preserve the failure reason and offer a stop retry after a stop timeout. Never replace a retained child.
 - Show confirmed runtime values separately from saved preferences. Base runtime edits in the window and tray on the saved value so a failed reload can be reversed. Offer a reload for pending changes and distinguish unreadable state from a known mismatch. Keep foreground commands available while automatic downloads wait for network I/O.
 - Provide Overview, Proxies, Profiles, Rules, Activity and Preferences. Keep advanced configuration and DNS inspection in dismissible drawers. Support keyboard navigation, Windows IME input, reduced motion and system font fallback.
-- Limit telemetry to the visible, active page and selected unpaused tab while the core runs. Bound retained history and virtualize large lists. Stop requesting animation frames at rest. Poll active asset progress only while Preferences is visible.
+- Stream telemetry only for Overview or the selected, unpaused Activity tab while the window is visible (shown and not minimized) and the core is running and connected. Keep streams open across keyboard focus changes. Bound retained history and virtualize large lists. Label Kernel Logs with the time offset used for the newest matching entry.
+- Stop requesting animation frames at rest. Poll active asset progress only while Preferences is visible.
 - With a working tray, release the window and graphics session on close. Keep the backend monitor and session recovery alive. Explicit tray exit leaves the service-managed core running. Preview must bypass live backend discovery, persisted settings, election and tray registration.
 
 ## Engineering and verification

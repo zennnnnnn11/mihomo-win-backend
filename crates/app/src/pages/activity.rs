@@ -1,14 +1,14 @@
 use crate::{
     bridge::State,
     components::{ActionButton, Card, InfoBar, PageHeader, SegmentedControl, Ui, column, row},
-    format::{bytes, timestamp},
-    model::{Action, Page},
+    format::{bytes, timestamp, timestamp_zone},
+    model::{Action, AppModel, Page},
     monitor::{Control, Tab},
     typography::{body_strong, caption, mono, number},
     workspace::{Confirm, Strip},
 };
 use gpui::{Div, div, prelude::*, px};
-use mihomo_backend::controller::{Connection, LogSeverity, Network};
+use mihomo_backend::controller::{Connection, LogEntry, LogSeverity, Network};
 
 fn address(flow: &Connection) -> String {
     if let Some(host) = &flow.host
@@ -109,15 +109,12 @@ fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         .child(close)
 }
 
+fn log_entry(model: &AppModel, position: usize) -> Option<&LogEntry> {
+    let index = *model.desk.monitor.logs.get(position)?;
+    model.metrics.logs.get(index).map(AsRef::as_ref)
+}
 fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
-    let model = ui.model;
-    let Some(entry) = model
-        .desk
-        .monitor
-        .logs
-        .get(position)
-        .and_then(|i| model.metrics.logs.get(*i))
-    else {
+    let Some(entry) = log_entry(ui.model, position) else {
         return div();
     };
     let (tag, color) = match entry.severity {
@@ -157,13 +154,18 @@ fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
                 )),
         )
 }
-fn summary(ui: &Ui<'_, '_>) -> Div {
-    let monitor = &ui.model.desk.monitor;
-    let metrics = &ui.model.metrics;
-    let text = if metrics.failed {
+fn summary(model: &AppModel) -> String {
+    let monitor = &model.desk.monitor;
+    let metrics = &model.metrics;
+    if metrics.failed {
         "读取中断，请暂停后继续".into()
     } else if monitor.tab == Tab::Logs {
-        format!("{} / {}  ·  UTC", monitor.logs.len(), metrics.logs.len())
+        let shown = monitor.logs.len();
+        let total = metrics.logs.len();
+        match log_entry(model, 0).and_then(|entry| timestamp_zone(entry.received_at_unix_ms)) {
+            Some(zone) => format!("{shown} / {total}  ·  {zone}"),
+            None => format!("{shown} / {total}"),
+        }
     } else {
         metrics.flows.as_ref().map_or_else(
             || "等待连接数据".into(),
@@ -176,8 +178,7 @@ fn summary(ui: &Ui<'_, '_>) -> Div {
                 )
             },
         )
-    };
-    number(text, 12.).text_color(ui.colors.secondary).truncate()
+    }
 }
 fn tools(ui: &Ui<'_, '_>) -> Div {
     let desk = &ui.model.desk;
@@ -242,7 +243,9 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let page = column().child(PageHeader::with_actions(
         ui,
         Page::Activity,
-        summary(ui),
+        number(summary(ui.model), 12.)
+            .text_color(ui.colors.secondary)
+            .truncate(),
         SegmentedControl::strip(ui, Strip::Activity),
     ));
     let table = match monitor.tab {
@@ -273,4 +276,28 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             .py(px(7.))
             .child(table),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{Metrics, samples};
+
+    #[test]
+    fn log_summary_uses_the_newest_matching_timestamp() -> Result<(), &'static str> {
+        let mut model = AppModel::new(true, false);
+        model.strip(Strip::Activity, 1);
+        assert_eq!(summary(&model), "0 / 0");
+
+        let mut data = Metrics::default();
+        data.push_log(samples::log(1));
+        data.push_log(samples::log(2));
+        data.push_log(samples::log(6)); // Debug is filtered out at Info.
+        model.samples(data);
+        let newest = samples::log(2);
+        assert_eq!(log_entry(&model, 0), Some(&newest));
+        let zone = timestamp_zone(newest.received_at_unix_ms).ok_or("invalid fixture timestamp")?;
+        assert_eq!(summary(&model), format!("2 / 3  ·  {zone}"));
+        Ok(())
+    }
 }

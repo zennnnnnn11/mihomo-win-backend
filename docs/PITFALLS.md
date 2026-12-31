@@ -357,7 +357,7 @@ A shrinking flex child needs `min_h_0` for independent scrolling. Track Preferen
 
 ### G-015 — Commands and samples have different delivery requirements
 
-A watch sender overwrites intermediate commands. Use a FIFO for edits and completions, and watch channels for the latest scope and readings. The telemetry future owns the active receivers, either traffic and memory together or one Activity stream. Dropping it cancels even a pending pipe read or reconnect delay in `backend/src/streams.rs`. Observe activation, visibility and the watchdog independently of command completion. Releasing subscriptions does not stop the backend's own lifecycle monitor. A hidden render target uses a seeded history because a real hidden window must have no telemetry timer.
+A watch sender overwrites intermediate commands. Use a FIFO for edits and completions, and watch channels for the latest scope and readings. The telemetry future owns the active receivers, either traffic and memory together or one Activity stream. Dropping it cancels even a pending pipe read or reconnect delay in `backend/src/streams.rs`. Observe window visibility and the watchdog independently of command completion. Releasing subscriptions does not stop the backend's own lifecycle monitor. A hidden render target uses a seeded history because a real hidden window must have no telemetry timer.
 
 ### G-016 — Persisted settings, ownership and live state can diverge
 
@@ -379,11 +379,15 @@ In the first D3D11 readback the totals and close buttons moved horizontally with
 
 ### G-020 — Cancel even a silent activity subscription
 
+Switching to a browser can leave Meridian visible beside it. Canceling on focus loss misses traffic and permanently loses log entries because `/logs` has no replay. Initialize scope from `window.is_visible()`, follow GPUI visibility changes (G-032) and suspend on last close. A shown, non-minimized window keeps its subscriptions even without keyboard focus.
+
 Checking visibility inside a receive loop leaves a quiet pipe open until the next message. Keep the receivers inside a future raced against scope, confirmed core state and the backend watchdog. Prioritize those changes in `tokio::select!` and drop the losing future before subscribing again. The backend observes `tx.closed()` and cancels the transport. Include the log level in scope identity and keep the pause flags separate for each tab. A failed read waits for a scope change such as pause and resume. Avoid a retry loop on a rejected subscription.
 
 ### G-021 — Bound the history before notifying GPUI
 
 A latest-value watch channel can coalesce many log updates into one notification. Append each received entry to a 500-entry deque on the worker, evicting the oldest first, and publish shared snapshots. Apply the selected severity threshold to retained history as well as to new subscriptions. Clearing logs and removing confirmed closed connections update that same snapshot even while paused. Hidden visual-test windows have no active subscriptions, so seed the readback directly from the deterministic preview fixtures.
+
+The receipt time is stored as Unix milliseconds and displayed in local time. A fixed UTC label misidentifies those rows. Resolve the summary offset through the same conversion as the newest matching row, including the UTC fallback. Paused history can predate a daylight saving change.
 
 ### G-022 — Closing the last Windows window leaves a choice of two lifetimes
 

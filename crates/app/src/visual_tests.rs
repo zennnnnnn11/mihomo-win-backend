@@ -1,4 +1,4 @@
-//! Opt in on a graphical Windows session. Render only our hidden D3D target.
+//! Test focus and visibility in memory. Render preview frames only on a hidden D3D target.
 //! Set `MERIDIAN_FRAME_DIR` to an output directory to retain PNGs for review.
 mod drawers;
 mod marks;
@@ -19,6 +19,58 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 // Exercise both brush sets on one hidden HWND without changing the host theme.
 pub(crate) struct Appearance(pub(crate) gpui::WindowAppearance);
 impl gpui::Global for Appearance {}
+
+#[test]
+fn visible_unfocused_window_keeps_telemetry() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::bridge::{Stream, TelemetryScope};
+    use gpui::{TestAppContext, VisualTestContext, WindowVisibility};
+
+    let (bridge, connection) = BackendBridge::start(crate::Options {
+        preview: true,
+        ..Default::default()
+    })?;
+    let client = connection.client.clone();
+    let metrics = connection.metrics.clone();
+    let mut app = TestAppContext::single();
+    app.skip_drawing();
+    let desktop = app.update(|cx| Desktop::new(cx, connection, None, true));
+    let resume = desktop.resume.clone();
+    let handle = app
+        .add_window(|window, cx| Meridian::new(client.clone(), metrics, resume, true, window, cx));
+    let mut cx = VisualTestContext::from_window(handle.into(), &app);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    handle.update(&mut cx, |view, window, cx| {
+        assert!(window.is_window_active());
+        view.activate(Action::Navigate(Page::Activity), window, cx);
+        view.activate(Action::Desk(Task::Strip(Strip::Activity, 1)), window, cx);
+    })?;
+    let logs = client.current_scope();
+    assert!(logs.visible && matches!(logs.stream, Stream::Logs(_)));
+    cx.deactivate_window();
+    cx.update(|window, _| assert!(window.is_visible() && !window.is_window_active()));
+    assert_eq!(client.current_scope(), logs);
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    assert!(!client.current_scope().visible);
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    assert_eq!(client.current_scope(), logs);
+    handle.update(&mut cx, |view, window, cx| {
+        let pause = Action::Monitor(crate::monitor::Control::Pause);
+        view.activate(pause, window, cx);
+        assert!(client.current_scope().paused);
+        view.activate(Action::Navigate(Page::Rules), window, cx);
+        assert_eq!(client.current_scope().stream, Stream::Idle);
+        view.activate(Action::Navigate(Page::Activity), window, cx);
+        assert!(client.current_scope().paused);
+        view.activate(pause, window, cx);
+        assert_eq!(client.current_scope(), logs);
+    })?;
+    cx.update(|window, _| window.remove_window());
+    assert_eq!(client.current_scope(), TelemetryScope::default());
+    app.quit();
+    bridge.shutdown()?;
+    Ok(())
+}
 
 fn nav_center(page: Page, height: gpui::Pixels) -> f32 {
     if page == Page::Preferences {
@@ -443,6 +495,7 @@ async fn cycle(
     for pass in 0..3 {
         let handle = desktop.show(cx, true).await?;
         handle.update(cx, |view, window, cx| {
+            assert!(!view.visible);
             if pass == 0 {
                 view.activate(Action::Navigate(Page::Rules), window, cx);
             }

@@ -60,17 +60,18 @@ impl Meridian {
         });
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
-        cx.observe_window_visibility(window, |this, _, window, cx| {
-            this.visible = window.is_visible();
-            this.scope(window);
+        cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            this.visible = visibility.is_visible();
+            this.scope();
             cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.model.system_motion = mihomo_platform::client_animations_enabled();
-                if !this.model.preview
-                    && this.model.pending.is_none()
+                if this.model.preview {
+                    this.scope();
+                } else if this.model.pending.is_none()
                     && this.model.snapshot.state != State::Connecting
                 {
                     this.client.send(Command::Observe);
@@ -80,7 +81,6 @@ impl Meridian {
                 this.model.clear_feedback();
                 this.scroll.cancel();
             }
-            this.scope(window);
             cx.notify();
         })
         .detach();
@@ -96,16 +96,16 @@ impl Meridian {
             local_file: None,
             read_task: None,
         };
-        view.scope(window);
+        view.scope();
         view
     }
-    fn scope(&self, window: &Window) {
+    fn scope(&self) {
         self.client
             .inspect_updates(self.visible && self.model.page == Page::Preferences);
         self.client.scope(TelemetryScope {
             stream: self.model.desk.monitor.stream(self.model.page),
             paused: self.model.page == Page::Activity && self.model.desk.monitor.paused(),
-            visible: self.visible && window.is_window_active(),
+            visible: self.visible,
             animate: self.model.preview && !self.model.reduced(),
         });
     }
@@ -116,7 +116,7 @@ impl Meridian {
             WindowBackgroundAppearance::Opaque
         });
         cx.set_reduce_motion(self.model.reduced());
-        self.scope(window);
+        self.scope();
     }
     pub(crate) fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
@@ -254,7 +254,7 @@ impl Meridian {
                 self.client.send(Command::Observe);
             }
         }
-        self.scope(window);
+        self.scope();
     }
 
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -308,7 +308,7 @@ impl Meridian {
                     }
                 }
             }
-            Action::Monitor(control) => self.monitor(control, window, cx),
+            Action::Monitor(control) => self.monitor(control, cx),
             Action::Desk(Desk::Strip(
                 strip @ (crate::workspace::Strip::Activity
                 | crate::workspace::Strip::Level
@@ -321,7 +321,7 @@ impl Meridian {
                     self.load_visible_providers();
                 }
                 window.blur(cx);
-                self.scope(window);
+                self.scope();
             }
             _ if self.model.pending.is_some() => {
                 self.model.notice = Some("请稍候，上一项操作仍在进行");

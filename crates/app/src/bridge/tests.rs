@@ -98,6 +98,7 @@ fn scope_tracks_page_visibility_and_confirmed_lifecycle() {
                 },
                 TelemetryScope {
                     visible: false,
+                    animate: true,
                     ..visible
                 },
             ] {
@@ -123,6 +124,18 @@ fn scope_tracks_page_visibility_and_confirmed_lifecycle() {
             tx.send(Command::StartCore);
             assert!(reply(&mut c).await.1.is_ok());
             c.metrics.wait_for(|v| v.rates.len() == 48).await.unwrap();
+
+            let scope = tx.scope.subscribe();
+            tx.scope(visible);
+            assert!(matches!(scope.has_changed(), Ok(false)));
+            tx.suspend();
+            assert_eq!(tx.current_scope(), TelemetryScope::default());
+            assert!(
+                c.metrics
+                    .wait_for(|v| v.stream == Stream::Idle)
+                    .await
+                    .is_ok()
+            );
         })
         .await
         .unwrap();
