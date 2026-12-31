@@ -41,19 +41,33 @@ function New-MeridianIcon {
     [xml]$svg = Get-Content "$installer\branding\Meridian.svg" -Raw
     $visual = [Windows.Media.DrawingVisual]::new()
     $context = $visual.RenderOpen()
-    $ink = [Windows.Media.BrushConverter]::new().ConvertFromString($svg.svg.path.fill)
-    $context.DrawGeometry($ink, $null, [Windows.Media.Geometry]::Parse($svg.svg.path.d))
-    foreach ($dot in $svg.svg.g.circle) {
-        $context.DrawEllipse([Windows.Media.Brushes]::White, $null, [Windows.Point]::new($dot.cx,$dot.cy), $dot.r, $dot.r)
-    }
-    $context.Close()
-    $sizes = 16,20,24,32,40,48,64,128,256
+    $viewBox = [Windows.Rect]::Parse($svg.svg.viewBox)
+    $brush = [Windows.Media.BrushConverter]::new()
+    try {
+        foreach ($path in $svg.svg.path) {
+            $fill = $null
+            $pen = $null
+            if ($path.fill -ne 'none') {
+                $fill = $brush.ConvertFromInvariantString($path.fill)
+            }
+            $stroke = $path.GetAttribute('stroke')
+            if ($stroke -and $stroke -ne 'none') {
+                $width = [double]::Parse($path.'stroke-width', [Globalization.CultureInfo]::InvariantCulture)
+                $pen = [Windows.Media.Pen]::new($brush.ConvertFromInvariantString($stroke), $width)
+                $pen.StartLineCap = [Windows.Media.PenLineCap]::Round
+                $pen.EndLineCap = [Windows.Media.PenLineCap]::Round
+                $pen.LineJoin = [Windows.Media.PenLineJoin]::Round
+            }
+            $context.DrawGeometry($fill, $pen, [Windows.Media.Geometry]::Parse($path.d))
+        }
+    } finally { $context.Close() }
+    $sizes = 16,20,24,28,32,40,48,64,128,256
     $offset = 6 + 16 * $sizes.Count
     $icon = [IO.BinaryWriter]::new([IO.File]::Create("$stage\Meridian.ico"))
     try {
         $icon.Write([uint16]0); $icon.Write([uint16]1); $icon.Write([uint16]$sizes.Count)
         foreach ($size in $sizes) {
-            $dpi = 96 * $size / 64
+            $dpi = 96 * $size / $viewBox.Width
             $image = [Windows.Media.Imaging.RenderTargetBitmap]::new($size,$size,$dpi,$dpi,[Windows.Media.PixelFormats]::Pbgra32)
             $image.Render($visual)
             $encoder = [Windows.Media.Imaging.PngBitmapEncoder]::new()

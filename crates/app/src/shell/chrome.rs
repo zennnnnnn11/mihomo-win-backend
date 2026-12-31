@@ -13,6 +13,7 @@ const ITEM_HEIGHT: f32 = 36.;
 const PITCH: f32 = 40.;
 
 fn brand(ui: &Ui<'_, '_>) -> Div {
+    let hover = ui.model.value(Key::Hover("brand", usize::MAX));
     row()
         .h(px(TITLE_HEIGHT))
         .flex_none()
@@ -20,7 +21,7 @@ fn brand(ui: &Ui<'_, '_>) -> Div {
         .child(
             ui.button("brand", "Meridian", Action::Pulse)
                 .size(px(36.))
-                .child(ui.model.mark.logo(ui.highlight("brand"))),
+                .child(ui.model.mark.logo(hover)),
         )
         .child(
             body_strong("Meridian")

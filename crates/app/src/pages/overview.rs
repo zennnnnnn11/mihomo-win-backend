@@ -80,12 +80,13 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         | State::Stopping => super::core_buttons(ui),
     };
     let hover = ui.model.value(Key::Hover("hero", usize::MAX));
+    let tile = ui.model.mark.tile(ui.colors);
     let emblem = ui
         .button("hero", "刷新运行状态", Action::Hero)
         .size(px(56.))
         .flex_none()
         .rounded(px(crate::surface::OVERLAY))
-        .bg(ui.colors.accent.alpha(0.07 + 0.06 * ui.highlight("hero")))
+        .bg(tile.alpha(0.07 + 0.06 * ui.highlight("hero")))
         .child(ui.model.mark.hero(hover, 48.));
     let heading = row()
         .gap(px(10.))

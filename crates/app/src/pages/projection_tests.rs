@@ -161,9 +161,11 @@ fn check_runtime(model: &mut AppModel, live: Option<(RoutingMode, bool)>) {
     assert_eq!(s.mode(), runtime_mode);
     let symbol = match s.state {
         State::Running => route(runtime_mode).1,
-        State::Starting | State::Reloading | State::Retrying => Symbol::Breath,
-        State::Stopping | State::Stopped => Symbol::Stopped,
-        State::Offline | State::Connecting | State::Failed(_) => Symbol::Offline,
+        State::Connecting | State::Starting | State::Reloading | State::Stopping => Symbol::Working,
+        State::Retrying => Symbol::Retrying,
+        State::Stopped => Symbol::Stopped,
+        State::Offline => Symbol::Offline,
+        State::Failed(_) => Symbol::Error,
     };
     assert_eq!(Symbol::for_model(model), symbol);
     assert_eq!(model.enabled(Setting::Tun), tun);
