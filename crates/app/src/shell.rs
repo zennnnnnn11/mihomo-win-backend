@@ -9,15 +9,15 @@ use crate::{
     fields::Fields,
     model::{Action, AppModel, DraftChange, Key, Page, Setting},
     motion::{Frame, NOTICE_LIFETIME},
-    pages,
-    squircle::Surface,
-    theme::{BACKGROUND, INK},
+    pages, surface,
+    theme::Palette,
     typography::ui,
 };
+pub(crate) use chrome::TITLE_HEIGHT;
 use chrome::{sidebar, titlebar};
 use gpui::{
     ClipboardItem, Context, Div, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*,
-    px, rgb,
+    px,
 };
 
 pub(crate) struct Meridian {
@@ -58,6 +58,8 @@ impl Meridian {
                 }
             }
         });
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.visible = window.is_visible();
             this.scope(window);
@@ -361,7 +363,9 @@ impl Render for Meridian {
         let small = window.viewport_size().width < px(920.);
         let short = window.viewport_size().height < px(640.);
         let model = &self.model;
+        let colors = Palette::for_window(window, cx);
         let view = Ui {
+            colors,
             wide: window.viewport_size().width >= px(960.),
             fields: &self.fields,
             scroll: &self.scroll,
@@ -370,22 +374,28 @@ impl Render for Meridian {
             short,
             inert: model.drawer(),
         };
+        // Leave the title and navigation on Mica. Keep a neutral tint for
+        // platforms where DWM cannot supply the requested backdrop.
         let backdrop = if model.enabled(Setting::Mica) {
-            rgb(BACKGROUND).alpha(0.86)
+            colors.base.alpha(0.55)
         } else {
-            rgb(BACKGROUND)
+            colors.base
         };
         let step = model.value(Key::Page);
-        let mut body = div().relative().flex_1().w_full().overflow_hidden();
+        let mut body = div()
+            .relative()
+            .flex_1()
+            .w_full()
+            .overflow_hidden()
+            .rounded_tl(px(surface::OVERLAY))
+            .bg(colors.layer)
+            .border_l_1()
+            .border_t_1()
+            .border_color(colors.card_stroke);
         if let Some(page) = model.outgoing {
             let old = Ui {
-                wide: view.wide,
-                fields: &self.fields,
-                scroll: &self.scroll,
-                model,
-                cx,
-                short,
                 inert: true,
+                ..view
             };
             body = body.child(pages::sheet(&old, page, 1. - step, -4. * step, small));
         }
@@ -405,8 +415,8 @@ impl Render for Meridian {
             .font(ui())
             .text_size(px(14.))
             .line_height(px(20.))
-            .text_color(rgb(INK))
-            .child(sidebar(&view, short, small))
+            .text_color(colors.primary)
+            .child(sidebar(&view, small))
             .child(
                 column()
                     .flex_1()
@@ -434,20 +444,28 @@ impl Render for Meridian {
                 }))
             })
             .when_some(model.notice.filter(|v| *v != "已复制"), |root, msg| {
-                root.child(notice(msg))
+                root.child(notice(colors, msg))
             })
     }
 }
 
-fn notice(msg: &'static str) -> Div {
+fn notice(colors: &Palette, msg: &'static str) -> Div {
     row()
         .absolute()
-        .bottom(px(18.))
-        .right(px(25.))
-        .px(px(18.))
-        .h(px(39.))
-        .child(Surface::glass(0.96).layer(12.))
-        .text_size(px(13.))
-        .text_color(rgb(INK))
-        .child(msg)
+        .bottom(px(24.))
+        .right(px(24.))
+        .max_w(px(440.))
+        .px(px(16.))
+        .py(px(12.))
+        .gap(px(12.))
+        .child(surface::flyout(colors))
+        .child(
+            div()
+                .flex_none()
+                .rounded_full()
+                .w(px(3.))
+                .h(px(16.))
+                .bg(colors.accent),
+        )
+        .child(crate::typography::label(msg).min_w_0())
 }

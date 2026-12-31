@@ -110,7 +110,7 @@ impl Fields {
             probe_url: field("留空使用服务默认地址"),
             timeout: field("500 – 30,000 ms"),
             mrs: field("MRS 规则集 · 输入目录 Key"),
-            display: field("显示名称"),
+            display: field("显示名称，例如工作室"),
             slug: field("配置标识 · 留空自动生成"),
             interval: field("分钟 · 留空跟随提供商"),
             port: field("混合端口"),

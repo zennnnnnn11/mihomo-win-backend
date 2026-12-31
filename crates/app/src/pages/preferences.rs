@@ -1,14 +1,13 @@
 use crate::{
     bridge::{ConfigSync, Snapshot, Sniff, State},
     components::{
-        ActionButton, GlassCard, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, field,
-        row, section,
+        ActionButton, PageHeader, SegmentedControl, SettingsCard, SettingsExpander, ToggleSwitch,
+        Ui, column, field, row,
     },
     model::{Action, Form, Group, Page, Setting},
-    theme::{MUTED, RED},
     typography::{label, number},
 };
-use gpui::{Div, div, prelude::*, px, rgb};
+use gpui::{Div, div, prelude::*, px};
 use mihomo_backend::{
     update::{Asset, UpdateStage},
     windows::{FirewallRuleState, StartupApproval},
@@ -19,7 +18,7 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
     let (title, first, second, save) = match kind {
         Form::Mrs => ("MRS 规则集", &f.mrs, None, "更新 MRS"),
         Form::Listener => ("混合端口与绕过列表", &f.port, Some(&f.bypass), "保存端口"),
-        Form::Mtu => ("MTU  ·  留空沿用配置或内核默认值", &f.mtu, None, "保存 MTU"),
+        Form::Mtu => ("MTU", &f.mtu, None, "保存 MTU"),
         Form::Dns => (
             "首选与备用 DNS  ·  仅补充缺失的解析设置",
             &f.primary,
@@ -28,7 +27,7 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
         ),
     };
     let entry = |e: &gpui::Entity<crate::text_field::TextField>| {
-        let input = div().min_w_0().overflow_hidden().h(px(35.));
+        let input = div().min_w_0().overflow_hidden().h(px(32.));
         if ui.inert {
             input.child(number(e.read(ui.cx).text().to_owned(), 13.).truncate())
         } else {
@@ -36,26 +35,34 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
         }
     };
     let inline = kind == Form::Mrs;
-    let mut group = column()
-        .when_else(
-            inline,
-            |el| el.gap(px(6.)),
-            |el| el.px(px(23.)).py(px(18.)).gap(px(10.)).child(label(title)),
-        )
-        .child(
-            row()
-                .gap(px(8.))
-                .child(entry(first).when_else(inline, gpui::Styled::flex_1, |el| {
-                    el.w(px(if kind == Form::Listener { 83. } else { 144. }))
-                        .flex_none()
-                }))
-                .when_some(second, |el, e| el.child(entry(e).flex_1()))
-                .child(ActionButton::Secondary.render(ui, save, Action::Save(kind))),
-        );
+    let inputs = row()
+        .gap(px(8.))
+        .child(match kind {
+            Form::Mrs | Form::Dns => entry(first).flex_1(),
+            Form::Listener => entry(first).w(px(88.)).flex_none(),
+            Form::Mtu => entry(first).w(px(112.)).flex_none(),
+        })
+        .when_some(second, |el, e| el.child(entry(e).flex_1()))
+        .child(ActionButton::Secondary.render(ui, save, Action::Save(kind)));
+    let mut group = if kind == Form::Mtu {
+        column().child(field(ui, title, "留空沿用配置或内核默认值", inputs))
+    } else {
+        column()
+            .gap(px(8.))
+            .when(!inline, |el| el.px(px(20.)).py(px(16.)))
+            .child(label(title))
+            .child(inputs)
+    };
     if (!inline || !first.read(ui.cx).text().is_empty())
         && let Err(msg) = f.validate(kind, ui.cx)
     {
-        group = group.child(div().text_color(rgb(RED)).text_size(px(12.)).child(msg));
+        group = group.child(
+            div()
+                .text_color(ui.colors.critical)
+                .text_size(px(12.))
+                .when(kind == Form::Mtu, |el| el.px(px(20.)).pb(px(12.)))
+                .child(msg),
+        );
     }
     if kind == Form::Listener {
         let current = ui
@@ -68,7 +75,7 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
         group = group.child(
             div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(ui.colors.secondary)
                 .truncate()
                 .child(format!("当前绕过  ·  {current}")),
         );
@@ -77,83 +84,82 @@ fn form(ui: &Ui<'_, '_>, kind: Form) -> Div {
 }
 fn network(ui: &Ui<'_, '_>) -> Div {
     let advanced = ui.model.advanced;
-    let mut rows = vec![
-        super::proxy(ui),
-        ToggleSwitch::render(
-            ui,
-            Setting::Tun,
-            "TUN 虚拟网卡模式",
-            ui.model
-                .snapshot
-                .tun_difference()
-                .unwrap_or("接管终端、桌面应用与 UDP 流量"),
-        ),
-        field(
-            ui,
-            "高级 TUN 设置",
-            format!("{}  ·  路由与 MTU", Group::Stack.label(&ui.model.snapshot)),
-            ActionButton::Ghost.render(
-                ui,
-                if advanced { "收起" } else { "展开" },
-                Action::Advanced,
-            ),
-        ),
-    ];
-    if advanced {
-        rows.extend([
-            field(
-                ui,
-                "协议栈",
-                "TUN Stack",
-                SegmentedControl::render(ui, Group::Stack),
-            ),
-            ToggleSwitch::render(ui, Setting::AutoRoute, "自动路由", "自动为虚拟网卡配置路由"),
-            ToggleSwitch::render(
-                ui,
-                Setting::StrictRoute,
-                "严格路由",
-                "限制绕过虚拟网卡的连接",
-            ),
-            form(ui, Form::Mtu),
-        ]);
-    }
-    rows.push(ToggleSwitch::render(
+    let header = SettingsExpander::header(
         ui,
-        Setting::Sniffer(Sniff::Enable),
-        "域名嗅探",
-        "关闭时沿用配置文件的嗅探策略",
-    ));
-    if ui.model.snapshot.settings.runtime.sniffer.enable {
-        rows.extend(
+        "高级 TUN 设置",
+        format!("{}  ·  路由与 MTU", Group::Stack.label(&ui.model.snapshot)),
+        advanced,
+        Action::Advanced,
+    );
+    let tun = if advanced {
+        SettingsExpander::render(
+            ui,
+            header,
             [
+                field(
+                    ui,
+                    "协议栈",
+                    "TUN Stack",
+                    SegmentedControl::render(ui, Group::Stack),
+                ),
+                ToggleSwitch::render(ui, Setting::AutoRoute, "自动路由", "自动为虚拟网卡配置路由"),
                 ToggleSwitch::render(
                     ui,
-                    Setting::Sniffer(Sniff::Destination),
+                    Setting::StrictRoute,
+                    "严格路由",
+                    "限制绕过虚拟网卡的连接",
+                ),
+                form(ui, Form::Mtu),
+            ],
+        )
+    } else {
+        header
+    };
+    let sniff = |option, title, detail: &'static str| {
+        ToggleSwitch::render(ui, Setting::Sniffer(option), title, detail)
+    };
+    let header = sniff(Sniff::Enable, "域名嗅探", "关闭时沿用配置文件的嗅探策略");
+    let sniffer = if ui.model.snapshot.settings.runtime.sniffer.enable {
+        SettingsExpander::render(
+            ui,
+            header,
+            [
+                sniff(
+                    Sniff::Destination,
                     "覆盖目标地址",
                     "使用嗅探到的域名重新确定连接目标",
                 ),
-                ToggleSwitch::render(
-                    ui,
-                    Setting::Sniffer(Sniff::Mapping),
+                sniff(
+                    Sniff::Mapping,
                     "强制 DNS 映射",
                     "对已有 DNS 映射的连接继续嗅探",
                 ),
-                ToggleSwitch::render(
-                    ui,
-                    Setting::Sniffer(Sniff::PureIp),
-                    "纯 IP 嗅探",
-                    "尝试识别未携带域名的连接",
-                ),
-            ]
-            .map(|row| row.ml(px(18.))),
-        );
-    }
-    rows.extend([
-        ToggleSwitch::render(ui, Setting::Lan, "局域网共享", "允许同一网络下的设备接入"),
-        ToggleSwitch::render(ui, Setting::Ipv6, "IPv6 支持", "允许使用 IPv6 地址连接"),
-        form(ui, Form::Listener),
-    ]);
-    GlassCard::group(rows)
+                sniff(Sniff::PureIp, "纯 IP 嗅探", "尝试识别未携带域名的连接"),
+            ],
+        )
+    } else {
+        header
+    };
+    SettingsCard::stack(
+        ui,
+        [
+            super::proxy(ui),
+            ToggleSwitch::render(
+                ui,
+                Setting::Tun,
+                "TUN 虚拟网卡模式",
+                ui.model
+                    .snapshot
+                    .tun_difference()
+                    .unwrap_or("接管终端、桌面应用与 UDP 流量"),
+            ),
+            tun,
+            sniffer,
+            ToggleSwitch::render(ui, Setting::Lan, "局域网共享", "允许同一网络下的设备接入"),
+            ToggleSwitch::render(ui, Setting::Ipv6, "IPv6 支持", "允许使用 IPv6 地址连接"),
+            form(ui, Form::Listener),
+        ],
+    )
 }
 fn firewall(ui: &Ui<'_, '_>) -> Div {
     let status = ui.model.snapshot.firewall;
@@ -171,19 +177,23 @@ fn firewall(ui: &Ui<'_, '_>) -> Div {
     );
     row()
         .justify_between()
-        .px(px(23.))
+        .px(px(20.))
         .py(px(15.))
         .child(
             column()
                 .gap(px(6.))
                 .child(label("Windows 防火墙放行"))
-                .child(row().child(crate::components::badge(info))),
+                .child(row().child(crate::components::badge(ui, info))),
         )
         .child(
             row()
                 .gap(px(6.))
                 .child(ActionButton::Secondary.render(ui, "配置放行", Action::Firewall(true)))
-                .child(ActionButton::Destructive.render(ui, "移除规则", Action::Firewall(false))),
+                .child(
+                    ActionButton::Destructive
+                        .render(ui, "移除规则", Action::Firewall(false))
+                        .mr(px(-10.)),
+                ),
         )
 }
 fn windows(ui: &Ui<'_, '_>) -> Div {
@@ -231,7 +241,7 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
             SegmentedControl::render(ui, Group::Log),
         ),
     ]);
-    GlassCard::group(rows)
+    SettingsCard::stack(ui, rows)
 }
 fn resolution(ui: &Ui<'_, '_>) -> Div {
     let probe = &ui.model.snapshot.settings.delay_probe;
@@ -239,48 +249,58 @@ fn resolution(ui: &Ui<'_, '_>) -> Div {
         .timeout_ms
         .map_or_else(|| "默认超时".to_owned(), |value| format!("{value} ms"));
     let address = probe.url.as_deref().unwrap_or("默认地址");
-    GlassCard::group([
-        field(
-            ui,
-            "测速地址与超时",
-            format!("{timeout}  ·  {address}"),
-            ActionButton::Secondary.render(ui, "配置", Action::Probe),
-        ),
-        form(ui, Form::Dns),
-        field(
-            ui,
-            "DNS 解析",
-            "查询记录与清理缓存",
-            row()
-                .child(ActionButton::Secondary.render(
-                    ui,
-                    "DNS 诊断",
-                    Action::Inspect(crate::diagnostics::Operation::Dns),
-                ))
-                .child(ActionButton::Ghost.render(ui, "清空 DNS", Action::FlushDns))
-                .child(ActionButton::Ghost.render(ui, "清空 FakeIP", Action::FlushFakeip)),
-        ),
-    ])
+    SettingsCard::stack(
+        ui,
+        [
+            field(
+                ui,
+                "测速地址与超时",
+                format!("{timeout}  ·  {address}"),
+                ActionButton::Secondary.render(ui, "配置", Action::Probe),
+            ),
+            form(ui, Form::Dns),
+            field(
+                ui,
+                "DNS 解析",
+                "查询记录与清理缓存",
+                row()
+                    .child(ActionButton::Secondary.render(
+                        ui,
+                        "DNS 诊断",
+                        Action::Inspect(crate::diagnostics::Operation::Dns),
+                    ))
+                    .child(ActionButton::Ghost.render(ui, "清空 DNS", Action::FlushDns))
+                    .child(
+                        ActionButton::Ghost
+                            .render(ui, "清空 FakeIP", Action::FlushFakeip)
+                            .mr(px(-10.)),
+                    ),
+            ),
+        ],
+    )
 }
 fn appearance(ui: &Ui<'_, '_>) -> Div {
-    GlassCard::group([
-        ToggleSwitch::render(
-            ui,
-            Setting::Mica,
-            "Mica 半透明窗口",
-            "让桌面壁纸的色调融入窗口背景",
-        ),
-        ToggleSwitch::render(
-            ui,
-            Setting::Motion,
-            "界面动画",
-            if ui.model.system_motion {
-                "平滑切换页面、选项与进度条"
-            } else {
-                "Windows 已关闭动画，所有更改将立即显示"
-            },
-        ),
-    ])
+    SettingsCard::stack(
+        ui,
+        [
+            ToggleSwitch::render(
+                ui,
+                Setting::Mica,
+                "Mica 半透明窗口",
+                "让桌面壁纸的色调融入窗口背景",
+            ),
+            ToggleSwitch::render(
+                ui,
+                Setting::Motion,
+                "界面动画",
+                if ui.model.system_motion {
+                    "平滑切换页面、选项与进度条"
+                } else {
+                    "Windows 已关闭动画，所有更改将立即显示"
+                },
+            ),
+        ],
+    )
 }
 fn update(s: &Snapshot) -> String {
     let Some(p) = &s.update else {
@@ -345,10 +365,11 @@ fn core(ui: &Ui<'_, '_>) -> Div {
         } else {
             "服务能力未知，请刷新状态"
         };
-        return GlassCard::group([service, field(ui, "内核与数据库", hint, div())]);
+        return SettingsCard::stack(ui, [service, field(ui, "内核与数据库", hint, div())]);
     };
     let mut controls = column()
-        .p(px(22.))
+        .px(px(20.))
+        .py(px(16.))
         .gap(px(12.))
         .child(label("选择要更新的资产"));
     let buttons = [
@@ -379,33 +400,34 @@ fn core(ui: &Ui<'_, '_>) -> Div {
     {
         controls = controls.child(form(ui, Form::Mrs));
     }
-    GlassCard::group([
-        service,
-        field(
-            ui,
-            "更新状态",
-            update(s),
-            ActionButton::Secondary.render(ui, "刷新进度", Action::UpdateStatus),
-        ),
-        controls,
-    ])
+    SettingsCard::stack(
+        ui,
+        [
+            service,
+            field(
+                ui,
+                "更新状态",
+                update(s),
+                ActionButton::Secondary.render(ui, "刷新进度", Action::UpdateStatus),
+            ),
+            controls,
+        ],
+    )
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
-    let s = &ui.model.snapshot;
-    let description = match s.sync {
-        ConfigSync::Pending => "有更改待应用。下方显示已保存的设置，可直接改回。",
-        ConfigSync::Unknown => "无法核对已保存的配置，请检查配置文件后刷新。",
-        ConfigSync::Current if ui.model.preview => "预览模式使用示例数据，不会写入系统设置。",
-        ConfigSync::Current => "调整网络接管、Windows 集成与窗口外观。",
-    };
+    let description = super::sync_banner(ui).unwrap_or_else(|| {
+        div().child(if ui.model.preview {
+            "预览模式使用示例数据，不会写入系统设置。"
+        } else {
+            "调整网络接管、Windows 集成与窗口外观。"
+        })
+    });
     column()
         .child(PageHeader::with_actions(
             ui,
             Page::Preferences,
             description,
-            row().when_some(super::sync_action(s.sync), |el, (label, action)| {
-                el.child(ActionButton::Secondary.render(ui, label, action))
-            }),
+            div(),
         ))
         .children(
             [
@@ -416,13 +438,6 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
                 ("内核与资产", core(ui)),
             ]
             .into_iter()
-            .map(|(name, card)| {
-                column()
-                    .flex_none()
-                    .mb(px(26.))
-                    .gap(px(11.))
-                    .child(section(name))
-                    .child(card)
-            }),
+            .map(|(name, cards)| SettingsCard::section(name, cards).mb(px(24.))),
         )
 }

@@ -16,6 +16,18 @@ use gpui::{
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
+// Exercise both brush sets on one hidden HWND without changing the host theme.
+pub(crate) struct Appearance(pub(crate) gpui::WindowAppearance);
+impl gpui::Global for Appearance {}
+
+fn nav_center(page: Page, height: gpui::Pixels) -> f32 {
+    if page == Page::Preferences {
+        f32::from(height) - 154.
+    } else {
+        74. + 40. * f32::from(page as u8)
+    }
+}
+
 fn click(window: &mut Window, cx: &mut App, x: f32, y: f32) {
     let position = point(px(x), px(y));
     window.simulate_mouse_move(position, cx);
@@ -61,12 +73,7 @@ async fn review(
     })?;
     for page in Page::ALL {
         raw.update(cx, |_, window, cx| {
-            let y = if compact {
-                91. + 40. * f32::from(page as u8)
-            } else {
-                116. + 46. * f32::from(page as u8)
-            };
-            click(window, cx, 90., y);
+            click(window, cx, 90., nav_center(page, viewport.height));
             window.draw(cx).clear(cx);
         })?;
         handle.update(cx, |view, _, _| {
@@ -125,6 +132,10 @@ fn review_sync(
         original
     })?;
     capture(handle, &format!("{page:?}Pending"), cx)?;
+    handle.update(cx, |view, _, _| {
+        view.model.snapshot.sync = ConfigSync::Unknown;
+    })?;
+    capture(handle, &format!("{page:?}Unknown"), cx)?;
     if page == Page::Overview {
         for (title, state) in [
             ("Retry", State::Retrying),
@@ -157,27 +168,28 @@ async fn review_preferences(
         click(
             w,
             cx,
-            if compact { 688. } else { 972. },
-            if compact { 334. } else { 410. },
+            if compact { 708. } else { 1014. },
+            if compact { 332. } else { 379. },
         );
     })?;
     handle.update(cx, |view, _, _| assert!(view.model.advanced))?;
-    capture(handle, "Advanced", cx)?;
-    handle.update(cx, |view, _, _| {
-        let mut s = view.model.snapshot.clone();
-        s.settings.runtime.sniffer.enable = true;
-        view.model.receive(s);
-    })?;
+    let windows_y = if compact { 1190. } else { 1310. };
     for (name, wide_y, compact_y) in [
-        ("Sniffer", 630., 550.),
-        ("Listener", 920., 820.),
-        ("DnsTools", 1260., 1105.),
-        ("Windows", 1630., 1420.),
-        ("Appearance", 2070., 1805.),
+        ("Advanced", 0., 164.),
+        ("Sniffer", 642., 564.),
+        ("Listener", 870., 768.),
+        ("DnsTools", 1014., 912.),
+        ("Windows", windows_y, windows_y),
+        ("Appearance", 1570., 1500.),
         ("Core", 3200., 3200.),
     ] {
         let y = if compact { compact_y } else { wide_y };
         handle.update(cx, |view, _, cx| {
+            if matches!(name, "Sniffer" | "Listener") {
+                let mut s = view.model.snapshot.clone();
+                s.settings.runtime.sniffer.enable = name == "Sniffer";
+                view.model.receive(s);
+            }
             assert!(view.scroll.preferences.handle().max_offset().y > px(800.));
             view.scroll
                 .preferences
@@ -201,7 +213,7 @@ async fn review_preferences(
         view.scroll
             .preferences
             .handle()
-            .set_offset(point(px(0.), px(if compact { -1420. } else { -1630. })));
+            .set_offset(point(px(0.), px(-windows_y)));
         view.activate(Action::Drawer(true), w, cx);
         view.model.notice = None;
         assert!(view.model.drawer());
@@ -212,7 +224,6 @@ async fn review_preferences(
     handle.update(cx, |view, w, cx| {
         assert!(!view.model.drawer());
         assert_eq!(view.model.page, Page::Preferences);
-        view.model.snapshot.settings.runtime.sniffer.enable = false;
         view.activate(Action::Advanced, w, cx);
         view.scroll
             .preferences
@@ -334,30 +345,89 @@ fn capture(
     page: &str,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use gpui::WindowAppearance::{Dark, Light};
+    for (appearance, suffix) in [(Light, ""), (Dark, "Dark")] {
+        handle.update(cx, |_, _, cx| {
+            cx.set_global(Appearance(appearance));
+            cx.notify();
+        })?;
+        capture_frame(handle, &format!("{page}{suffix}"), cx)?;
+    }
+    handle.update(cx, |_, _, cx| {
+        cx.remove_global::<Appearance>();
+        cx.notify();
+    })?;
+    Ok(())
+}
+
+fn capture_frame(
+    handle: WindowHandle<Meridian>,
+    page: &str,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
     let raw = AnyWindowHandle::from(handle);
     let image = raw.update(cx, |_, window, cx| {
         window.draw(cx).clear(cx);
         window.render_to_image()
     })??;
-    // Check both graphite content and a neutral light surface before DWM composition.
-    assert!(
-        image
-            .pixels()
-            .any(|p| p[0] < 60 && p[1] < 60 && p[2] < 65 && p[3] == 255)
-    );
-    assert!(
-        image
-            .pixels()
-            .any(|p| p[0] > 245 && p[1] > 245 && p[2] > 245)
-    );
-    assert!(
-        !image
-            .pixels()
-            .any(|p| p[2] > 130 && p[0] < 80 && p[3] == 255)
-    );
+    let (mica, drawer, dark, center, scale) = handle.update(cx, |view, w, cx| {
+        (
+            view.model.enabled(Setting::Mica),
+            view.model.drawer(),
+            crate::theme::Palette::for_window(w, cx).dark,
+            nav_center(view.model.page, w.viewport_size().height),
+            w.scale_factor(),
+        )
+    })?;
     let sample = image.get_pixel(8, 8);
-    let mica = handle.update(cx, |view, _, _| view.model.enabled(Setting::Mica))?;
     assert_eq!(sample[3] < 255, mica, "{page} RGBA {sample:?}");
+    let accent = if dark {
+        [96_u8, 205, 255]
+    } else {
+        [0, 95, 184]
+    };
+    let is_accent = |pixel: &image::Rgba<u8>| {
+        pixel[3] == 255
+            && accent
+                .iter()
+                .enumerate()
+                .all(|(i, c)| c.abs_diff(pixel[i]) <= 2)
+    };
+    // Probe the centerline inside the 3 × 16 selection pill, excluding
+    // rounded ends. Neither the brand mark nor progress bar can satisfy it.
+    if !drawer {
+        let x = u32::from(px(9.5 * scale));
+        for offset in [-5., 0., 5.] {
+            let y = u32::from(px((center + offset) * scale));
+            assert!(
+                is_accent(image.get_pixel(x, y)),
+                "{page} missing indicator at {x},{y}"
+            );
+        }
+        if !mica {
+            let base = if dark { 32 } else { 243 };
+            assert!(sample[0].abs_diff(base) <= 1, "{page} base {sample:?}");
+        }
+    }
+    if page.starts_with("Loopback") {
+        // The focused search field spans over 350 logical pixels. The
+        // switches below it cannot produce such a wide accent underline.
+        let width = usize::from(px(340. * scale));
+        assert!(
+            image
+                .rows()
+                .any(|row| row.filter(|p| is_accent(p)).count() >= width),
+            "missing focused TextBox underline"
+        );
+    }
+    assert!(
+        image.pixels().any(|p| if dark {
+            p[0] > 220 && p[1] > 220 && p[2] > 220
+        } else {
+            p[0] < 80 && p[1] < 80 && p[2] < 80
+        }),
+        "{page} missing foreground"
+    );
     if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
         let width = image.width();
         image.save(PathBuf::from(dir).join(format!("{page}-{width}.png")))?;

@@ -3,13 +3,12 @@ use crate::{
         State,
         providers::{Job, Kind, List},
     },
-    components::{ActionButton as Button, GlassCard, PageHeader, Ui, column, divider, row},
+    components::{ActionButton as Button, PageHeader, Ui, column, row},
     format::updated,
     model::{Action, Page},
-    theme::{GRAPHITE, MUTED, RED},
-    typography::{label, medium, number},
+    typography::{body_strong, label, number},
 };
-use gpui::{Div, div, prelude::*, px, rgb};
+use gpui::{Div, div, prelude::*, px};
 
 fn empty<T>(list: &List<T>, hint: &'static str) -> &'static str {
     match list {
@@ -29,7 +28,7 @@ pub(super) fn actions(ui: &Ui<'_, '_>) -> Div {
                 .render(ui, "代理集合", Action::Providers)
                 .when(n > 0, |el| {
                     el.gap(px(7.))
-                        .child(number(n.to_string(), 12.).text_color(rgb(MUTED)))
+                        .child(number(n.to_string(), 12.).text_color(ui.colors.secondary))
                 }),
         )
 }
@@ -48,27 +47,18 @@ fn tools(ui: &Ui<'_, '_>, kind: Kind, i: usize) -> Div {
         .flex_none()
         .when(busy, |el| el.child(ui.model.mark.indicator()))
         .when(kind == Kind::Proxies, |el| {
-            el.child(
-                Button::Ghost
-                    .render_in(ui, i, "测速", Action::Maintain(Job::Health(i)))
-                    .min_w(px(52.))
-                    .px(px(8.)),
-            )
+            el.child(Button::Ghost.render_in(ui, i, "测速", Action::Maintain(Job::Health(i))))
         })
-        .child(
-            Button::Secondary
-                .render_in(ui, i, "刷新", Action::Maintain(Job::Refresh(kind, Some(i))))
-                .min_w(px(62.))
-                .px(px(12.)),
-        )
+        .child(Button::Secondary.render_in(
+            ui,
+            i,
+            "刷新",
+            Action::Maintain(Job::Refresh(kind, Some(i))),
+        ))
 }
 
 fn title(name: &str) -> Div {
-    div()
-        .text_size(px(15.))
-        .font(medium())
-        .truncate()
-        .child(name.to_owned())
+    body_strong(name.to_owned()).min_w_0().truncate()
 }
 
 fn format_label(format: Option<&str>) -> String {
@@ -97,6 +87,10 @@ fn rule(ui: &Ui<'_, '_>, i: usize) -> Div {
         item.behavior.to_ascii_lowercase()
     );
     column()
+        .relative()
+        .px(px(20.))
+        .pb(px(4.))
+        .child(crate::surface::card(ui.colors).bottom(px(4.)))
         .child(
             row()
                 .flex_1()
@@ -106,17 +100,13 @@ fn rule(ui: &Ui<'_, '_>, i: usize) -> Div {
                         .min_w_0()
                         .flex_1()
                         .gap(px(6.))
-                        .child(
-                            row().gap(px(12.)).child(title(&item.name)).child(
-                                number(format!("{} 条规则", item.rule_count), 13.)
-                                    .flex_none()
-                                    .text_color(rgb(GRAPHITE)),
-                            ),
-                        )
+                        .child(row().gap(px(12.)).child(title(&item.name)).child(
+                            crate::components::badge(ui, format!("{} 条规则", item.rule_count)),
+                        ))
                         .child(
                             row()
                                 .gap(px(18.))
-                                .text_color(rgb(MUTED))
+                                .text_color(ui.colors.secondary)
                                 .child(number(info, 12.).truncate())
                                 .child(
                                     number(updated(item.updated_at.as_deref()), 12.).flex_none(),
@@ -125,7 +115,6 @@ fn rule(ui: &Ui<'_, '_>, i: usize) -> Div {
                 )
                 .child(tools(ui, Kind::Rules, i)),
         )
-        .when(i + 1 < list.items().len(), |el| el.child(divider()))
 }
 
 pub(super) fn rules(ui: &Ui<'_, '_>, switch: Div) -> Div {
@@ -145,22 +134,15 @@ pub(super) fn rules(ui: &Ui<'_, '_>, switch: Div) -> Div {
     if !running {
         return page.child(super::stopped(ui));
     }
-    page.child(
-        GlassCard::panel()
-            .flex_1()
-            .min_h_0()
-            .px(px(22.))
-            .py(px(6.))
-            .child(super::table(
-                ui,
-                &ui.scroll.providers,
-                "rule-providers".into(),
-                n,
-                86.,
-                empty(list, "当前配置没有规则集"),
-                rule,
-            )),
-    )
+    page.child(super::table(
+        ui,
+        &ui.scroll.providers,
+        "rule-providers".into(),
+        n,
+        if ui.short { 72. } else { 80. },
+        empty(list, "当前配置没有规则集"),
+        rule,
+    ))
 }
 
 fn proxy(ui: &Ui<'_, '_>, i: usize) -> Div {
@@ -169,7 +151,15 @@ fn proxy(ui: &Ui<'_, '_>, i: usize) -> Div {
         return div();
     };
     column()
-        .gap(px(9.))
+        .gap(px(8.))
+        .px(px(16.))
+        .py(px(12.))
+        .relative()
+        .child(
+            crate::surface::card(ui.colors)
+                .bg(ui.colors.subtle_hover)
+                .bottom(px(4.)),
+        )
         .child(
             row()
                 .flex_1()
@@ -189,22 +179,22 @@ fn proxy(ui: &Ui<'_, '_>, i: usize) -> Div {
                                 ),
                                 13.,
                             )
-                            .text_color(rgb(GRAPHITE))
+                            .text_color(ui.colors.secondary)
                             .truncate(),
                         )
                         .child(
-                            number(updated(item.updated_at.as_deref()), 12.).text_color(rgb(MUTED)),
+                            number(updated(item.updated_at.as_deref()), 12.)
+                                .text_color(ui.colors.secondary),
                         ),
                 )
                 .child(tools(ui, Kind::Proxies, i)),
         )
         .when_some(item.usage, |el, u| {
             el.child(
-                super::profiles::quota(u.upload.saturating_add(u.download), u.total, u.expire)
+                super::profiles::quota(ui, u.upload.saturating_add(u.download), u.total, u.expire)
                     .mb(px(8.)),
             )
         })
-        .when(i + 1 < list.items().len(), |el| el.child(divider()))
 }
 
 pub(super) fn proxies(ui: &Ui<'_, '_>) -> Div {
@@ -220,11 +210,11 @@ pub(super) fn proxies(ui: &Ui<'_, '_>) -> Div {
             row()
                 .justify_between()
                 .child(
-                    number(format!("来自当前配置  ·  {n} 个集合"), 13.).text_color(rgb(GRAPHITE)),
+                    number(format!("来自当前配置  ·  {n} 个集合"), 13.)
+                        .text_color(ui.colors.secondary),
                 )
                 .when(n > 0, |el| el.child(update_all(ui, Kind::Proxies))),
         )
-        .child(divider())
         .child(super::table(
             ui,
             &ui.scroll.form,
@@ -244,10 +234,10 @@ pub(super) fn probe(ui: &Ui<'_, '_>) -> Div {
         .min_h_0()
         .flex_1()
         .map(|el| ui.scroll.form.panel(ui, el, crate::scroll::Axis::Vertical))
-        .gap(px(12.))
+        .gap(px(8.))
         .child(
             div()
-                .text_color(rgb(GRAPHITE))
+                .text_color(ui.colors.secondary)
                 .text_size(px(13.))
                 .child("应用于单节点与策略组测速。留空的项目沿用服务默认值。"),
         )
@@ -256,28 +246,23 @@ pub(super) fn probe(ui: &Ui<'_, '_>) -> Div {
         .child(label("超时（毫秒）").mt(px(12.)))
         .child(ui.fields.timeout.clone())
         .when_some(error, |el, msg| {
-            el.child(div().text_size(px(13.)).text_color(rgb(RED)).child(msg))
+            el.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(ui.colors.critical)
+                    .child(msg),
+            )
         });
-    super::panel(ui, 460., "测速设置")
-        .child(form)
-        .child(divider())
-        .child(
-            row()
-                .justify_between()
-                .child(Button::Ghost.render(ui, "恢复默认", Action::ResetProbe))
-                .child(
-                    Button::Primary
-                        .render(
-                            &Ui {
-                                inert: disabled,
-                                ..*ui
-                            },
-                            "保存更改",
-                            Action::SaveProbe,
-                        )
-                        .when(disabled, |el| el.opacity(0.4)),
-                ),
-        )
+    super::panel(ui, 460., "测速设置").child(form).child(
+        super::footer(ui)
+            .justify_between()
+            .child(
+                Button::Ghost
+                    .render(ui, "恢复默认", Action::ResetProbe)
+                    .ml(px(-10.)),
+            )
+            .child(Button::Primary.enabled(ui, "保存更改", Action::SaveProbe, !disabled)),
+    )
 }
 
 #[cfg(test)]

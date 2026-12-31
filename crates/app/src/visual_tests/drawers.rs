@@ -206,7 +206,7 @@ pub(super) fn review_profiles(
         capture(handle, "ImportScrolled", cx)?;
     }
     raw.update(cx, |_, w, cx| {
-        click(w, cx, f32::from(w.viewport_size().width) - 80., 92.);
+        click(w, cx, f32::from(w.viewport_size().width) - 120., 92.);
     })?;
     handle.update(cx, |view, _, _| assert!(view.model.drawer()))?;
     raw.update(cx, |_, w, cx| click(w, cx, 90., 180.))?;
@@ -326,7 +326,17 @@ pub(super) fn providers(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Ch
     })?;
     capture(handle, "ProbeInvalid", cx)?;
     raw.update(cx, |_, w, cx| {
-        click(w, cx, 75., 165.);
+        let inset = if w.viewport_size().height < px(640.) {
+            44.
+        } else {
+            62.
+        };
+        click(
+            w,
+            cx,
+            f32::from(w.viewport_size().width) - inset,
+            crate::shell::TITLE_HEIGHT + inset,
+        );
         w.draw(cx).clear(cx);
     })?;
     handle.update(cx, |view, _, cx| {

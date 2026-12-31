@@ -1,5 +1,5 @@
 //! One time sample and at most one frame request per render, regardless of track count.
-use gpui::{SpringConfig, SpringState, Window};
+use gpui::Window;
 use std::time::{Duration, Instant};
 
 /// One-shot text feedback, independent of the animation clock.
@@ -14,51 +14,25 @@ pub(crate) enum Pace {
     Ambient,
 }
 
-const SPRING: SpringConfig = SpringConfig::new(64., 16., 1.);
-const INITIAL: SpringState = SpringState {
-    position: 0.,
-    velocity: 0.,
-};
-
 impl Pace {
     fn duration(self) -> Duration {
         Duration::from_millis(match self {
-            Self::Micro => 180,
-            Self::Scroll | Self::Control => 280,
-            Self::Page => 360,
-            Self::Ambient => 480,
+            Self::Micro => 83,
+            Self::Scroll | Self::Control => 167,
+            Self::Page | Self::Ambient => 250,
         })
     }
 
-    // Sample position and normalized velocity together. Only sliding controls
-    // use speed for deformation, other curves affect position alone.
-    fn sample(self, elapsed: Duration) -> SpringState {
+    fn sample(self, elapsed: Duration, exiting: bool) -> f32 {
         let t = (elapsed.as_secs_f32() / self.duration().as_secs_f32()).min(1.);
-        if t >= 1. {
-            return SpringState {
-                position: 1.,
-                velocity: 0.,
-            };
-        }
-        let position = match self {
-            Self::Scroll => 1. - (1. - t).powi(4),
-            Self::Control => {
-                // Critical damping in normalized time. Normalize the residual so
-                // the endpoint is exact, even on a low refresh rate display.
-                let sample = SPRING.step(INITIAL, 1., t);
-                let end = SPRING.step(INITIAL, 1., 1.).position;
-                return SpringState {
-                    position: sample.position / end,
-                    velocity: sample.velocity / end,
-                };
-            }
-            Self::Page => t * t * t * (10. + t * (-15. + 6. * t)),
-            Self::Micro | Self::Ambient => 1. - (1. - t).powi(5),
+        // WinUI cubic-bezier(0,0,0,1) has x = u³. Its time reversal
+        // cubic-bezier(1,0,1,1) accelerates departing feedback.
+        let u = if exiting {
+            1. - (1. - t).cbrt()
+        } else {
+            t.cbrt()
         };
-        SpringState {
-            position,
-            velocity: 0.,
-        }
+        u * u * (3. - 2. * u)
     }
 }
 
@@ -67,7 +41,6 @@ pub(crate) struct Track {
     from: f32,
     goal: f32,
     start: Option<Instant>,
-    stretch: f32,
 }
 
 impl Track {
@@ -77,7 +50,6 @@ impl Track {
             from: value,
             goal: value,
             start: None,
-            stretch: 0.,
         }
     }
 
@@ -85,10 +57,10 @@ impl Track {
         let Some(start) = self.start else {
             return self.goal;
         };
-        let t = self
-            .pace
-            .sample(now.saturating_duration_since(start))
-            .position;
+        let t = self.pace.sample(
+            now.saturating_duration_since(start),
+            matches!(self.pace, Pace::Micro) && self.goal < self.from,
+        );
         self.from + (self.goal - self.from) * t
     }
 
@@ -105,12 +77,7 @@ impl Track {
         self.start.is_none() && self.goal.abs() <= f32::EPSILON
     }
 
-    pub(crate) fn stretch(&self) -> f32 {
-        self.stretch
-    }
-
     pub(crate) fn read(&mut self, frame: &mut Frame) -> f32 {
-        self.stretch = 0.;
         let Some(start) = self.start else {
             return self.goal;
         };
@@ -120,13 +87,7 @@ impl Track {
             return self.goal;
         }
         frame.active = true;
-        let delta = self.goal - self.from;
-        let sample = self.pace.sample(elapsed);
-        if matches!(self.pace, Pace::Control) {
-            let speed = (sample.velocity * delta).abs();
-            self.stretch = 0.055 * (speed / 4.).tanh();
-        }
-        self.from + delta * sample.position
+        self.at(frame.now)
     }
 }
 
@@ -171,14 +132,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stretch_follows_control_speed_and_stops_exactly() {
-        let now = Instant::now();
-        let mut track = Track::new(Pace::Control, 0.);
-        track.to(1., now);
-        for ms in [0, 40, 280] {
-            track.read(&mut Frame::at(now + Duration::from_millis(ms), false));
-            assert_eq!(track.stretch() > 0., ms == 40);
-            assert!(track.stretch() <= 0.055);
+    fn fluent_curves_are_time_reversals() {
+        let pace = Pace::Control;
+        let dt = pace.duration() / 8;
+        assert!((pace.sample(dt, false) - 0.5).abs() < 1e-6);
+        for ms in 0..=167 {
+            let elapsed = Duration::from_millis(ms);
+            let sum = pace.sample(elapsed, true)
+                + pace.sample(pace.duration().saturating_sub(elapsed), false);
+            assert!((sum - 1.).abs() < 1e-5);
         }
     }
 

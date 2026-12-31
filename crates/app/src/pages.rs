@@ -27,17 +27,17 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     div()
         .absolute()
         .inset_0()
-        .bg(gpui::rgba(crate::theme::SCRIM))
+        .bg(gpui::rgba(crate::theme::SMOKE))
         .flex()
         .justify_end()
         .p(ui.fit(22., 12.))
-        .pt(px(48.) + ui.fit(22., 12.))
+        .pt(px(crate::shell::TITLE_HEIGHT) + ui.fit(22., 12.))
         .child(
             div()
                 .id("dismiss-sheet")
                 .absolute()
                 .inset_0()
-                .top(px(48.))
+                .top(px(crate::shell::TITLE_HEIGHT))
                 .occlude()
                 .on_click(ui.cx.listener(|this, _, window, cx| {
                     this.activate(Action::Drawer(false), window, cx);
@@ -53,24 +53,45 @@ fn panel(ui: &Ui<'_, '_>, width: f32, title: impl Into<gpui::SharedString>) -> D
         .occlude()
         .w(px(width))
         .h_full()
-        .p(ui.fit(26., 18.))
-        .gap(ui.fit(16., 9.))
-        .child(crate::squircle::Surface::glass(1.).layer(22.))
+        .p(ui.fit(24., 16.))
+        .gap(ui.fit(16., 12.))
+        .child(crate::surface::flyout(ui.colors))
         .child(
-            crate::typography::display(title, 26.)
-                .truncate()
-                .flex_none(),
+            row()
+                .flex_none()
+                .gap(px(12.))
+                .child(
+                    crate::typography::subtitle(title)
+                        .min_w_0()
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(crate::components::close_button(
+                    ui,
+                    "drawer-close",
+                    usize::MAX,
+                    "关闭",
+                    Action::Drawer(false),
+                )),
         )
 }
 
 use crate::{
     bridge::{ConfigSync, Snapshot, State},
-    components::{ActionButton, GlassCard, ToggleSwitch, Ui, column, field, row},
+    components::{ActionButton, Card, InfoBar, ToggleSwitch, Ui, column, field, row},
     model::{Action, Page, Setting},
-    theme::MUTED,
 };
-use gpui::{Div, Stateful, div, prelude::*, px, rgb};
+use gpui::{Div, Stateful, div, prelude::*, px};
 use mihomo_backend::{lifecycle::CoreFailure, windows::ProxyOwnership};
+
+fn footer(ui: &Ui<'_, '_>) -> Div {
+    row()
+        .flex_none()
+        .border_t_1()
+        .border_color(ui.colors.divider)
+        .pt(ui.fit(16., 12.))
+        .gap(px(8.))
+}
 
 fn proxy_label(s: &Snapshot) -> &'static str {
     match s.ownership() {
@@ -176,6 +197,21 @@ fn sync_action(sync: ConfigSync) -> Option<(&'static str, Action)> {
     }
 }
 
+fn sync_banner(ui: &Ui<'_, '_>) -> Option<Div> {
+    let sync = ui.model.snapshot.sync;
+    let (kind, message) = match sync {
+        ConfigSync::Current => return None,
+        ConfigSync::Pending => (InfoBar::Caution, "设置已保存，应用更改后生效。"),
+        ConfigSync::Unknown => (InfoBar::Information, "无法核对运行配置，请刷新状态。"),
+    };
+    let (text, action) = sync_action(sync)?;
+    Some(kind.with_actions(
+        ui,
+        message,
+        ActionButton::Secondary.render(ui, text, action),
+    ))
+}
+
 fn core_action(s: &Snapshot) -> (&'static str, Action) {
     let start = |label| {
         if s.profiles == Some(0) {
@@ -250,11 +286,15 @@ fn core_hint(state: State) -> &'static str {
 
 fn stopped(ui: &Ui<'_, '_>) -> Div {
     let state = ui.model.snapshot.state;
-    GlassCard::panel()
+    Card::panel(ui)
         .p(px(26.))
         .gap(px(14.))
-        .child(crate::typography::display(state.title(), 23.))
-        .child(div().text_color(rgb(MUTED)).child(core_hint(state)))
+        .child(crate::typography::subtitle(state.title()))
+        .child(
+            div()
+                .text_color(ui.colors.secondary)
+                .child(core_hint(state)),
+        )
         .child(core_buttons(ui))
 }
 
@@ -274,14 +314,16 @@ fn table(
             .flex_1()
             .items_center()
             .justify_center()
-            .text_color(rgb(MUTED))
+            .text_color(ui.colors.secondary)
             .child(empty);
     }
+    let colors = ui.colors;
     let (wide, short, inert) = (ui.wide, ui.short, ui.inert);
     let rows = ui
         .cx
         .processor(move |view, range: std::ops::Range<usize>, _, cx| {
             let ui = Ui {
+                colors,
                 wide,
                 short,
                 inert,
@@ -304,6 +346,6 @@ fn search(ui: &Ui<'_, '_>, field: &gpui::Entity<crate::text_field::TextField>) -
     div()
         .flex_1()
         .min_w_0()
-        .h(px(35.))
+        .h(px(32.))
         .when(!ui.inert, |el| el.child(field.clone()))
 }

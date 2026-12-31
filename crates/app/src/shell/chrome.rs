@@ -1,175 +1,170 @@
 use crate::{
-    components::{StatusPill, Ui, column, row, section},
+    components::{StatusPill, Ui, caption_label, column, progress, row},
     icons,
-    model::{Action, AppModel, Key, Page},
-    squircle::Surface,
-    theme::{GRAPHITE, INK, LINE, MUTED, RED, mix},
-    typography::{display, label, number},
+    model::{Action, Key, Page},
+    surface::CONTROL,
+    theme::{CLOSE, mix},
+    typography::{body_strong, label, number, subtitle},
 };
-use gpui::{Div, WindowControlArea, div, prelude::*, px, relative, rgb, rgba};
+use gpui::{Bounds, Div, WindowControlArea, canvas, div, fill, point, prelude::*, px, rgb, size};
+
+pub(crate) const TITLE_HEIGHT: f32 = 48.;
+const ITEM_HEIGHT: f32 = 36.;
+const PITCH: f32 = 40.;
+
 fn brand(ui: &Ui<'_, '_>) -> Div {
     row()
-        .gap(px(8.))
-        .pl(px(5.))
+        .h(px(TITLE_HEIGHT))
+        .flex_none()
+        .gap(px(4.))
         .child(
             ui.button("brand", "Meridian", Action::Pulse)
-                .size(px(38.))
-                .child(
-                    ui.model
-                        .mark
-                        .logo(ui.model.value(Key::Hover("brand", usize::MAX))),
-                ),
+                .size(px(36.))
+                .child(ui.model.mark.logo(ui.highlight("brand"))),
         )
         .child(
-            display("Meridian", 22.)
+            body_strong("Meridian")
                 .flex_1()
                 .window_control_area(WindowControlArea::Drag),
         )
 }
 
-fn badge(ui: &Ui<'_, '_>, page: Page) -> Option<Div> {
-    let count = match page {
-        Page::Proxies if !ui.model.snapshot.nodes.entries.is_empty() => {
-            ui.model.snapshot.nodes.entries.len()
-        }
-        Page::Rules if !ui.model.snapshot.rules.is_empty() => ui.model.snapshot.rules.len(),
-        Page::Profiles => ui.model.snapshot.profiles?,
+fn count(ui: &Ui<'_, '_>, page: Page) -> Option<Div> {
+    let s = &ui.model.snapshot;
+    let n = match page {
+        Page::Proxies if !s.nodes.entries.is_empty() => s.nodes.entries.len(),
+        Page::Rules if !s.rules.is_empty() => s.rules.len(),
+        Page::Profiles => s.profiles?,
         _ => return None,
     };
-    Some(
-        row()
-            .relative()
-            .justify_center()
-            .min_w(px(24.))
-            .h(px(20.))
-            .px(px(4.))
-            .child(Surface::flat(rgb(INK).alpha(0.038)).layer(6.))
-            .child(number(count.to_string(), 12.).text_color(rgb(MUTED))),
-    )
+    Some(number(n.to_string(), 12.).text_color(ui.colors.secondary))
 }
 
-fn navigation(ui: &Ui<'_, '_>, short: bool) -> Div {
-    let pitch = if short { 40. } else { 46. };
-    let position = pitch * ui.model.value(Key::Navigation);
-    column()
-        .flex_none()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .top(px(position))
-                .left_0()
-                .w_full()
-                .h(px(pitch - 3.))
-                .child(Surface::glass(0.84).layer(13.)),
-        )
-        .children(Page::ALL.map(|page| {
-            let active = ui.model.page == page;
-            let action = Action::Navigate(page);
-            let hover = ui.highlight(page.title());
-            ui.button(page.title(), page.title(), action)
-                .relative()
-                .aria_selected(active)
-                .justify_start()
-                .gap(px(13.))
-                .px(px(13.))
-                .h(px(pitch - 3.))
-                .mb(px(3.))
-                .child(Surface::flat(rgb(INK).alpha(hover * 0.075)).layer(13.))
-                .child(icons::nav(
-                    page,
-                    if active {
-                        rgb(INK)
-                    } else {
-                        mix(MUTED, INK, hover)
-                    },
-                ))
-                .child(label(page.title()).flex_1().text_color(rgb(if active {
-                    INK
-                } else {
-                    GRAPHITE
-                })))
-                .children(badge(ui, page))
-        }))
-}
-
-fn quota(model: &AppModel) -> Div {
-    let mut amount = row().items_baseline().gap(px(6.));
-    if let Some(u) = model.snapshot.usage {
-        let used = u.upload.saturating_add(u.download);
-        let (value, total) = crate::format::quota(used, u.total);
-        let large = value.len() + total.len() > 12;
-        amount = amount
-            .child(display(value, if large { 20. } else { 25. }))
-            .child(
-                number(format!("/ {total}"), if large { 11. } else { 12. }).text_color(rgb(MUTED)),
-            );
+fn item(ui: &Ui<'_, '_>, page: Page) -> impl IntoElement {
+    let p = ui.colors;
+    let active = ui.model.page == page;
+    let id = page.title();
+    let hover = ui.model.value(Key::Hover(id, usize::MAX));
+    let press = ui.model.value(Key::Press(id, usize::MAX));
+    let plate = if active {
+        p.subtle_hover
     } else {
-        amount = amount.child(
-            div()
-                .text_size(px(13.))
-                .text_color(rgb(MUTED))
-                .child("暂无用量数据"),
-        );
-    }
+        p.subtle_hover.opacity(hover)
+    };
+    ui.button(id, id, Action::Navigate(page))
+        .aria_selected(active)
+        .justify_start()
+        .gap(px(12.))
+        .px(px(12.))
+        .flex_none()
+        .h(px(ITEM_HEIGHT))
+        .rounded(px(CONTROL))
+        .bg(mix(plate, p.subtle_pressed, press))
+        .text_color(mix(p.primary, p.secondary, press))
+        .child(icons::nav(page))
+        .child(label(id).min_w_0().flex_1())
+        .children(count(ui, page))
+}
+
+fn navigation(ui: &Ui<'_, '_>) -> Div {
+    let position = ui.model.value(Key::Navigation);
+    let accent = ui.colors.accent;
     column()
         .relative()
-        .gap(px(8.))
-        .flex_none()
-        .p(px(16.))
-        .child(Surface::glass(0.36).layer(16.))
-        .child(section("流量用量"))
-        .child(amount)
+        .flex_1()
+        .min_h_0()
+        .gap(px(PITCH - ITEM_HEIGHT))
+        .children(
+            Page::ALL
+                .into_iter()
+                .filter(|&page| page != Page::Preferences)
+                .map(|page| item(ui, page)),
+        )
+        .child(div().flex_1().window_control_area(WindowControlArea::Drag))
+        .child(item(ui, Page::Preferences))
         .child(
-            div()
-                .mt(px(3.))
-                .w_full()
-                .h(px(4.))
-                .bg(rgba(LINE))
-                .rounded_full()
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .w(relative(model.value(Key::Quota)))
-                        .bg(rgb(INK)),
-                ),
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    // The final interval spans the flexible space before Settings.
+                    let last = f32::from(Page::Preferences as u8);
+                    let extra = bounds.size.height - px(ITEM_HEIGHT + PITCH * last);
+                    let y = px(position * PITCH + (ITEM_HEIGHT - 16.) / 2.)
+                        + extra * (position - last + 1.).max(0.);
+                    let pill = Bounds::new(bounds.origin + point(px(0.), y), size(px(3.), px(16.)));
+                    window.paint_quad(fill(pill, accent).corner_radii(px(1.5)));
+                },
+            )
+            .absolute()
+            .inset_0(),
         )
 }
 
-pub(super) fn sidebar(ui: &Ui<'_, '_>, short: bool, small: bool) -> Div {
-    let model = ui.model;
-    let version = model.snapshot.version.as_deref().unwrap_or("—");
+fn footer(ui: &Ui<'_, '_>) -> Div {
+    let s = &ui.model.snapshot;
+    let version = s.version.as_deref().unwrap_or("—");
+    column()
+        .flex_none()
+        .h(px(112.))
+        .mt(px(8.))
+        .px(px(12.))
+        .pt(px(12.))
+        .gap(px(4.))
+        .border_t_1()
+        .border_color(ui.colors.divider)
+        .child(caption_label(ui, "流量用量"))
+        .map(|el| {
+            let Some(u) = s.usage else {
+                return el.child(label("暂无用量数据").text_color(ui.colors.secondary));
+            };
+            let (used, total) = crate::format::quota(u.upload.saturating_add(u.download), u.total);
+            el.child(
+                row()
+                    .items_baseline()
+                    .gap(px(4.))
+                    .child(subtitle(used))
+                    .child(
+                        number(format!("/ {total}"), 12.)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(ui.colors.secondary),
+                    ),
+            )
+            .when(u.total > 0, |el| {
+                el.child(progress(ui, ui.model.value(Key::Quota)))
+            })
+        })
+        .child(div().flex_1())
+        .child(
+            row()
+                .justify_between()
+                .gap(px(4.))
+                .text_color(ui.colors.secondary)
+                .child(number(format!("内核 {version}"), 12.).min_w_0().truncate())
+                .when(ui.model.preview, |el| {
+                    el.child(caption_label(ui, "预览模式"))
+                }),
+        )
+}
+
+pub(super) fn sidebar(ui: &Ui<'_, '_>, small: bool) -> Div {
     column()
         .h_full()
         .flex_none()
         .w(px(if small { 202. } else { 224. }))
-        .px(px(if small { 12. } else { 16. }))
-        .pt(px(if short { 16. } else { 26. }))
-        .pb(px(15.))
-        .bg(rgba(crate::theme::SIDEBAR))
-        .border_r_1()
-        .border_color(rgba(LINE))
+        .px(px(8.))
+        .pb(px(16.))
         .child(brand(ui))
-        .child(navigation(ui, short).mt(ui.fit(31., 19.)))
-        .child(div().flex_1().window_control_area(WindowControlArea::Drag))
-        .child(quota(model))
-        .child(
-            row()
-                .justify_between()
-                .mt(px(14.))
-                .px(px(8.))
-                .text_color(rgb(MUTED))
-                .child(number(format!("内核 {version}"), 12.).truncate())
-                .when(model.preview, |el| el.child(section("预览模式"))),
-        )
+        .child(navigation(ui).mt(px(8.)))
+        .child(footer(ui))
 }
 
 pub(super) fn titlebar(ui: &Ui<'_, '_>, window: &gpui::Window) -> Div {
     use WindowControlArea::{Close, Drag, Max, Min};
     let maximized = window.is_maximized();
+    let p = ui.colors;
     row()
-        .h(px(48.))
+        .h(px(TITLE_HEIGHT))
         .flex_none()
         .child(div().h_full().flex_1().window_control_area(Drag))
         .child(StatusPill::render(ui))
@@ -185,27 +180,32 @@ pub(super) fn titlebar(ui: &Ui<'_, '_>, window: &gpui::Window) -> Div {
                 (Close, "caption-close", "关闭"),
             ]
             .map(|(area, id, label)| {
-                // Only the drag strip is non-client. Native caption buttons would
-                // also get DefWindowProc hover, tooltips and mouse-up actions.
-                let tint = if area == Close {
-                    rgb(RED)
-                } else {
-                    rgb(GRAPHITE)
-                };
+                // Keep only drag regions non-client (G-028).
                 row()
                     .id(id)
                     .role(gpui::Role::Button)
                     .aria_label(label)
-                    .w(px(42.))
+                    .w(px(46.))
                     .flex_none()
                     .h_full()
                     .justify_center()
-                    .when(window.is_window_hovered(), |button| {
-                        button
-                            .hover(|s| s.bg(tint.alpha(if area == Close { 0.17 } else { 0.08 })))
-                            .active(|s| s.bg(tint.alpha(if area == Close { 0.26 } else { 0.14 })))
+                    .text_color(if window.is_window_active() {
+                        p.primary
+                    } else {
+                        p.secondary
                     })
-                    .child(icons::caption(area, maximized, rgb(GRAPHITE)))
+                    .when(window.is_window_hovered(), |button| {
+                        if area == Close {
+                            button
+                                .hover(|s| s.bg(rgb(CLOSE)).text_color(rgb(0xff_ffff)))
+                                .active(|s| s.bg(rgb(CLOSE).alpha(0.9)).text_color(rgb(0xff_ffff)))
+                        } else {
+                            button
+                                .hover(|s| s.bg(p.subtle_hover).text_color(p.primary))
+                                .active(|s| s.bg(p.subtle_pressed).text_color(p.secondary))
+                        }
+                    })
+                    .child(icons::caption(area, maximized))
                     .on_click(move |_, window, _| match area {
                         Min => window.minimize_window(),
                         Max if window.is_maximized() => mihomo_platform::restore_window(window),

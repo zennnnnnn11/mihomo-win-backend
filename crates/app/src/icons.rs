@@ -1,7 +1,8 @@
 //! Original vector marks, drawn on a 20-unit grid.
 use crate::model::Page;
 use gpui::{
-    Canvas, PathBuilder, Pixels, Point, Rgba, Styled, WindowControlArea, canvas, point, px,
+    Canvas, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Styled,
+    WindowControlArea, canvas, point, px,
 };
 
 struct Pen {
@@ -129,46 +130,83 @@ impl Pen {
     }
 }
 
-fn mark(color: Rgba, width: f32, draw: impl FnOnce(&mut Pen) + 'static) -> Canvas<()> {
+fn mark(side: f32, width: f32, draw: impl FnOnce(&mut Pen) + 'static) -> Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let mut pen = Pen {
-                path: PathBuilder::stroke(px(width)),
-                origin: bounds.origin,
+                path: PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                })),
+                origin: bounds.center() - point(px(10.), px(10.)),
             };
             draw(&mut pen);
             if let Ok(path) = pen.path.build() {
-                window.paint_path(path, color);
+                window.paint_path(path, window.text_style().color);
             }
         },
     )
-    .size(px(20.))
+    .size(px(side))
     .flex_none()
 }
 
-pub(crate) fn nav(page: Page, color: Rgba) -> Canvas<()> {
-    mark(color, 1.38, move |pen| pen.icon(page))
+pub(crate) fn nav(page: Page) -> Canvas<()> {
+    mark(20., 1.5, move |pen| pen.icon(page))
 }
 
-pub(crate) fn caption(area: WindowControlArea, maximized: bool, color: Rgba) -> Canvas<()> {
-    mark(color, 1.2, move |pen| match area {
-        WindowControlArea::Min => pen.line(&[(4.5, 10.5), (15.5, 10.5)]),
+pub(crate) fn caption(area: WindowControlArea, maximized: bool) -> Canvas<()> {
+    mark(16., 1., move |pen| match area {
+        WindowControlArea::Min => pen.line(&[(5.5, 10.5), (14.5, 10.5)]),
         WindowControlArea::Max if maximized => {
-            pen.rect(4.5, 7.5, 8., 8.);
+            pen.rect(5.5, 7.5, 7., 7.);
             pen.line(&[
                 (7.5, 6.),
-                (7.5, 4.5),
-                (15.5, 4.5),
-                (15.5, 12.5),
+                (7.5, 5.5),
+                (14.5, 5.5),
+                (14.5, 12.5),
                 (14., 12.5),
             ]);
         }
         WindowControlArea::Max => pen.rect(5.5, 5.5, 9., 9.),
         WindowControlArea::Close => {
-            pen.line(&[(5., 5.), (15., 15.)]);
-            pen.line(&[(5., 15.), (15., 5.)]);
+            pen.line(&[(5.5, 5.5), (14.5, 14.5)]);
+            pen.line(&[(5.5, 14.5), (14.5, 5.5)]);
         }
         WindowControlArea::Drag => {}
+    })
+}
+
+pub(crate) fn chevron(expanded: bool) -> Canvas<()> {
+    mark(16., 1.5, move |pen| {
+        let dy = if expanded { -2. } else { 2. };
+        pen.line(&[(6., 10. - dy), (10., 10. + dy), (14., 10. - dy)]);
+    })
+}
+
+pub(crate) fn close() -> Canvas<()> {
+    mark(16., 1.4, |pen| {
+        pen.line(&[(5.5, 5.5), (14.5, 14.5)]);
+        pen.line(&[(14.5, 5.5), (5.5, 14.5)]);
+    })
+}
+
+pub(crate) fn status(kind: crate::components::InfoBar) -> Canvas<()> {
+    use crate::components::InfoBar;
+    mark(16., 1.5, move |pen| match kind {
+        InfoBar::Information => {
+            pen.line(&[(10., 6.), (10., 6.3)]);
+            pen.line(&[(10., 9.), (10., 14.)]);
+        }
+        InfoBar::Caution => {
+            pen.line(&[(10., 6.), (10., 10.8)]);
+            pen.line(&[(10., 13.7), (10., 14.)]);
+        }
+        InfoBar::Critical => {
+            pen.line(&[(7.25, 7.25), (12.75, 12.75)]);
+            pen.line(&[(7.25, 12.75), (12.75, 7.25)]);
+        }
     })
 }

@@ -1,9 +1,8 @@
 use crate::{
     components::{ToggleSwitch, Ui, row},
     model::{Action, Setting},
-    theme::LINE,
 };
-use gpui::{Div, Role, div, prelude::*, px, rgba};
+use gpui::{Div, Role, div, prelude::*, px};
 fn app_row(ui: &Ui<'_, '_>, position: usize) -> Div {
     let model = ui.model;
     let Some(&index) = model.desk.apps.get(position) else {
@@ -18,18 +17,22 @@ fn app_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         return div();
     };
     let setting = Setting::Uwp(app.id);
-    row().border_b_1().border_color(rgba(LINE)).child(
+    row().border_b_1().border_color(ui.colors.divider).child(
         ui.button_in("uwp", index, "回环豁免", Action::Toggle(setting))
             .role(Role::Switch)
             .aria_label(app.name.clone())
             .aria_toggled(app.exempt.into())
             .w_full()
             .h(px(51.))
-            .px(px(2.))
+            .px(px(8.))
+            .rounded(px(crate::surface::CONTROL))
+            .hover(|s| s.bg(ui.colors.subtle_hover))
             .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
             .child(ToggleSwitch::track(
+                ui,
                 model.switch_value(setting, app.exempt),
-                ui.highlight_in("uwp", index),
+                "uwp",
+                index,
             )),
     )
 }
@@ -43,6 +46,10 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     };
     super::panel(ui, 430., "回环豁免")
         .child(ui.fields.search.clone())
+        .child(
+            crate::typography::caption(&format!("已豁免 {} 个应用", desk.exempt))
+                .text_color(ui.colors.secondary),
+        )
         .child(super::table(
             ui,
             &ui.scroll.uwp,

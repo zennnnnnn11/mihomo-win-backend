@@ -391,10 +391,6 @@ impl AppModel {
         }
     }
 
-    pub(crate) fn stretch(&self, key: Key) -> f32 {
-        self.tracks.get(&key).map_or(0., Track::stretch)
-    }
-
     pub(crate) fn switch_value(&self, setting: Setting, on: bool) -> f32 {
         self.values
             .get(&Key::Switch(setting))

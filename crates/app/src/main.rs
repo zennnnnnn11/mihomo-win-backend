@@ -18,7 +18,7 @@ mod pages;
 mod scroll;
 mod search;
 mod shell;
-mod squircle;
+mod surface;
 mod text_field;
 mod theme;
 mod typography;

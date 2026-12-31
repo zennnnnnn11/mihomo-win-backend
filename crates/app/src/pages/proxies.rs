@@ -1,25 +1,15 @@
 use crate::{
     bridge::{State, catalog::Nodes},
-    components::{
-        ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, focus_ring, row,
-    },
+    components::{ActionButton, PageHeader, SegmentedControl, Ui, column, focus_ring, row},
     model::{Action, Key, Page},
     shell::Meridian,
-    squircle::Surface,
-    theme::{GRAPHITE, INK, MUTED, RED},
-    typography::{caption, number},
+    surface::{self, CONTROL, OVERLAY},
+    theme::Palette,
+    typography::{body_strong, caption, number},
     workspace::{Strip, Task, delay},
 };
-use gpui::{Div, MouseButton, Role, WeakEntity, div, prelude::*, px, rgb, rgba, uniform_list};
+use gpui::{Div, MouseButton, Role, WeakEntity, div, prelude::*, px, uniform_list};
 use mihomo_backend::controller::{GroupKind, Proxy, ProxyGroup};
-
-fn hover_edge(radius: f32) -> impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement {
-    move |style| {
-        style.rounded(px(radius)).shadow(vec![
-            gpui::BoxShadow::new(px(0.), px(0.), rgb(INK).alpha(0.16).into()).spread_radius(px(1.)),
-        ])
-    }
-}
 
 fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
     let data = &ui.model.snapshot.nodes;
@@ -37,8 +27,14 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
         .children(data.groups.iter().enumerate().map(|(i, g)| {
             let selected = ui.model.desk.group == i;
             let action = Action::Desk(Task::Group(i));
-            column()
-                .id(("group", i))
+            let over = ui.model.value(Key::Hover("group", i));
+            let fill = crate::theme::mix(ui.colors.card, ui.colors.control_hover, over);
+            ui.button_in("group", i, g.name.clone(), action)
+                .aria_selected(selected)
+                .flex_col()
+                .items_stretch()
+                .rounded(px(OVERLAY))
+                .bg(ui.colors.subtle_hover.opacity(ui.highlight_in("group", i)))
                 .relative()
                 .flex_none()
                 .w(px(if ui.wide { 166. } else { 121. }))
@@ -47,37 +43,18 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .gap(px(2.))
                 .px(px(13.))
                 .child(
-                    if selected {
-                        Surface::glass(0.65)
-                    } else {
-                        Surface::flat(rgba(crate::theme::CONTROL))
-                    }
-                    .layer(14.),
+                    surface::card(ui.colors)
+                        .bg(fill)
+                        .when(selected, |el| el.border_color(ui.colors.accent)),
                 )
-                .when(!ui.inert, |el| {
-                    el.tab_index(0)
-                        .role(Role::Button)
-                        .aria_label(g.name.clone())
-                        .hover(hover_edge(14.))
-                        .focus_visible(focus_ring(14.))
-                        .cursor_pointer()
-                        .on_click(
-                            ui.cx
-                                .listener(move |view, _, w, cx| view.activate(action, w, cx)),
-                        )
-                })
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(rgb(if selected { INK } else { GRAPHITE }))
-                        .child(g.name.clone()),
-                )
+                .when(selected, |el| el.child(surface::indicator(ui.colors, 24.)))
+                .child(body_strong(g.name.clone()).truncate())
                 .child(
                     div()
                         .truncate()
                         .text_size(px(12.))
                         .line_height(px(17.))
-                        .text_color(rgb(MUTED))
+                        .text_color(ui.colors.secondary)
                         .child(
                             g.fixed
                                 .as_ref()
@@ -104,7 +81,7 @@ fn toolbar(ui: &Ui<'_, '_>, g: &ProxyGroup) -> Div {
                 .flex_1()
                 .min_w_0()
                 .max_w(px(340.))
-                .h(px(35.))
+                .h(px(32.))
                 .when(!ui.inert, |el| el.child(ui.fields.filter.clone())),
         )
         .child(SegmentedControl::strip(ui, Strip::Sort))
@@ -118,23 +95,26 @@ fn toolbar(ui: &Ui<'_, '_>, g: &ProxyGroup) -> Div {
             Action::Desk(Task::Test),
         ))
 }
-fn latency(p: &Proxy) -> u32 {
+fn latency(colors: &Palette, p: &Proxy) -> gpui::Rgba {
     if p.alive {
         match p.delay_ms.map(std::num::NonZeroU32::get) {
-            None => MUTED,
-            Some(1..=99) => crate::theme::GREEN,
-            Some(_) => GRAPHITE,
+            None => colors.secondary,
+            Some(1..=99) => colors.success,
+            Some(100..=299) => colors.caution,
+            Some(_) => colors.critical,
         }
     } else {
-        RED
+        colors.critical
     }
 }
 struct Grid {
+    colors: &'static Palette,
     view: Option<WeakEntity<Meridian>>,
     data: std::sync::Arc<Nodes>,
     group: usize,
     order: std::sync::Arc<Vec<usize>>,
     columns: usize,
+    row_height: f32,
     fade: f32,
     busy: Option<Action>,
     mark: crate::kinetic::Mark,
@@ -149,18 +129,19 @@ impl Grid {
             return div().flex_1();
         };
         let active = g.fixed.as_ref().or(g.selected.as_ref()) == Some(&p.name);
-        let bg = if active {
-            Surface {
-                edge: rgb(INK).alpha(0.54),
-                ..Surface::glass(0.2)
-            }
-        } else {
-            Surface::glass(0.25)
-        };
+        let colors = self.colors;
+        let bg = surface::card(colors).when(active, |el| {
+            el.border_color(colors.accent).bg(colors.accent.alpha(0.04))
+        });
         let weak = self.view.clone();
         let probe = Action::Desk(Task::Single(i));
         let tag = caption(&p.protocol.to_uppercase())
-            .text_color(rgb(MUTED))
+            .text_color(colors.secondary)
+            .rounded(px(CONTROL))
+            .px(px(6.))
+            .py(px(2.))
+            .bg(colors.subtle_hover)
+            .min_w_0()
             .truncate();
         let test = row()
             .id(("delay", i))
@@ -173,8 +154,8 @@ impl Grid {
                     .role(Role::Button)
                     .aria_label("测试延迟")
                     .cursor_pointer()
-                    .hover(|s| s.rounded(px(8.)).bg(rgb(INK).alpha(0.06)))
-                    .focus_visible(focus_ring(8.))
+                    .hover(|s| s.rounded(px(CONTROL)).bg(colors.subtle_hover))
+                    .focus_visible(focus_ring(colors, CONTROL))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();
@@ -184,43 +165,43 @@ impl Grid {
             .when_else(
                 self.busy == Some(probe),
                 |el| el.child(self.mark.indicator()),
-                |el| el.child(number(delay(p), 13.).text_color(rgb(latency(p)))),
+                |el| el.child(number(delay(p), 13.).text_color(latency(colors, p))),
             );
-        div().flex_1().min_w_0().child(
+        div().flex_1().min_w_0().h_full().child(
             column()
                 .id(("node", i))
                 .relative()
                 .size_full()
                 .justify_between()
                 .px(px(16.))
-                .py(px(11.))
-                .child(bg.layer(16.))
+                .py(px(10.))
+                .child(bg)
                 .when_some(self.view.clone(), |el, view| {
                     el.tab_index(0)
                         .role(Role::Button)
                         .aria_label(p.name.clone())
+                        .aria_selected(active)
                         .cursor_pointer()
-                        .hover(hover_edge(16.))
-                        .focus_visible(focus_ring(16.))
+                        .hover(|s| {
+                            s.rounded(px(OVERLAY))
+                                .bg(colors.subtle_hover.opacity(if active { 0.5 } else { 1. }))
+                        })
+                        .focus_visible(focus_ring(colors, OVERLAY))
                         .on_click(move |_, w, cx| {
                             let _ = view
                                 .update(cx, |v, cx| v.activate(Action::Desk(Task::Pick(i)), w, cx));
                         })
                 })
-                .child(
-                    row()
-                        .gap(px(7.))
-                        .when(active, |el| {
-                            el.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(INK)))
-                                .text_color(rgb(INK))
-                        })
-                        .child(div().flex_1().min_w_0().truncate().child(p.name.clone())),
-                )
+                .child(body_strong(p.name.clone()).min_w_0().truncate())
                 .child(row().justify_between().child(tag).child(test)),
         )
     }
     fn line(&self, i: usize) -> Div {
-        let mut line = row().w_full().h(px(96.)).pb(px(12.)).gap(px(12.));
+        let mut line = row()
+            .w_full()
+            .h(px(self.row_height))
+            .pb(px(10.))
+            .gap(px(10.));
         if let Some(g) = self.data.groups.get(self.group) {
             for col in 0..self.columns {
                 line = line.child(
@@ -247,25 +228,21 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         return page.child(super::stopped(ui));
     }
     let Some(g) = data.groups.get(m.desk.group) else {
-        return page.child(
-            GlassCard::panel()
-                .p(px(26.))
-                .gap(px(18.))
-                .child("暂无线路可用，请刷新策略组")
-                .child(row().child(ActionButton::Primary.render(
-                    ui,
-                    "刷新",
-                    Action::Desk(Task::Load),
-                ))),
-        );
+        return page.child(crate::components::InfoBar::Information.with_actions(
+            ui,
+            "暂无线路可用，请刷新策略组",
+            ActionButton::Primary.render(ui, "刷新", Action::Desk(Task::Load)),
+        ));
     };
     page = page.child(groups(ui)).child(toolbar(ui, g));
     let grid = Grid {
+        colors: ui.colors,
         data: data.clone(),
         view: (!ui.inert).then(|| ui.cx.weak_entity()),
         group: m.desk.group,
         order: m.desk.order.clone(),
         columns: if ui.wide { 3 } else { 2 },
+        row_height: if ui.short { 78. } else { 84. },
         fade: m.value(Key::Delay),
         busy: m.pending,
         mark: m.mark,
@@ -288,7 +265,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
                     el.child(
                         div()
                             .mt(px(22.))
-                            .text_color(rgb(GRAPHITE))
+                            .text_color(ui.colors.secondary)
                             .child("没有匹配的线路，请尝试其他名称或协议。"),
                     )
                 },
@@ -305,13 +282,21 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     )
     .child(
         row()
+            .mt(px(8.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(ui.colors.divider)
             .flex_none()
             .justify_between()
-            .text_color(rgb(MUTED))
+            .text_color(ui.colors.secondary)
             .child(number(
                 format!("{} / {} 条线路", m.desk.order.len(), g.members.len()),
                 12.,
             ))
-            .child(ActionButton::Ghost.render(ui, "刷新线路", Action::Desk(Task::Load))),
+            .child(
+                ActionButton::Ghost
+                    .render(ui, "刷新线路", Action::Desk(Task::Load))
+                    .mr(px(-10.)),
+            ),
     )
 }

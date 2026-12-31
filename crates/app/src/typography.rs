@@ -63,33 +63,41 @@ pub(crate) fn semibold() -> Font {
     }
 }
 
-pub(crate) fn label(text: &'static str) -> Div {
-    div().font(medium()).text_size(px(15.)).child(text)
-}
-
-pub(crate) fn display(text: impl Into<SharedString>, size: f32) -> Div {
+fn text(value: impl Into<SharedString>, font: Font, size: f32, line: f32) -> Div {
     div()
-        .font(semibold())
+        .font(font)
         .text_size(px(size))
-        .line_height(px(size * 1.34))
-        .child(text.into())
+        .line_height(px(line))
+        .child(value.into())
 }
 
-pub(crate) fn number(text: impl Into<SharedString>, size: f32) -> Div {
-    div()
-        .font(ui())
-        .text_size(px(size))
-        .line_height(px(size + 6.))
-        .child(text.into())
+pub(crate) fn label(value: impl Into<SharedString>) -> Div {
+    text(value, ui(), 14., 20.)
 }
 
-pub(crate) fn caption(text: &str) -> Div {
-    div()
-        .font(medium())
-        .text_size(px(12.))
-        .line_height(px(17.))
-        .whitespace_nowrap()
-        .child(text.to_owned())
+pub(crate) fn body_strong(value: impl Into<SharedString>) -> Div {
+    text(value, semibold(), 14., 20.)
+}
+
+pub(crate) fn subtitle(value: impl Into<SharedString>) -> Div {
+    text(value, semibold(), 20., 28.)
+}
+
+pub(crate) fn title(value: impl Into<SharedString>) -> Div {
+    text(value, semibold(), 28., 36.)
+}
+
+pub(crate) fn number(text_value: impl Into<SharedString>, size: f32) -> Div {
+    text(
+        text_value,
+        ui(),
+        size,
+        if size <= 12. { 16. } else { size + 6. },
+    )
+}
+
+pub(crate) fn caption(value: &str) -> Div {
+    text(value.to_owned(), medium(), 12., 16.).whitespace_nowrap()
 }
 // DirectWrite builds GPUI fallback mappings from system fonts only.
 // Explicit CJK runs also work with a private, uninstalled MiSans family.

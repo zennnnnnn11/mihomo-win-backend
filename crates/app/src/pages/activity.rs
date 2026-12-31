@@ -1,14 +1,13 @@
 use crate::{
     bridge::State,
-    components::{ActionButton, GlassCard, PageHeader, SegmentedControl, Ui, column, row},
+    components::{ActionButton, Card, InfoBar, PageHeader, SegmentedControl, Ui, column, row},
     format::{bytes, timestamp},
     model::{Action, Page},
     monitor::{Control, Tab},
-    theme::{GRAPHITE, INK, LINE, MUTED, RED, mix},
-    typography::{caption, number},
+    typography::{body_strong, caption, mono, number},
     workspace::{Confirm, Strip},
 };
-use gpui::{Div, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, div, prelude::*, px};
 use mihomo_backend::controller::{Connection, LogSeverity, Network};
 
 fn address(flow: &Connection) -> String {
@@ -62,28 +61,15 @@ fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         .child(
             row()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(INK))
-                        .child(address(flow)),
-                )
-                .child(
-                    caption(protocol)
-                        .flex_none()
-                        .text_color(rgb(GRAPHITE))
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .bg(rgb(MUTED).alpha(0.09)),
-                )
+                .child(body_strong(address(flow)).min_w_0().truncate())
+                .child(crate::components::badge(ui, protocol).px(px(6.)))
                 .child(
                     div()
                         .truncate()
                         .max_w(px(if ui.wide { 145. } else { 84. }))
                         .flex_none()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(ui.colors.secondary)
                         .child(process.to_owned()),
                 ),
         )
@@ -92,36 +78,32 @@ fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
                 .truncate()
                 .text_size(px(12.))
                 .line_height(px(17.))
-                .text_color(rgb(MUTED))
+                .text_color(ui.colors.secondary)
                 .child(route(flow)),
         );
     let volume = column()
         .flex_none()
+        .w(px(98.))
         .items_end()
         .gap(px(2.))
-        .child(number(format!("↑ {}", bytes(flow.upload_bytes)), 12.).text_color(rgb(MUTED)))
-        .child(number(format!("↓ {}", bytes(flow.download_bytes)), 12.).text_color(rgb(GRAPHITE)));
-    let scope = usize::try_from(flow.id.as_u128() & usize::MAX as u128).unwrap_or_default();
-    let highlight = ui.highlight_in("disconnect", scope);
-    let close = ui
-        .button_in(
-            "disconnect",
-            scope,
-            "断开此连接",
-            Action::Monitor(Control::Close(flow.id)),
+        .child(
+            number(format!("↑ {}", bytes(flow.upload_bytes)), 12.).text_color(ui.colors.secondary),
         )
-        .aria_description(address(flow))
-        .size(px(30.))
-        .flex_none()
-        .rounded_full()
-        .text_size(px(18.))
-        .text_color(mix(MUTED, RED, (2. * highlight).min(1.)))
-        .bg(rgb(RED).alpha(0.14 * highlight))
-        .child("×");
+        .child(number(format!("↓ {}", bytes(flow.download_bytes)), 12.));
+    let scope = usize::from_le_bytes(std::array::from_fn(|i| flow.id.as_bytes()[i]));
+    let close = crate::components::close_button(
+        ui,
+        "disconnect",
+        scope,
+        "断开此连接",
+        Action::Monitor(Control::Close(flow.id)),
+    )
+    .aria_description(address(flow))
+    .size(px(28.));
     row()
         .gap(px(13.))
         .border_b_1()
-        .border_color(rgba(LINE))
+        .border_color(ui.colors.divider)
         .child(main)
         .child(volume)
         .child(close)
@@ -139,34 +121,40 @@ fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         return div();
     };
     let (tag, color) = match entry.severity {
-        LogSeverity::Debug => ("DBG", MUTED),
-        LogSeverity::Info => ("INFO", INK),
-        LogSeverity::Warning => ("WARN", GRAPHITE),
-        LogSeverity::Error | LogSeverity::Fatal => ("ERR", RED),
+        LogSeverity::Debug => ("DBG", ui.colors.secondary),
+        LogSeverity::Info => ("INFO", ui.colors.accent),
+        LogSeverity::Warning => ("WARN", ui.colors.caution),
+        LogSeverity::Error | LogSeverity::Fatal => ("ERR", ui.colors.critical),
     };
     row()
         .gap(px(if ui.wide { 17. } else { 10. }))
         .border_b_1()
-        .border_color(rgba(LINE))
+        .border_color(ui.colors.divider)
         .child(
             number(timestamp(entry.received_at_unix_ms), 12.)
+                .font(mono())
+                .w(px(60.))
                 .flex_none()
-                .text_color(rgb(MUTED)),
+                .text_color(ui.colors.secondary),
         )
         .child(
             row()
                 .gap(px(7.))
                 .w(px(56.))
                 .flex_none()
-                .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
-                .child(caption(tag).text_color(rgb(color))),
+                .child(div().size(px(6.)).rounded_full().bg(color))
+                .child(caption(tag).font(mono()).text_color(color)),
         )
         .child(
-            number(entry.payload.clone(), 13.)
+            div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(GRAPHITE)),
+                .font(mono())
+                .text_size(px(13.))
+                .child(gpui::StyledText::new(entry.payload.clone()).with_runs(
+                    crate::typography::code_runs(&entry.payload, ui.colors.primary.into()),
+                )),
         )
 }
 fn summary(ui: &Ui<'_, '_>) -> Div {
@@ -189,7 +177,7 @@ fn summary(ui: &Ui<'_, '_>) -> Div {
             },
         )
     };
-    number(text, 12.).text_color(rgb(MUTED)).truncate()
+    number(text, 12.).text_color(ui.colors.secondary).truncate()
 }
 fn tools(ui: &Ui<'_, '_>) -> Div {
     let desk = &ui.model.desk;
@@ -206,12 +194,8 @@ fn tools(ui: &Ui<'_, '_>) -> Div {
     if logs {
         tools = tools.child(SegmentedControl::strip(ui, Strip::Level));
     }
-    let button = |style: ActionButton, title, control| {
-        style
-            .render(ui, title, Action::Monitor(control))
-            .px(px(12.))
-            .min_w(px(60.))
-    };
+    let button =
+        |style: ActionButton, title, control| style.render(ui, title, Action::Monitor(control));
     tools = tools.child(button(
         ActionButton::Secondary,
         if desk.monitor.paused() {
@@ -221,23 +205,28 @@ fn tools(ui: &Ui<'_, '_>) -> Div {
         },
         Control::Pause,
     ));
+    let mut toolbar = column().flex_none().gap(px(12.));
     if logs {
-        tools.child(button(ActionButton::Ghost, "清空", Control::Clear))
+        tools = tools.child(button(ActionButton::Ghost, "清空", Control::Clear).mr(px(-10.)));
     } else if desk.confirm == Confirm::CloseAll {
-        tools
+        let actions = row()
+            .gap(px(4.))
             .child(button(
                 ActionButton::Destructive,
                 "确认断开",
                 Control::CloseAll,
             ))
-            .child(button(ActionButton::Ghost, "取消", Control::Cancel))
+            .child(button(ActionButton::Secondary, "取消", Control::Cancel));
+        toolbar = toolbar.child(InfoBar::Caution.with_actions(
+            ui,
+            "断开全部连接？正在传输的请求会中断。",
+            actions,
+        ));
     } else {
-        tools.child(button(
-            ActionButton::Destructive,
-            "全部断开",
-            Control::AskClose,
-        ))
+        tools = tools
+            .child(button(ActionButton::Destructive, "全部断开", Control::AskClose).mr(px(-10.)));
     }
+    toolbar.child(tools)
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let monitor = &ui.model.desk.monitor;
@@ -276,11 +265,11 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             log_row,
         ),
     };
-    page.child(tools(ui).mb(ui.fit(17., 11.))).child(
-        GlassCard::panel()
+    page.child(tools(ui).mb(ui.fit(16., 12.))).child(
+        Card::panel(ui)
             .min_h_0()
             .flex_1()
-            .px(px(if ui.wide { 21. } else { 14. }))
+            .px(px(if ui.wide { 20. } else { 12. }))
             .py(px(7.))
             .child(table),
     )

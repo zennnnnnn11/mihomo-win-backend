@@ -293,7 +293,7 @@ In gpui-kit 1.2.0, `gpui-base/src/input/base/state.rs` implements GPUI's UTF-16 
 
 ### G-004 — Mica needs both a backdrop and an alpha path
 
-`gpui_platform_windows/src/window.rs` maps Mica and Mica Alt to [DWM main and tabbed backdrops](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type). The helper returns early below Windows 11 build 22621. It exposes no success result. The opaque setter takes a different composition path. Paint a fully opaque porcelain base when Mica is off.
+`gpui_platform_windows/src/window.rs` maps Mica and Mica Alt to [DWM main and tabbed backdrops](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type). The helper returns early below Windows 11 build 22621. It exposes no success result. The opaque setter takes a different composition path. Paint a fully opaque theme base when Mica is off.
 
 `gpui_renderer_d3d11/src/directx_renderer.rs` clears opaque windows to white and other modes to transparent black. The standard DirectComposition swap chain uses premultiplied alpha and the HWND has `WS_EX_NOREDIRECTIONBITMAP`. A solid root hides the backdrop. `GPUI_DISABLE_DIRECT_COMPOSITION=1` or `true` selects an HWND swap chain with ignored alpha at startup. A translucent scene may look dark on that path. Use opaque mode there. D3D readback precedes DWM composition, so a frame image cannot demonstrate wallpaper tint or prove a particular backdrop was accepted.
 

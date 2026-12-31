@@ -1,16 +1,37 @@
 use crate::{
     bridge::{ConfigSync, Metrics, State},
     components::{
-        ActionButton, GlassCard, SegmentedControl, ToggleSwitch, Ui, column, field, row, section,
+        ActionButton, Card, InfoBar, SegmentedControl, SettingsCard, ToggleSwitch, Ui,
+        caption_label, column, field, row,
     },
     format::bytes,
     model::{Action, Group, Key, Setting, index},
-    theme::{GRAPHITE, INK, MUTED},
-    typography::{display, label, number},
+    typography::{body_strong, number, subtitle},
 };
 use gpui::{
-    Div, PathBuilder, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
+    Div, PathBuilder, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
+
+fn hero_detail(s: &crate::bridge::Snapshot, state: State) -> String {
+    let runtime = s.applied.map_or_else(
+        || format!("{}模式", Group::Route.label(s)),
+        |a| crate::model::runtime_label(a.runtime),
+    );
+    match state {
+        State::Stopped if s.profiles == Some(0) => "导入配置后即可启动内核".into(),
+        State::Offline | State::Connecting => super::core_hint(state).into(),
+        State::Running
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping
+        | State::Retrying
+        | State::Failed(_) => format!(
+            "{}  ·  {runtime}",
+            s.profile.as_deref().unwrap_or("默认使用首个配置")
+        ),
+    }
+}
 
 fn hero(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
@@ -20,66 +41,88 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         Some(Action::Stop) => State::Stopping,
         _ => s.state,
     };
-    let runtime = s.applied.map_or_else(
-        || format!("{}模式", Group::Route.label(s)),
-        |a| crate::model::runtime_label(a.runtime),
-    );
-    let profile = || {
-        format!(
-            "{}  ·  {runtime}",
-            s.profile.as_deref().unwrap_or("默认使用首个配置")
+    let (text, action) = super::core_action(s);
+    let recovery = |kind: InfoBar| {
+        kind.with_actions(
+            ui,
+            super::core_hint(state),
+            ActionButton::Secondary.render(ui, text, action),
         )
     };
-    let detail = match state {
-        State::Running => match s.sync {
-            ConfigSync::Current => profile(),
-            ConfigSync::Pending => format!("{runtime} · 有更改待应用"),
-            ConfigSync::Unknown => format!("{runtime} · 无法核对配置，请刷新"),
-        },
-        State::Stopped if s.profiles == Some(0) => "请前往「配置订阅」导入配置".into(),
-        State::Stopped | State::Starting | State::Reloading | State::Stopping => profile(),
-        State::Retrying | State::Offline | State::Connecting | State::Failed(_) => {
-            super::core_hint(state).into()
-        }
+    let banner = match state {
+        State::Running => super::sync_banner(ui),
+        State::Retrying => Some(recovery(InfoBar::Caution)),
+        State::Failed(_) => Some(recovery(InfoBar::Critical)),
+        State::Offline
+        | State::Connecting
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping => None,
     };
-    GlassCard::panel().child(
-        row()
-            .px(px(25.))
-            .py(ui.fit(14., 10.))
-            .justify_between()
-            .child(
-                column()
-                    .min_w_0()
-                    .flex_1()
-                    .gap(px(4.))
+    let actions = match state {
+        State::Failed(_) | State::Retrying => row()
+            .when(action == Action::Start && s.library.len() > 1, |el| {
+                el.child(ActionButton::Ghost.render(ui, "切换配置", Action::ChooseProfile))
+            })
+            .when_some(super::secondary_action(s), |el, (title, a)| {
+                el.child(ActionButton::Ghost.render(ui, title, a))
+            }),
+        State::Running if s.sync != ConfigSync::Current => {
+            row().child(ActionButton::Primary.render(ui, text, action))
+        }
+        State::Running
+        | State::Offline
+        | State::Connecting
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping => super::core_buttons(ui),
+    };
+    let hover = ui.model.value(Key::Hover("hero", usize::MAX));
+    let emblem = ui
+        .button("hero", "刷新运行状态", Action::Hero)
+        .size(px(56.))
+        .flex_none()
+        .rounded(px(crate::surface::OVERLAY))
+        .bg(ui.colors.accent.alpha(0.07 + 0.06 * ui.highlight("hero")))
+        .child(ui.model.mark.hero(hover, 48.));
+    let heading = row()
+        .gap(px(10.))
+        .child(subtitle(state.title()))
+        .when(state == State::Running, |el| {
+            el.child(div().size(px(7.)).rounded_full().bg(ui.colors.success))
+        });
+    column()
+        .flex_none()
+        .gap(px(8.))
+        .child(
+            Card::panel(ui).child(
+                row()
+                    .px(px(20.))
+                    .py(ui.fit(20., 14.))
+                    .gap(px(16.))
+                    .child(emblem)
                     .child(
-                        row()
-                            .gap(px(10.))
-                            .child(display(state.title(), if ui.short { 26. } else { 28. }))
-                            .when(state == State::Running, |el| {
-                                el.child(
-                                    div()
-                                        .size(px(7.))
-                                        .rounded_full()
-                                        .bg(rgb(crate::theme::GREEN)),
-                                )
-                            }),
+                        column()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(4.))
+                            .child(heading)
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(ui.colors.secondary)
+                                    .child(hero_detail(s, state)),
+                            ),
                     )
-                    .child(div().text_color(rgb(GRAPHITE)).truncate().child(detail))
-                    .child(super::core_buttons(ui).mt(px(9.))),
-            )
-            .child(
-                ui.button("hero", "刷新运行状态", Action::Hero)
-                    .size(ui.fit(142., 114.))
-                    .flex_none()
-                    .child(ui.model.mark.hero(
-                        ui.model.value(Key::Hover("hero", usize::MAX)),
-                        if ui.short { 108. } else { 122. },
-                    )),
+                    .child(actions.flex_none()),
             ),
-    )
+        )
+        .children(banner)
 }
-fn spark(data: &Metrics) -> impl IntoElement {
+
+fn spark(p: &'static crate::theme::Palette, data: &Metrics) -> impl IntoElement {
     let peak = data
         .rates
         .iter()
@@ -131,49 +174,52 @@ fn spark(data: &Metrics) -> impl IntoElement {
                             path,
                             linear_gradient(
                                 180.,
-                                linear_color_stop(rgb(INK).alpha(0.14), 0.),
-                                linear_color_stop(rgb(INK).alpha(0.01), 1.),
+                                linear_color_stop(p.accent.alpha(0.14), 0.),
+                                linear_color_stop(p.accent.alpha(0.01), 1.),
                             ),
                         );
                     }
                 }
                 if let Ok(path) = stroke.build() {
-                    w.paint_path(path, rgb(INK).alpha(if upload { 0.37 } else { 0.96 }));
+                    w.paint_path(path, if upload { p.secondary } else { p.accent });
                 }
             }
         },
     )
     .w_full()
-    .h(px(41.))
+    .h(px(44.))
 }
 fn speeds(ui: &Ui<'_, '_>) -> Div {
     let data = &ui.model.metrics;
     let rate = data.rates.back();
     let value = |name, v: Option<u64>| {
-        column().gap(px(3.)).child(section(name)).child(number(
-            v.map_or_else(|| "—".into(), |v| format!("{}/s", bytes(v))),
-            17.,
-        ))
+        column()
+            .gap(px(3.))
+            .child(caption_label(ui, name))
+            .child(number(
+                v.map_or_else(|| "—".into(), |v| format!("{}/s", bytes(v))),
+                18.,
+            ))
     };
-    GlassCard::panel()
-        .px(px(22.))
+    Card::panel(ui)
+        .px(px(20.))
         .py(ui.fit(14., 10.))
-        .gap(px(11.))
-        .child(label("实时速率"))
+        .gap(px(10.))
+        .child(body_strong("实时速率"))
         .child(
             row()
                 .justify_between()
-                .child(value("↓  下载", rate.map(|v| v.down)).text_color(rgb(INK)))
-                .child(value("↑  上传", rate.map(|v| v.up)).text_color(rgb(GRAPHITE))),
+                .child(value("↓  下载", rate.map(|v| v.down)).text_color(ui.colors.accent))
+                .child(value("↑  上传", rate.map(|v| v.up)).text_color(ui.colors.secondary)),
         )
-        .child(spark(data))
+        .child(spark(ui.colors, data))
 }
 fn status(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let metric = |name, value| {
         row()
             .justify_between()
-            .child(div().text_color(rgb(MUTED)).child(name))
+            .child(div().text_color(ui.colors.secondary).child(name))
             .child(number(value, 13.))
     };
     let usage = s.usage.map_or_else(
@@ -183,24 +229,24 @@ fn status(ui: &Ui<'_, '_>) -> Div {
             format!("{used} / {total}")
         },
     );
-    GlassCard::panel()
-        .px(px(22.))
+    Card::panel(ui)
+        .px(px(20.))
         .py(ui.fit(14., 10.))
         .gap(px(8.))
         .text_size(px(13.))
         .child(
             row()
                 .justify_between()
-                .child(label("运行状态"))
-                .child(crate::components::badge(format!(
-                    "代理 · {}",
-                    super::proxy_label(s)
-                ))),
+                .child(body_strong("运行状态"))
+                .child(crate::components::badge(
+                    ui,
+                    format!("代理 · {}", super::proxy_label(s)),
+                )),
         )
         .child(
             row()
                 .justify_between()
-                .child(div().text_color(rgb(MUTED)).child("内存占用"))
+                .child(div().text_color(ui.colors.secondary).child("内存占用"))
                 .child(
                     row()
                         .gap(px(8.))
@@ -212,8 +258,7 @@ fn status(ui: &Ui<'_, '_>) -> Div {
                             el.child(
                                 ActionButton::Ghost
                                     .render(ui, "释放", Action::Collect)
-                                    .h(px(22.))
-                                    .min_w(px(38.))
+                                    .h(px(24.))
                                     .px(px(6.)),
                             )
                         }),
@@ -224,17 +269,11 @@ fn status(ui: &Ui<'_, '_>) -> Div {
             s.version.clone().unwrap_or_else(|| "—".into()),
         ))
         .child(metric("订阅用量", usage))
-        .when_some(super::recovery(s), |el, (title, a)| {
-            el.child(
-                row()
-                    .justify_end()
-                    .child(ActionButton::Ghost.render(ui, title, a)),
-            )
-        })
 }
 pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
     let s = &ui.model.snapshot;
-    let controls = GlassCard::group(
+    let controls = SettingsCard::stack(
+        ui,
         [
             field(
                 ui,
@@ -260,7 +299,7 @@ pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
                 ),
             ),
         ]
-        .map(|row| row.min_h(ui.fit(72., 60.))),
+        .map(|row| row.min_h(ui.fit(68., 60.))),
     );
     let strip = if small {
         column().child(speeds(ui)).child(status(ui))
@@ -271,8 +310,8 @@ pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
             .child(column().min_w_0().flex_1().child(status(ui).h_full()))
     };
     column()
-        .gap(ui.fit(14., 11.))
+        .gap(ui.fit(16., 12.))
         .child(hero(ui))
         .child(strip.gap(px(16.)))
-        .child(controls)
+        .child(SettingsCard::section("快捷设置", controls))
 }

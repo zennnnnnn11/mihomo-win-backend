@@ -153,13 +153,13 @@ impl Mark {
         self.pulse = true;
     }
     pub(crate) fn hero(self, hover: f32, diameter: f32) -> Canvas<()> {
-        self.pose.draw(diameter, hover)
+        self.pose.draw(diameter, hover, self.symbol)
     }
     pub(crate) fn logo(self, hover: f32) -> Canvas<()> {
-        self.pose.draw(36., hover)
+        self.pose.draw(28., hover, self.symbol)
     }
     pub(crate) fn indicator(self) -> Canvas<()> {
-        self.pose.draw(16., 0.)
+        self.pose.draw(16., 0., self.symbol)
     }
 
     pub(crate) fn advance(&mut self, target: Symbol, frame: &mut Frame) {

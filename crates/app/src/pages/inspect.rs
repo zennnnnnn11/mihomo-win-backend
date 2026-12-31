@@ -2,21 +2,23 @@ use crate::{
     components::{ActionButton as Button, SegmentedControl, Ui, column, divider, row},
     diagnostics::{self as diag, Load, Lookup, Operation as Op, Source, TYPES, Viewer},
     model::{Action, Key, Overlay},
-    squircle::Surface,
-    theme::{INK, MUTED, RED},
     typography::{mono, number},
 };
-use gpui::{Div, Role, div, prelude::*, px, rgb, rgba, uniform_list};
+use gpui::{Div, Role, div, prelude::*, px, uniform_list};
 use mihomo_backend::controller::{DnsAnswer, DnsResponse};
 
-fn note(text: &'static str, error: bool) -> Div {
+fn note(ui: &Ui<'_, '_>, text: &'static str, error: bool) -> Div {
     column()
         .flex_1()
         .justify_center()
         .items_center()
         .px(px(18.))
         .text_size(px(13.))
-        .text_color(rgb(if error { RED } else { MUTED }))
+        .text_color(if error {
+            ui.colors.critical
+        } else {
+            ui.colors.secondary
+        })
         .child(text)
 }
 
@@ -43,8 +45,8 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
             bar.child(Button::Secondary.render(ui, "复制", Action::Inspect(Op::Copy)))
         });
     let content = match &viewer.data {
-        Load::Idle | Load::Loading => note("正在读取配置…", false),
-        Load::Error(error) => note(error, true),
+        Load::Idle | Load::Loading => note(ui, "正在读取配置…", false),
+        Load::Error(error) => note(ui, error, true),
         Load::Ready(doc) => yaml(ui, doc.len()),
     };
     super::panel(
@@ -60,14 +62,16 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
             .flex_1()
             .min_h_0()
             .p(px(12.))
-            .child(Surface::flat(rgba(crate::theme::CONTROL)).layer(14.))
+            .bg(ui.colors.subtle_hover)
+            .border_1()
+            .border_color(ui.colors.card_stroke)
+            .rounded(px(crate::surface::CONTROL))
             .child(content),
     )
     .child(
-        row()
-            .flex_none()
+        super::footer(ui)
             .justify_between()
-            .text_color(rgb(MUTED))
+            .text_color(ui.colors.secondary)
             .text_size(px(12.))
             .child(number(viewer.name.to_string(), 12.).min_w_0().truncate())
             .child("只读  ·  可能包含敏感信息"),
@@ -77,6 +81,7 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
 // GPUI measures one item, then builds just the visible range. Every row
 // reports the document width. Counter-translate the gutter as text pans.
 fn yaml(ui: &Ui<'_, '_>, count: usize) -> Div {
+    let colors = ui.colors;
     let rows =
         ui.cx
             .processor(move |view, range: std::ops::Range<usize>, window, _| {
@@ -107,7 +112,7 @@ fn yaml(ui: &Ui<'_, '_>, count: usize) -> Div {
                                     .pr(px(14.))
                                     .text_right()
                                     .flex_none()
-                                    .text_color(rgb(MUTED)),
+                                    .text_color(colors.tertiary),
                             )
                             .child(
                                 div()
@@ -128,7 +133,7 @@ fn yaml(ui: &Ui<'_, '_>, count: usize) -> Div {
                                                 gpui::StyledText::new(fragment.to_owned())
                                                     .with_runs(crate::typography::code_runs(
                                                         fragment,
-                                                        rgb(INK).into(),
+                                                        colors.primary.into(),
                                                     )),
                                             ),
                                     ),
@@ -150,28 +155,26 @@ fn types(ui: &Ui<'_, '_>, lookup: &Lookup) -> Div {
         .flex_none()
         .children(TYPES.chunks(6).map(|group| {
             row()
-                .gap(px(5.))
+                .gap(px(4.))
                 .children(group.iter().map(|&(kind, label, _)| {
                     let selected = lookup.kind == kind;
                     ui.button(label, label, Action::Inspect(Op::Kind(kind)))
                         .role(Role::RadioButton)
                         .aria_toggled(selected.into())
                         .relative()
-                        .w(px(70.))
-                        .h(px(29.))
-                        .child(
-                            Surface::flat(rgb(INK).alpha(if selected {
-                                0.10
-                            } else {
-                                0.016 + 0.10 * ui.highlight(label)
-                            }))
-                            .layer(9.),
-                        )
-                        .text_color(rgb(if selected {
-                            INK
+                        .flex_1()
+                        .h(px(32.))
+                        .rounded(px(crate::surface::CONTROL))
+                        .bg(if selected {
+                            ui.colors.accent
                         } else {
-                            crate::theme::GRAPHITE
-                        }))
+                            ui.colors.subtle_hover.opacity(0.6 + ui.highlight(label))
+                        })
+                        .text_color(if selected {
+                            ui.colors.on_accent
+                        } else {
+                            ui.colors.primary
+                        })
                         .child(number(label, 13.))
                 }))
         }))
@@ -183,15 +186,16 @@ pub(super) fn dns(ui: &Ui<'_, '_>, lookup: &Lookup) -> Div {
     let domain = ui.fields.domain.read(ui.cx).text();
     let invalid = !domain.is_empty() && !mihomo_backend::controller::valid_dns(domain);
     let content = if !running {
-        note(diag::STOPPED, false)
+        note(ui, diag::STOPPED, false)
     } else if invalid {
-        note(diag::INVALID, true)
+        note(ui, diag::INVALID, true)
     } else {
         match &lookup.data {
             Load::Ready(result) => answers(ui, result),
-            Load::Loading => note("正在查询…", false),
-            Load::Error(error) => note(error, true),
+            Load::Loading => note(ui, "正在查询…", false),
+            Load::Error(error) => note(ui, error, true),
             Load::Idle => note(
+                ui,
                 if ui.model.preview {
                     "预览示例  ·  example.org 或 missing.invalid"
                 } else {
@@ -208,21 +212,15 @@ pub(super) fn dns(ui: &Ui<'_, '_>, lookup: &Lookup) -> Div {
                 .flex_none()
                 .gap(px(10.))
                 .child(super::search(ui, &ui.fields.domain))
-                .child(
-                    Button::Primary
-                        .render(
-                            &Ui {
-                                inert: !enabled,
-                                ..*ui
-                            },
-                            if loading { "查询中" } else { "查询" },
-                            Action::Inspect(Op::Query),
-                        )
-                        .when(!enabled, |el| el.opacity(0.5)),
-                ),
+                .child(Button::Primary.enabled(
+                    ui,
+                    if loading { "查询中" } else { "查询" },
+                    Action::Inspect(Op::Query),
+                    enabled,
+                )),
         )
         .child(types(ui, lookup))
-        .child(divider())
+        .child(divider(ui))
         .child(content)
 }
 
@@ -231,15 +229,19 @@ fn answers(ui: &Ui<'_, '_>, result: &DnsResponse) -> Div {
         .flex_none()
         .justify_between()
         .child(
-            number(diag::status(result), 13.).text_color(rgb(if result.rcode == 0 {
-                INK
+            number(diag::status(result), 13.).text_color(if result.rcode == 0 {
+                ui.colors.primary
             } else {
-                RED
-            })),
+                ui.colors.critical
+            }),
         )
-        .child(Button::Ghost.render(ui, "复制全部", Action::Inspect(Op::Copy)));
+        .child(
+            Button::Ghost
+                .render(ui, "复制全部", Action::Inspect(Op::Copy))
+                .mr(px(-10.)),
+        );
     let list = if result.answers.is_empty() {
-        note(diag::empty(result.rcode), false)
+        note(ui, diag::empty(result.rcode), false)
     } else {
         super::table(
             ui,
@@ -279,17 +281,17 @@ fn record_row(ui: &Ui<'_, '_>, index: usize) -> Div {
     row()
         .gap(px(6.))
         .border_b_1()
-        .border_color(rgba(crate::theme::LINE))
+        .border_color(ui.colors.divider)
         .child(
             column()
                 .flex_1()
                 .min_w_0()
                 .gap(px(5.))
-                .child(number(data.clone(), 14.).truncate())
+                .child(number(data.clone(), 14.).font(mono()).truncate())
                 .child(
                     row()
                         .gap(px(8.))
-                        .text_color(rgb(MUTED))
+                        .text_color(ui.colors.secondary)
                         .child(
                             number(diag::record(*record_type), 12.)
                                 .w(px(84.))
@@ -306,7 +308,6 @@ fn record_row(ui: &Ui<'_, '_>, index: usize) -> Div {
         .child(
             Button::Ghost
                 .render_in(ui, index, "复制", Action::Inspect(Op::CopyAnswer(index)))
-                .min_w(px(50.))
-                .px(px(7.)),
+                .mr(px(-10.)),
         )
 }

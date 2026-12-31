@@ -1,22 +1,25 @@
 use crate::{
     model::{Action, AppModel, Group, Key, Page, Setting},
     shell::Meridian,
-    squircle::Surface,
-    theme::{CONTROL, GRAPHITE, INK, LINE, MUTED, RED, WHITE, mix},
-    typography::{caption, display, label, medium, number},
+    surface::{self, CONTROL},
+    theme::{Palette, mix},
+    typography::{caption, label, medium, number, title},
 };
 use gpui::{
-    Bounds, BoxShadow, Context, Corners, Div, MouseButton, Role, Stateful, canvas, div, fill,
-    point, prelude::*, px, rgb, rgba, size,
+    Bounds, BoxShadow, Context, Div, MouseButton, Role, Stateful, canvas, div, fill, point,
+    prelude::*, px, relative, size,
 };
 
 pub(crate) fn focus_ring(
+    p: &Palette,
     radius: f32,
 ) -> impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement {
+    let (outer, inner) = (p.primary, p.flyout);
     move |style| {
-        style.rounded(px(radius)).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), rgb(INK).alpha(0.36).into()).spread_radius(px(1.5)),
-        ])
+        let ring = |color, width| BoxShadow::new(px(0.), px(0.), color).spread_radius(px(width));
+        style
+            .rounded(px(radius))
+            .shadow(vec![ring(outer.into(), 3.), ring(inner.into(), 1.)])
     }
 }
 
@@ -26,24 +29,48 @@ pub(crate) fn row() -> Div {
 pub(crate) fn column() -> Div {
     div().flex().flex_col()
 }
-pub(crate) fn badge(text: impl Into<gpui::SharedString>) -> Div {
+pub(crate) fn badge(ui: &Ui<'_, '_>, text: impl Into<gpui::SharedString>) -> Div {
     div()
-        .rounded_full()
-        .px(px(10.))
+        .rounded(px(CONTROL))
+        .px(px(8.))
         .py(px(2.))
         .flex_none()
         .text_size(px(12.))
-        .line_height(px(17.))
-        .bg(rgb(INK).alpha(0.06))
-        .text_color(rgb(INK))
+        .line_height(px(16.))
+        .bg(ui.colors.subtle_hover)
+        .text_color(ui.colors.secondary)
         .child(text.into())
 }
 
-pub(crate) fn divider() -> Div {
-    div().h(px(1.)).w_full().flex_none().bg(rgba(LINE))
+pub(crate) fn divider(ui: &Ui<'_, '_>) -> Div {
+    div().h(px(1.)).w_full().flex_none().bg(ui.colors.divider)
+}
+
+pub(crate) fn progress(ui: &Ui<'_, '_>, fraction: f32) -> Div {
+    row()
+        .relative()
+        .w_full()
+        .h(px(3.))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(1.))
+                .w_full()
+                .h(px(1.))
+                .bg(ui.colors.strong),
+        )
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .w(relative(fraction.clamp(0., 1.)))
+                .bg(ui.colors.accent),
+        )
 }
 
 pub(crate) struct Ui<'a, 'b> {
+    pub(crate) colors: &'static Palette,
     pub(crate) fields: &'a crate::fields::Fields,
     pub(crate) scroll: &'a crate::scroll::Scrolls,
     pub(crate) model: &'a AppModel,
@@ -80,7 +107,7 @@ impl Ui<'_, '_> {
         &self,
         id: &'static str,
         scope: usize,
-        label: &'static str,
+        label: impl Into<gpui::SharedString>,
         action: Action,
     ) -> Stateful<Div> {
         let control = row().id((id, scope)).justify_center();
@@ -93,7 +120,7 @@ impl Ui<'_, '_> {
             .role(Role::Button)
             .aria_label(label)
             .accessibility_id(id)
-            .focus_visible(focus_ring(9.))
+            .focus_visible(focus_ring(self.colors, CONTROL))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.model.feedback(Key::Hover(id, scope), *over);
@@ -120,28 +147,94 @@ impl Ui<'_, '_> {
     }
 }
 
-pub(crate) struct GlassCard;
-impl GlassCard {
-    const ROW_INSET: f32 = 23.;
+pub(crate) struct Card;
+impl Card {
+    const ROW_INSET: f32 = 20.;
 
-    pub(crate) fn panel() -> Div {
+    pub(crate) fn panel(ui: &Ui<'_, '_>) -> Div {
         column()
             .relative()
             .flex_none()
             .w_full()
-            .child(Surface::glass(0.32).layer(18.))
+            .child(surface::card(ui.colors))
+    }
+}
+
+pub(crate) struct SettingsCard;
+impl SettingsCard {
+    pub(crate) fn stack(ui: &Ui<'_, '_>, rows: impl IntoIterator<Item = Div>) -> Div {
+        column()
+            .flex_none()
+            .gap(px(4.))
+            .children(rows.into_iter().map(|row| Card::panel(ui).child(row)))
     }
 
-    pub(crate) fn group(rows: impl IntoIterator<Item = Div>) -> Div {
-        let mut card = Self::panel();
-        for (i, item) in rows.into_iter().enumerate() {
-            if i > 0 {
-                card = card.child(div().mx(px(Self::ROW_INSET)).child(divider()));
-            }
-            card = card.child(item);
-        }
-        card
+    pub(crate) fn section(title: &'static str, cards: Div) -> Div {
+        column()
+            .flex_none()
+            .gap(px(8.))
+            .child(crate::typography::body_strong(title))
+            .child(cards)
     }
+}
+
+pub(crate) struct SettingsExpander;
+impl SettingsExpander {
+    pub(crate) fn header(
+        ui: &Ui<'_, '_>,
+        title: &'static str,
+        detail: String,
+        expanded: bool,
+        action: Action,
+    ) -> Div {
+        let control = ui
+            .button(title, title, action)
+            .aria_expanded(expanded)
+            .rounded(px(CONTROL))
+            .bg(ui.colors.subtle_hover.opacity(ui.highlight(title)))
+            .child(field(ui, title, detail, crate::icons::chevron(expanded)).w_full());
+        div().child(control)
+    }
+
+    pub(crate) fn render(
+        ui: &Ui<'_, '_>,
+        header: Div,
+        children: impl IntoIterator<Item = Div>,
+    ) -> Div {
+        let mut nested = column()
+            .flex_none()
+            .bg(ui.colors.subtle_pressed)
+            .rounded_b(px(surface::OVERLAY))
+            .border_t_1()
+            .border_color(ui.colors.divider)
+            .pl(px(24.));
+        for (i, child) in children.into_iter().enumerate() {
+            if i > 0 {
+                nested = nested.child(divider(ui).mx(px(Card::ROW_INSET)).w_auto());
+            }
+            nested = nested.child(child);
+        }
+        column().flex_none().child(header).child(nested)
+    }
+}
+
+pub(crate) fn close_button(
+    ui: &Ui<'_, '_>,
+    id: &'static str,
+    scope: usize,
+    label: &'static str,
+    action: Action,
+) -> Stateful<Div> {
+    let p = ui.colors;
+    let over = ui.model.value(Key::Hover(id, scope));
+    let press = ui.model.value(Key::Press(id, scope));
+    ui.button_in(id, scope, label, action)
+        .size(px(32.))
+        .flex_none()
+        .rounded(px(CONTROL))
+        .text_color(mix(p.secondary, p.primary, over))
+        .bg(mix(p.subtle_hover.opacity(over), p.subtle_pressed, press))
+        .child(crate::icons::close())
 }
 
 pub(crate) struct PageHeader;
@@ -163,17 +256,16 @@ impl PageHeader {
             .child(
                 row()
                     .justify_between()
-                    .child(display(page.title(), if ui.short { 26. } else { 28. }))
+                    .child(title(page.title()))
                     .child(actions),
             )
             .child(
                 div()
-                    .text_color(rgb(GRAPHITE))
+                    .text_color(ui.colors.secondary)
                     .text_size(px(14.))
-                    .line_height(px(21.))
+                    .line_height(px(20.))
                     .child(description),
             )
-            .child(div().mt(ui.fit(13., 5.)).child(divider()))
     }
 }
 
@@ -185,8 +277,8 @@ pub(crate) fn field(
 ) -> Div {
     row()
         .justify_between()
-        .min_h(ui.fit(78., 64.))
-        .px(px(GlassCard::ROW_INSET))
+        .min_h(ui.fit(72., 64.))
+        .px(px(Card::ROW_INSET))
         .gap(px(12.))
         .child(
             column()
@@ -196,9 +288,9 @@ pub(crate) fn field(
                 .child(label(title))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(13.))
-                        .line_height(px(19.))
+                        .text_color(ui.colors.secondary)
+                        .text_size(px(12.))
+                        .line_height(px(16.))
                         .truncate()
                         .child(detail.into()),
                 ),
@@ -236,46 +328,55 @@ impl ToggleSwitch {
             Setting::Autostart => "startup",
             Setting::Uwp(_) => "app",
         };
-        let hover = ui.highlight(id);
-        let track = Self::track(t, hover);
+        let track = Self::track(ui, t, id, usize::MAX);
         let switch = ui
             .button(id, title, action)
             .role(Role::Switch)
             .aria_toggled(enabled.into())
             .aria_description(detail.clone())
-            .w(px(51.))
-            .h(px(38.))
+            .w(px(48.))
+            .h(px(32.))
             .flex_none()
             .child(track);
         field(ui, title, detail, switch)
     }
-    pub(crate) fn track(t: f32, hover: f32) -> gpui::Canvas<()> {
+    pub(crate) fn track(
+        ui: &Ui<'_, '_>,
+        t: f32,
+        id: &'static str,
+        scope: usize,
+    ) -> gpui::Canvas<()> {
+        let p = ui.colors;
+        let over = ui.model.value(Key::Hover(id, scope));
+        let press = ui.model.value(Key::Press(id, scope));
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                let color = mix(crate::theme::SWITCH_OFF, INK, t)
-                    .blend(rgb(INK).alpha(hover * 0.13 * (1. - t)))
-                    .blend(rgb(WHITE).alpha(hover * 0.13 * t));
-                window.paint_quad(fill(bounds, color).corner_radii(px(14.)));
+                let off = p.strong.alpha(0.06 * over + 0.035 * press);
+                let on = p.accent_fill(over, press);
+                window.paint_quad(
+                    fill(bounds, mix(off, on, t))
+                        .corner_radii(px(10.))
+                        .border_widths(px(1.))
+                        .border_color(p.strong.opacity(1. - t)),
+                );
+                let radius = 6. + over;
+                let half_width = radius + 1.5 * press;
                 let thumb = Bounds::new(
-                    bounds.origin + point(px(3. + 19. * t), px(3.)),
-                    size(px(22.), px(22.)),
+                    bounds.origin + point(px(10. + 20. * t - half_width), px(10. - radius)),
+                    size(px(2. * half_width), px(2. * radius)),
                 );
-                window.paint_drop_shadows(
-                    thumb,
-                    Corners::all(px(11.)),
-                    &[
-                        BoxShadow::new(px(0.), px(1.), rgba(crate::theme::THUMB_SHADOW).into())
-                            .blur_radius(px(2.5)),
-                    ],
+                window.paint_quad(
+                    fill(thumb, mix(p.secondary, p.on_accent, t)).corner_radii(px(radius)),
                 );
-                window.paint_quad(fill(thumb, rgb(WHITE)).corner_radii(px(11.)));
             },
         )
-        .w(px(47.))
-        .h(px(28.))
+        .w(px(40.))
+        .h(px(20.))
+        .flex_none()
     }
 }
+
 pub(crate) struct SegmentedControl;
 impl SegmentedControl {
     pub(crate) fn render(ui: &Ui<'_, '_>, g: Group) -> Div {
@@ -309,28 +410,31 @@ impl SegmentedControl {
         action: impl Fn(usize) -> Action,
     ) -> Div {
         let x = ui.model.value(key) * cell;
-        let last = crate::model::index(titles.len().saturating_sub(1)) * cell;
-        let stretch = (ui.model.stretch(key) * cell).min(x).min(last - x).max(0.);
+        let p = ui.colors;
         row()
             .relative()
             .flex_none()
-            .h(px(36.))
-            .p(px(3.))
-            .child(
-                Surface {
-                    edge: rgba(LINE),
-                    ..Surface::flat(rgba(CONTROL))
-                }
-                .layer(11.),
-            )
+            .h(px(32.))
+            .rounded(px(CONTROL))
+            .bg(p.subtle_hover)
             .child(
                 div()
                     .absolute()
-                    .top(px(3.))
-                    .left(px(x + 3. - stretch))
-                    .h(px(30.))
-                    .w(px(cell + 2. * stretch))
-                    .child(Surface::glass(0.85).layer(9.)),
+                    .top_0()
+                    .left(px(x))
+                    .h_full()
+                    .w(px(cell))
+                    .child(surface::control(p, p.control, false, 0.))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px((cell - 16.) / 2.))
+                            .w(px(16.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(p.accent),
+                    ),
             )
             .children(titles.iter().enumerate().map(|(i, &title)| {
                 let selected = i == current;
@@ -339,13 +443,11 @@ impl SegmentedControl {
                     .aria_toggled(selected.into())
                     .font(medium())
                     .w(px(cell))
-                    .h(px(30.))
-                    .text_size(px(13.))
-                    .text_color(if selected {
-                        rgb(INK)
-                    } else {
-                        mix(GRAPHITE, INK, ui.highlight(title))
-                    })
+                    .h_full()
+                    .rounded(px(CONTROL))
+                    .bg(p.subtle_hover.opacity(ui.highlight(title)))
+                    .text_size(px(14.))
+                    .text_color(if selected { p.primary } else { p.secondary })
                     .child(title)
             }))
     }
@@ -375,45 +477,88 @@ impl ActionButton {
         title: &'static str,
         action: Action,
     ) -> Stateful<Div> {
-        let hover = ui.highlight_in(title, scope);
+        self.button(ui, scope, title, action, true)
+    }
+
+    pub(crate) fn enabled(
+        self,
+        ui: &Ui<'_, '_>,
+        title: &'static str,
+        action: Action,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        self.button(ui, usize::MAX, title, action, enabled)
+    }
+
+    fn button(
+        self,
+        ui: &Ui<'_, '_>,
+        scope: usize,
+        title: &'static str,
+        action: Action,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        let p = ui.colors;
+        let over = ui.model.value(Key::Hover(title, scope));
+        let press = ui.model.value(Key::Press(title, scope));
+        let state = |normal, hover, pressed| mix(mix(normal, hover, over), pressed, press);
         let (surface, color) = match self {
             Self::Primary => (
-                Surface {
-                    elevation: 0.5,
-                    ..Surface::flat(mix(
-                        INK,
-                        crate::theme::PRIMARY_HOVER,
-                        (hover / 0.45).min(1.),
-                    ))
-                },
-                WHITE,
+                surface::control(p, p.accent_fill(over, press), true, press),
+                p.on_accent
+                    .opacity(1. - if p.dark { 0.5 } else { 0.3 } * press),
             ),
             Self::Secondary => (
-                Surface {
-                    fill: mix(WHITE, crate::theme::SECONDARY_HOVER, (hover / 0.45).min(1.)).into(),
-                    ..Surface::glass(0.38)
-                },
-                GRAPHITE,
+                surface::control(
+                    p,
+                    state(p.control, p.control_hover, p.control_pressed),
+                    false,
+                    press,
+                ),
+                mix(p.primary, p.secondary, press),
             ),
-            Self::Ghost => (Surface::flat(rgb(INK).alpha(hover * 0.12)), INK),
+            Self::Ghost => (
+                div().absolute().inset_0().rounded(px(CONTROL)).bg(state(
+                    p.subtle_hover.alpha(0.),
+                    p.subtle_hover,
+                    p.subtle_pressed,
+                )),
+                mix(p.primary, p.secondary, press),
+            ),
             Self::Destructive => (
-                Surface {
-                    edge: rgb(RED).alpha(0.16),
-                    ..Surface::flat(rgb(RED).alpha(0.035 + hover * 0.12))
-                },
-                RED,
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(CONTROL))
+                    .bg(p.critical.alpha(0.08 * over + 0.06 * press)),
+                p.critical,
             ),
         };
-        ui.button_in(title, scope, title, action)
+        let button = if enabled {
+            ui.button_in(title, scope, title, action).child(surface)
+        } else {
+            row()
+                .id((title, scope))
+                .role(Role::Button)
+                .aria_label(title)
+                .justify_center()
+                .rounded(px(CONTROL))
+                .when(matches!(self, Self::Primary | Self::Secondary), |el| {
+                    el.bg(p.subtle_hover)
+                })
+        };
+        button
             .relative()
-            .h(px(35.))
-            .min_w(px(88.))
-            .px(px(16.))
+            .h(px(32.))
+            .when_else(
+                matches!(self, Self::Primary | Self::Secondary),
+                |el| el.min_w(px(80.)).px(px(12.)),
+                |el| el.px(px(10.)),
+            )
             .flex_none()
-            .child(surface.layer(10.))
-            .font(medium())
-            .text_size(px(13.))
-            .text_color(rgb(color))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(if enabled { color } else { p.disabled })
             .child(title)
     }
 }
@@ -428,8 +573,11 @@ impl StatusPill {
         } else {
             "刷新连接状态"
         };
-        let hover = ui.highlight("endpoint");
-        let text = if ui.model.notice == Some("已复制") {
+        let p = ui.colors;
+        let over = ui.model.value(Key::Hover("endpoint", usize::MAX));
+        let press = ui.model.value(Key::Press("endpoint", usize::MAX));
+        let copied = ui.model.notice == Some("已复制");
+        let text = if copied {
             "已复制".to_owned()
         } else {
             endpoint.unwrap_or_else(|| "未连接".to_owned())
@@ -440,18 +588,67 @@ impl StatusPill {
             .px(px(12.))
             .h(px(28.))
             .min_w(px(if available { 148. } else { 96. }))
-            .child(
-                Surface {
-                    edge: rgb(INK).alpha(0.08 + hover * 0.1),
-                    ..Surface::glass(0.28 + hover)
-                }
-                .layer(10.),
-            )
+            .child(surface::control(
+                p,
+                if copied {
+                    p.success_bg
+                } else {
+                    mix(p.control, p.control_hover, over)
+                },
+                false,
+                press,
+            ))
             .child(ui.model.mark.indicator())
-            .child(number(text, 13.).text_color(rgb(GRAPHITE)))
+            .child(number(text, 12.).text_color(if copied { p.success } else { p.primary }))
     }
 }
 
-pub(crate) fn section(label: &str) -> Div {
-    caption(label).text_color(rgb(GRAPHITE))
+pub(crate) fn caption_label(ui: &Ui<'_, '_>, label: &str) -> Div {
+    caption(label).text_color(ui.colors.secondary)
+}
+
+pub(crate) enum InfoBar {
+    Information,
+    Caution,
+    Critical,
+}
+
+impl InfoBar {
+    pub(crate) fn with_actions(
+        self,
+        ui: &Ui<'_, '_>,
+        message: impl Into<gpui::SharedString>,
+        actions: impl IntoElement,
+    ) -> Div {
+        self.render(ui, message).py(px(8.)).child(actions)
+    }
+
+    pub(crate) fn render(self, ui: &Ui<'_, '_>, message: impl Into<gpui::SharedString>) -> Div {
+        let p = ui.colors;
+        let (bg, icon) = match self {
+            Self::Information => (p.attention_bg, p.accent),
+            Self::Caution => (p.caution_bg, p.caution),
+            Self::Critical => (p.critical_bg, p.critical),
+        };
+        row()
+            .gap(px(12.))
+            .px(px(12.))
+            .py(px(10.))
+            .flex_none()
+            .rounded(px(CONTROL))
+            .border_1()
+            .border_color(p.card_stroke)
+            .bg(bg)
+            .child(
+                row()
+                    .size(px(16.))
+                    .rounded_full()
+                    .justify_center()
+                    .flex_none()
+                    .bg(icon)
+                    .text_color(p.on_accent)
+                    .child(crate::icons::status(self)),
+            )
+            .child(label(message).text_color(p.primary).min_w_0().flex_1())
+    }
 }

@@ -1,6 +1,6 @@
 use super::Symbol;
-use crate::theme::INK;
-use gpui::{Canvas, PathBuilder, canvas, point, prelude::*, px, rgb};
+use crate::theme::Palette;
+use gpui::{Canvas, PathBuilder, canvas, point, prelude::*, px};
 use std::{
     f32::consts::{PI, TAU},
     time::Duration,
@@ -144,10 +144,15 @@ impl Pose {
         self.0
     }
 
-    pub(super) fn draw(self, size: f32, hover: f32) -> Canvas<()> {
+    pub(super) fn draw(self, size: f32, hover: f32, symbol: Symbol) -> Canvas<()> {
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
+                let p = Palette::for_window(window, cx);
+                let color = match symbol {
+                    Symbol::Stopped | Symbol::Offline => p.secondary,
+                    _ => p.accent,
+                };
                 let center = bounds.center();
                 let scale = size / 32.;
                 let (sin, cos) = (0.1 * hover).sin_cos();
@@ -182,7 +187,7 @@ impl Pose {
                         path.close();
                     }
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(INK).alpha(dot.alpha));
+                        window.paint_path(path, color.opacity(dot.alpha));
                     }
                 }
             },

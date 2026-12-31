@@ -2,15 +2,12 @@
 //! candidate rectangle, horizontal scrolling and paint.
 mod buffer;
 mod layout;
-use crate::{
-    squircle::Surface,
-    theme::{INK, LINE},
-};
+use crate::{surface, theme::Palette};
 use buffer::Buffer;
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, MouseButton, Pixels, Point, Render, UTF16Selection, Window, canvas, div,
-    prelude::*, px, rgb, rgba,
+    prelude::*, px,
 };
 use std::ops::Range;
 
@@ -26,6 +23,7 @@ pub(crate) struct TextField {
     buffer: Buffer,
     layout: std::collections::VecDeque<layout::Line>,
     scale: f32,
+    colors: &'static Palette,
     visibility: Visibility,
     follow: bool,
     dragging: bool,
@@ -66,6 +64,7 @@ impl TextField {
             buffer: Buffer::default(),
             layout: std::collections::VecDeque::new(),
             scale: 0.,
+            colors: Palette::for_window(window, cx),
             visibility: Visibility::Plain,
             follow: true,
             dragging: false,
@@ -193,11 +192,13 @@ impl Render for TextField {
         }
         let entity = cx.entity();
         let focus = self.focus.clone();
-        let edge = if focus.is_focused(window) {
-            rgb(INK).alpha(0.62)
-        } else {
-            rgba(LINE)
-        };
+        let focused = focus.is_focused(window);
+        let p = Palette::for_window(window, cx);
+        if self.colors.dark != p.dark {
+            // ShapedLine retains foreground colors, including cached line numbers.
+            self.layout.clear();
+            self.colors = p;
+        }
         div()
             .id("editor")
             .key_context(if self.buffer.multiline {
@@ -215,17 +216,16 @@ impl Render for TextField {
             .when_else(
                 self.buffer.multiline,
                 |el| el.h_full().py(px(12.)).on_scroll(cx.listener(Self::wheel)),
-                |el| el.h(px(35.)),
+                |el| el.h(px(32.)),
             )
-            .px(px(11.))
+            .px(px(10.))
             .cursor_text()
-            .child(
-                Surface {
-                    edge,
-                    ..Surface::glass(0.12)
-                }
-                .layer(10.),
-            )
+            .rounded(px(surface::CONTROL))
+            .border_1()
+            .border_color(p.stroke)
+            .bg(if focused { p.input_active } else { p.control })
+            .when(!focused, |el| el.hover(|s| s.bg(p.control_hover)))
+            .child(surface::input_edge(p, focused))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 MouseButton::Left,
@@ -272,7 +272,7 @@ impl Render for TextField {
                 )
                 .w_full()
                 .when_else(self.buffer.multiline, gpui::Styled::h_full, |el| {
-                    el.h(px(21.))
+                    el.h(px(20.))
                 }),
             )
     }

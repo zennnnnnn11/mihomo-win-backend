@@ -1,14 +1,11 @@
 use super::{Buffer, TextField};
-use crate::{
-    theme::{INK, MUTED},
-    typography,
-};
+use crate::{theme::Palette, typography};
 use gpui::{
     Bounds, ContentMask, Context, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill,
-    point, px, rgb, size,
+    point, px, size,
 };
 use std::ops::Range;
-const HEIGHT: f32 = 21.;
+const HEIGHT: f32 = 20.;
 fn y(i: usize) -> Pixels {
     px(HEIGHT) * i
 }
@@ -36,10 +33,17 @@ impl Line {
             size((self.x(b, r.end) - x).max(px(1.)), px(HEIGHT)),
         )
     }
-    fn paint(&self, b: &Buffer, focus: bool, w: &mut Window, cx: &mut Context<TextField>) {
+    fn paint(
+        &self,
+        p: &Palette,
+        b: &Buffer,
+        focus: bool,
+        w: &mut Window,
+        cx: &mut Context<TextField>,
+    ) {
         let sel = b.selection();
         if focus && !sel.is_empty() && sel.start <= self.range.end && sel.end > self.range.start {
-            w.paint_quad(fill(self.rect(b, sel.clone()), rgb(INK).alpha(0.14)));
+            w.paint_quad(fill(self.rect(b, sel.clone()), p.accent.alpha(0.26)));
         }
         let _ = self
             .shaped
@@ -52,16 +56,16 @@ impl Line {
                 let mut rect = self.rect(b, mark.clone());
                 rect.origin.y += px(HEIGHT - 2.);
                 rect.size.height = px(1.);
-                w.paint_quad(fill(rect, rgb(INK)));
+                w.paint_quad(fill(rect, p.primary));
             }
             if sel.is_empty() && b.head >= self.range.start && b.head <= self.range.end {
-                w.paint_quad(fill(self.rect(b, sel), rgb(INK)));
+                w.paint_quad(fill(self.rect(b, sel), p.primary));
             }
         }
     }
 }
-fn shape(w: &Window, text: &str, mono: bool, muted: bool) -> ShapedLine {
-    let color = rgb(if muted { MUTED } else { INK }).into();
+fn shape(w: &Window, p: &Palette, text: &str, mono: bool, muted: bool) -> ShapedLine {
+    let color = if muted { p.secondary } else { p.primary }.into();
     let runs = if mono {
         typography::code_runs(text, color)
     } else {
@@ -74,8 +78,12 @@ fn shape(w: &Window, text: &str, mono: bool, muted: bool) -> ShapedLine {
             strikethrough: None,
         }]
     };
-    w.text_system()
-        .shape_line(text.to_owned().into(), px(13.), &runs, None)
+    w.text_system().shape_line(
+        text.to_owned().into(),
+        px(if mono { 13. } else { 14. }),
+        &runs,
+        None,
+    )
 }
 impl TextField {
     pub(super) fn hit(&self, p: Point<Pixels>) -> usize {
@@ -182,9 +190,9 @@ impl TextField {
             };
             Line {
                 index: i,
-                number: mono.then(|| shape(w, &(i + 1).to_string(), true, true)),
+                number: mono.then(|| shape(w, self.colors, &(i + 1).to_string(), true, true)),
                 origin: Point::default(),
-                shaped: shape(w, text, mono, empty),
+                shaped: shape(w, self.colors, text, mono, empty),
                 range,
                 masked,
             }
@@ -238,7 +246,7 @@ impl TextField {
         w.with_content_mask(Some(ContentMask { bounds }), |w| {
             for line in &mut self.layout {
                 line.origin.x -= self.scroll.x;
-                line.paint(b, focus, w, cx);
+                line.paint(self.colors, b, focus, w, cx);
             }
         });
     }

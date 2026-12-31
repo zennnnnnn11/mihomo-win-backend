@@ -1,25 +1,24 @@
 use crate::{
     bridge::State,
     components::{
-        ActionButton, GlassCard, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, divider,
-        row, section,
+        ActionButton, Card, PageHeader, SegmentedControl, ToggleSwitch, Ui, column, divider, row,
     },
     model::{Action, Key, Page},
     monitor::Control,
-    theme::{GRAPHITE, INK, LINE, MUTED},
-    typography::number,
+    typography::{body_strong, number},
     workspace::Strip,
 };
-use gpui::{Div, Role, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, Role, div, prelude::*, px};
 
 fn columns(ui: &Ui<'_, '_>, cells: [Div; 5]) -> Div {
     let widths = if ui.wide {
         [73., 154., 0., 128., 53.]
     } else {
-        [52., 124., 0., 77., 49.]
+        [52., 140., 0., 77., 49.]
     };
     row()
         .w_full()
+        .px(px(if ui.wide { 20. } else { 12. }))
         .gap(ui.fit(9., 6.))
         .children(cells.into_iter().zip(widths).map(|(cell, width)| {
             if width == 0. {
@@ -33,30 +32,31 @@ fn header(ui: &Ui<'_, '_>) -> Div {
     columns(
         ui,
         [
-            section("#"),
-            section("类型"),
-            section("匹配规则"),
-            section("策略"),
-            section("状态").text_center(),
+            body_strong("#"),
+            body_strong("类型"),
+            body_strong("匹配规则"),
+            body_strong("策略"),
+            body_strong("状态").text_center(),
         ],
     )
-    .h(px(44.))
+    .h(px(40.))
+    .rounded_t(px(crate::surface::OVERLAY))
+    .bg(ui.colors.subtle_hover)
     .flex_none()
 }
-fn badge(text: &str, color: u32, tint: f32) -> Div {
-    row().child(
-        div()
-            .min_w_0()
-            .truncate()
-            .rounded_full()
-            .px(px(8.))
-            .py(px(2.))
-            .line_height(px(17.))
-            .text_size(px(11.))
-            .text_color(rgb(color))
-            .bg(rgb(color).alpha(tint))
-            .child(text.to_owned()),
-    )
+fn badge(ui: &Ui<'_, '_>, text: &str, enabled: bool, policy: bool) -> Div {
+    let p = ui.colors;
+    let tag = crate::components::badge(ui, text.to_owned())
+        .px(px(6.))
+        .flex_initial()
+        .min_w_0()
+        .truncate();
+    row().child(match (enabled, policy, text) {
+        (false, _, _) => tag.text_color(p.disabled),
+        (true, true, "DIRECT") => tag.bg(p.success_bg).text_color(p.success),
+        (true, true, "REJECT" | "REJECT-DROP") => tag.bg(p.critical_bg).text_color(p.critical),
+        _ => tag,
+    })
 }
 fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
     let model = ui.model;
@@ -85,10 +85,7 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         .aria_toggled(enabled.into())
         .aria_description(format!("{} {}", rule.kind, rule.payload))
         .size_full()
-        .child(ToggleSwitch::track(
-            value,
-            ui.highlight_in("rule-switch", scope),
-        ));
+        .child(ToggleSwitch::track(ui, value, "rule-switch", scope));
     let payload = if rule.payload.is_empty() {
         "—".into()
     } else {
@@ -98,20 +95,24 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         ui,
         [
             number(format!("#{:04}", rule.index), 12.)
-                .text_color(rgb(MUTED))
+                .text_color(ui.colors.secondary)
                 .truncate(),
-            badge(&rule.kind.to_uppercase(), GRAPHITE, 0.06),
+            badge(ui, &rule.kind.to_uppercase(), enabled, false),
             div()
                 .text_size(px(13.))
                 .truncate()
-                .text_color(rgb(if enabled { INK } else { MUTED }))
+                .text_color(if enabled {
+                    ui.colors.primary
+                } else {
+                    ui.colors.disabled
+                })
                 .child(payload),
-            badge(&rule.target, if enabled { GRAPHITE } else { MUTED }, 0.075),
+            badge(ui, &rule.target, enabled, true),
             div().h(px(38.)).child(switch),
         ],
     )
     .border_b_1()
-    .border_color(rgba(LINE))
+    .border_color(ui.colors.divider)
 }
 
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
@@ -132,18 +133,12 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             ),
         ] {
             let enabled = count > 0 && model.pending.is_none();
-            let button = ActionButton::Ghost
-                .render(
-                    &Ui {
-                        inert: ui.inert || !enabled,
-                        ..*ui
-                    },
-                    title,
-                    Action::Monitor(Control::Filtered { disabled }),
-                )
-                .min_w(px(76.))
-                .px(px(10.))
-                .when(!enabled, |el| el.opacity(0.35));
+            let button = ActionButton::Ghost.enabled(
+                ui,
+                title,
+                Action::Monitor(Control::Filtered { disabled }),
+                enabled,
+            );
             actions = actions.child(button);
         }
     }
@@ -168,16 +163,14 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         .child(
             ActionButton::Ghost
                 .render(ui, "刷新", Action::Monitor(Control::RefreshRules))
-                .min_w(px(60.))
-                .px(px(10.)),
+                .mr(px(-10.)),
         );
-    let table = GlassCard::panel()
+    let table = Card::panel(ui)
         .flex_1()
         .min_h_0()
-        .px(px(if ui.wide { 21. } else { 14. }))
         .pb(px(6.))
         .child(header(ui))
-        .child(divider())
+        .child(divider(ui))
         .child(super::table(
             ui,
             &ui.scroll.rules,
@@ -196,7 +189,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             .justify_between()
             .flex_none()
             .mt(ui.fit(15., 10.))
-            .text_color(rgb(MUTED))
+            .text_color(ui.colors.secondary)
             .child(number(format!("{count} / {total} 条规则"), 12.))
             .child(number(format!("已禁用  {}", monitor.disabled), 12.)),
     )

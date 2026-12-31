@@ -3,13 +3,11 @@ use crate::{
     components::{column, row},
     kinetic::{Mark, Symbol},
     motion::Frame,
-    squircle::Surface,
-    theme::{BACKGROUND, GRAPHITE, INK},
-    typography::{caption, display, ui},
+    surface,
+    theme::Palette,
+    typography::{caption, title, ui},
 };
-use gpui::{
-    AnyWindowHandle, AppContext, AsyncApp, Context, Render, Window, prelude::*, px, rgb, size,
-};
+use gpui::{AnyWindowHandle, AppContext, AsyncApp, Context, Render, Window, prelude::*, px, size};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -18,7 +16,8 @@ use std::{
 struct Sheet;
 
 impl Render for Sheet {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window, cx);
         let now = Instant::now();
         let panel = |name: &'static str| {
             row()
@@ -27,8 +26,8 @@ impl Render for Sheet {
                 .h(px(67.))
                 .px(px(24.))
                 .justify_between()
-                .child(Surface::glass(0.4).layer(16.))
-                .child(caption(name).text_color(rgb(GRAPHITE)).w(px(64.)))
+                .child(surface::card(p))
+                .child(caption(name).text_color(p.secondary).w(px(64.)))
         };
         let resting = panel("静态").children(
             [
@@ -46,12 +45,12 @@ impl Render for Sheet {
         );
         column()
             .size_full()
-            .bg(rgb(BACKGROUND))
+            .bg(p.base)
             .font(ui())
-            .text_color(rgb(INK))
+            .text_color(p.primary)
             .p(px(32.))
             .gap(px(13.))
-            .child(display("Meridian", 26.))
+            .child(title("Meridian"))
             .child(resting)
             .children(
                 [
