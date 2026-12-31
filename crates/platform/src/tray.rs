@@ -48,10 +48,22 @@ pub enum Action {
 pub struct Summary {
     pub tooltip: String,
     pub proxy: bool,
-    pub tun: bool,
-    pub applied_tun: Option<bool>,
+    pub tun: TunItem,
     pub mode: RoutingMode,
     pub pending: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TunItem {
+    pub checked: bool,
+    pub pending: bool,
+}
+
+impl TunItem {
+    #[must_use]
+    pub fn action(self) -> Action {
+        Action::Tun(!self.checked)
+    }
 }
 
 fn tip(text: &str) -> [u16; 128] {

@@ -24,21 +24,23 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         || format!("{}模式", Group::Route.label(s)),
         |a| crate::model::runtime_label(a.runtime),
     );
+    let profile = || {
+        format!(
+            "{}  ·  {runtime}",
+            s.profile.as_deref().unwrap_or("默认使用首个配置")
+        )
+    };
     let detail = match state {
-        State::Running if s.sync == ConfigSync::Pending => {
-            format!("{runtime} · 有更改待应用")
-        }
-        State::Running if s.sync == ConfigSync::Unknown => {
-            format!("{runtime} · 无法核对配置，请刷新")
-        }
+        State::Running => match s.sync {
+            ConfigSync::Current => profile(),
+            ConfigSync::Pending => format!("{runtime} · 有更改待应用"),
+            ConfigSync::Unknown => format!("{runtime} · 无法核对配置，请刷新"),
+        },
         State::Stopped if s.profiles == Some(0) => "请前往「配置订阅」导入配置".into(),
-        State::Running | State::Stopped | State::Starting | State::Reloading | State::Stopping => {
-            format!(
-                "{}  ·  {runtime}",
-                s.profile.as_deref().unwrap_or("默认使用首个配置")
-            )
+        State::Stopped | State::Starting | State::Reloading | State::Stopping => profile(),
+        State::Retrying | State::Offline | State::Connecting | State::Failed(_) => {
+            super::core_hint(state).into()
         }
-        _ => super::core_hint(state).into(),
     };
     GlassCard::panel().child(
         row()

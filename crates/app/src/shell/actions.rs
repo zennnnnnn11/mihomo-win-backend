@@ -13,33 +13,6 @@ use mihomo_backend::{SubscriptionImportOptions, SubscriptionOptionsPatch};
 use std::path::PathBuf;
 
 impl Meridian {
-    pub(super) fn finish_desk(
-        &mut self,
-        a: Option<Action>,
-        failure: Option<&'static str>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Action::Desk(t)) = a else { return };
-        if let Some(msg) = failure {
-            if matches!(t, Task::Submit | Task::SaveYaml | Task::ConfirmClear) {
-                self.model.desk.error = Some(msg);
-            }
-            return;
-        }
-        match t {
-            Task::Single(_) | Task::Test => self.model.refreshed(),
-            Task::Submit => self.close_sheet(w, cx),
-            Task::ConfirmDelete => self.model.desk.confirm = Confirm::None,
-            Task::ConfirmClear => {
-                self.model.desk.confirm = Confirm::None;
-                self.fields
-                    .yaml
-                    .update(cx, |e, cx| e.reset(String::new(), cx));
-            }
-            _ => {}
-        }
-    }
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_read();
         self.model.reset_overlay();

@@ -22,6 +22,36 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinHandle};
 
+fn retained_child(reason: CoreFailure) -> bool {
+    match reason {
+        CoreFailure::StopTimeout => true,
+        CoreFailure::InvalidConfig
+        | CoreFailure::IntegrityCheck
+        | CoreFailure::Spawn
+        | CoreFailure::HealthCheck
+        | CoreFailure::CrashLoop => false,
+    }
+}
+
+// Only a confirmed listener may become the system proxy endpoint.
+fn listener(status: &ServiceStatus) -> Option<(&ConfigName, &AppliedConfig)> {
+    match &status.core {
+        Some(CoreState::Running {
+            config, applied, ..
+        }) => Some((config, applied)),
+        None
+        | Some(
+            CoreState::Stopped
+            | CoreState::Validating { .. }
+            | CoreState::Starting { .. }
+            | CoreState::Reloading { .. }
+            | CoreState::Stopping { .. }
+            | CoreState::Backoff { .. }
+            | CoreState::Failed { .. },
+        ) => None,
+    }
+}
+
 impl Settings {
     fn profile_digest(
         &self,
@@ -122,24 +152,19 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             session_end: Arc::default(),
             instance,
         };
-        let ownership = client.data.ownership()?;
-        if ownership != ProxyOwnership::Unowned {
-            let running = ownership == ProxyOwnership::Owned
-                && matches!(
-                    tokio::time::timeout(
-                        mihomo_contract::ipc::FRAME_TIMEOUT,
-                        client.service_status()
-                    )
-                    .await,
-                    Ok(Ok(ServiceStatus {
-                        core: Some(CoreState::Running { .. }),
-                        ..
-                    }))
-                );
-            if !running {
-                tracing::warn!("recovering proxy without a confirmed running core");
-                client.data.restore(false)?;
-            }
+        let recover = match client.data.ownership()? {
+            ProxyOwnership::Unowned => false,
+            ProxyOwnership::Owned => !matches!(
+                tokio::time::timeout(mihomo_contract::ipc::FRAME_TIMEOUT, client.service_status()).await,
+                Ok(Ok(status)) if listener(&status).is_some()
+            ),
+            ProxyOwnership::Pending
+            | ProxyOwnership::RestorePending
+            | ProxyOwnership::ExternallyChanged => true,
+        };
+        if recover {
+            tracing::warn!("recovering proxy without a confirmed running core");
+            client.data.restore(false)?;
         }
         // Recover profile edits on library and preferences access. A locked
         // subscription index must never prevent stopping the core.
@@ -263,11 +288,21 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         let _lease = self.data.lease()?;
         // A start or reload can commit even when its reply is lost. Only
         // the service can tell us which profile is safe to remove.
-        match self.service_status().await?.core {
-            Some(CoreState::Stopped) => {}
-            Some(CoreState::Failed { reason }) if reason != CoreFailure::StopTimeout => {}
-            Some(CoreState::Running { config, .. }) if &config != name => {}
-            _ => return Err(Error::Busy),
+        let reserved = match self.service_status().await?.core {
+            Some(CoreState::Stopped) => false,
+            Some(CoreState::Failed { reason }) => retained_child(reason),
+            Some(CoreState::Running { config, .. }) => &config == name,
+            None
+            | Some(
+                CoreState::Starting { .. }
+                | CoreState::Validating { .. }
+                | CoreState::Reloading { .. }
+                | CoreState::Stopping { .. }
+                | CoreState::Backoff { .. },
+            ) => true,
+        };
+        if reserved {
+            return Err(Error::Busy);
         }
         self.data.delete_with_subscription(name)
     }
@@ -387,7 +422,9 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
                     Some(CoreState::Starting { .. } | CoreState::Validating { .. }) => {
                         BackendState::Connecting
                     }
-                    _ => BackendState::Offline,
+                    None | Some(CoreState::Stopped | CoreState::Stopping { .. }) => {
+                        BackendState::Offline
+                    }
                 },
                 Err(Error::Service(_)) => BackendState::Failed,
                 Err(_) => BackendState::Offline,
@@ -436,14 +473,12 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
                 return Err(e);
             }
         };
-        let commit = match &status.core {
-            Some(CoreState::Running {
-                config, applied, ..
-            }) if config == name && applied.digest == digest => {
+        let commit = listener(&status)
+            .filter(|(config, applied)| *config == name && applied.digest == digest)
+            .ok_or(Error::NoListener)
+            .and_then(|(config, applied)| {
                 self.data.apply(config, applied.runtime.mixed_port, false)
-            }
-            _ => Err(Error::NoListener),
-        };
+            });
         if let Err(e) = commit {
             self.data.restore(false)?;
             return Err(e);
@@ -470,7 +505,13 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
             }) => Ok(Some((config, applied))),
             Some(CoreState::Stopped) => Ok(None),
             Some(CoreState::Failed { .. }) => Err(Error::CoreFailed),
-            Some(_) => Err(Error::Busy),
+            Some(
+                CoreState::Starting { .. }
+                | CoreState::Validating { .. }
+                | CoreState::Stopping { .. }
+                | CoreState::Reloading { .. }
+                | CoreState::Backoff { .. },
+            ) => Err(Error::Busy),
             None => Err(Error::Disconnected),
         }
     }
@@ -531,13 +572,18 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         let config = name.clone();
         let request = match session.lifecycle_request(Request::Status).await?.core {
             Some(CoreState::Running { .. }) => Request::Reload { config },
-            Some(CoreState::Failed {
-                reason: CoreFailure::StopTimeout,
-            }) => return Err(Error::CoreFailed),
+            Some(CoreState::Failed { reason }) if retained_child(reason) => {
+                return Err(Error::CoreFailed);
+            }
             Some(CoreState::Stopped | CoreState::Backoff { .. } | CoreState::Failed { .. }) => {
                 Request::Start { config }
             }
-            Some(_) => return Err(Error::Busy),
+            Some(
+                CoreState::Validating { .. }
+                | CoreState::Starting { .. }
+                | CoreState::Reloading { .. }
+                | CoreState::Stopping { .. },
+            ) => return Err(Error::Busy),
             None => return Err(Error::Disconnected),
         };
         session.activate(name, request, lease).await
@@ -610,10 +656,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         let _lease = self.data.lease()?;
         self.data.restore(false)?;
         let status = self.session().lifecycle_request(Request::Restart).await?;
-        if let Some(CoreState::Running {
-            config, applied, ..
-        }) = &status.core
-        {
+        if let Some((config, applied)) = listener(&status) {
             self.data.apply(config, applied.runtime.mixed_port, false)?;
         }
         Ok(status)
@@ -637,17 +680,10 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// Requires the confirmed running profile and a verified `WinINet` commit.
     pub async fn enable_system_proxy(&self) -> Result<SystemProxyStatus> {
         let _lease = self.data.lease()?;
-        let result = match self.service_status().await {
-            Ok(ServiceStatus {
-                core:
-                    Some(CoreState::Running {
-                        config, applied, ..
-                    }),
-                ..
-            }) => self.data.apply(&config, applied.runtime.mixed_port, true),
-            Ok(_) => Err(Error::NoListener),
-            Err(e) => Err(e),
-        };
+        let result = self.service_status().await.and_then(|status| {
+            let (config, applied) = listener(&status).ok_or(Error::NoListener)?;
+            self.data.apply(config, applied.runtime.mixed_port, true)
+        });
         if let Err(e) = result {
             self.data.restore(false)?;
             return Err(e);

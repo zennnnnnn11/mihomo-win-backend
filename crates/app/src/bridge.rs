@@ -120,8 +120,20 @@ impl State {
     pub(crate) fn can_start(self) -> bool {
         match self {
             Self::Stopped | Self::Retrying => true,
-            Self::Failed(reason) => reason != CoreFailure::StopTimeout,
-            _ => false,
+            Self::Failed(reason) => match reason {
+                CoreFailure::StopTimeout => false,
+                CoreFailure::InvalidConfig
+                | CoreFailure::IntegrityCheck
+                | CoreFailure::Spawn
+                | CoreFailure::HealthCheck
+                | CoreFailure::CrashLoop => true,
+            },
+            Self::Connecting
+            | Self::Offline
+            | Self::Running
+            | Self::Starting
+            | Self::Reloading
+            | Self::Stopping => false,
         }
     }
 }

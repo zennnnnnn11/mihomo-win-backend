@@ -4,6 +4,8 @@ mod inspect;
 mod overview;
 mod preferences;
 mod profiles;
+#[cfg(test)]
+mod projection_tests;
 mod providers;
 mod proxies;
 mod rules;
@@ -87,7 +89,7 @@ fn recovery(s: &Snapshot) -> Option<(&'static str, Action)> {
         Some(ProxyOwnership::ExternallyChanged) => {
             Some(("重新接管", Action::Toggle(Setting::Proxy)))
         }
-        _ => None,
+        None | Some(ProxyOwnership::Owned | ProxyOwnership::Unowned) => None,
     }
 }
 fn proxy(ui: &Ui<'_, '_>) -> Div {
@@ -175,33 +177,54 @@ fn sync_action(sync: ConfigSync) -> Option<(&'static str, Action)> {
 }
 
 fn core_action(s: &Snapshot) -> (&'static str, Action) {
+    let start = |label| {
+        if s.profiles == Some(0) {
+            ("导入配置", Action::ChooseProfile)
+        } else {
+            (label, Action::Start)
+        }
+    };
     match s.state {
         State::Running => ("停止内核", Action::Stop),
-        State::Failed(CoreFailure::StopTimeout) => ("重试停止", Action::Stop),
+        State::Failed(reason) => match reason {
+            CoreFailure::StopTimeout => ("重试停止", Action::Stop),
+            CoreFailure::InvalidConfig
+            | CoreFailure::IntegrityCheck
+            | CoreFailure::Spawn
+            | CoreFailure::HealthCheck
+            | CoreFailure::CrashLoop => start("重新启动"),
+        },
         State::Starting | State::Reloading | State::Stopping => ("刷新状态", Action::Refresh),
         State::Offline | State::Connecting => ("重新连接", Action::Refresh),
-        _ if s.profiles == Some(0) => ("导入配置", Action::ChooseProfile),
-        State::Retrying => ("立即启动", Action::Start),
-        State::Failed(_) => ("重新启动", Action::Start),
-        State::Stopped => ("启动内核", Action::Start),
+        State::Retrying => start("立即启动"),
+        State::Stopped => start("启动内核"),
+    }
+}
+
+fn secondary_action(s: &Snapshot) -> Option<(&'static str, Action)> {
+    match s.state {
+        State::Running => Some(sync_action(s.sync).unwrap_or(("重载配置", Action::Reload))),
+        State::Retrying => Some(("取消重试", Action::Stop)),
+        State::Connecting
+        | State::Offline
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping
+        | State::Failed(_) => None,
     }
 }
 
 fn core_buttons(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let (label, action) = core_action(s);
-    let secondary = match s.state {
-        State::Running => Some(sync_action(s.sync).unwrap_or(("重载配置", Action::Reload))),
-        State::Retrying => Some(("取消重试", Action::Stop)),
-        _ => None,
-    };
     row()
         .gap(px(8.))
         .child(ActionButton::Primary.render(ui, label, action))
         .when(action == Action::Start && s.library.len() > 1, |el| {
             el.child(ActionButton::Ghost.render(ui, "切换配置", Action::ChooseProfile))
         })
-        .when_some(secondary, |el, (text, a)| {
+        .when_some(secondary_action(s), |el, (text, a)| {
             el.child(ActionButton::Ghost.render(ui, text, a))
         })
 }
@@ -219,7 +242,9 @@ fn core_hint(state: State) -> &'static str {
             CoreFailure::CrashLoop => "已暂停自动重试，请检查配置或换用其他配置",
             CoreFailure::StopTimeout => "请先重试停止，内核退出后才能重新启动",
         },
-        _ => "内核运行后可查看此页",
+        State::Stopped | State::Running | State::Starting | State::Reloading | State::Stopping => {
+            "内核运行后可查看此页"
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 use crate::{
-    bridge::{AppId, Appearance, Command, Edit, Metrics, Snapshot, State},
+    bridge::{
+        AppId, Appearance, Command, CommandError, CommandResult, Edit, Metrics, Snapshot, State,
+    },
     motion::{Frame, Pace, Track},
 };
 use mihomo_backend::{
@@ -196,6 +198,13 @@ pub(crate) enum Overlay {
     Loopback,
     Profile,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DraftChange {
+    Accept(Form),
+    CloseProfile,
+    ClearYaml,
+}
+
 pub(crate) struct AppModel {
     pub(crate) desk: crate::workspace::Desk,
     pub(crate) preview: bool,
@@ -442,6 +451,48 @@ impl AppModel {
             self.glide(Key::Navigation, Pace::Control, 0., f32::from(page as u8));
         }
     }
+
+    /// Both a successful apply and a partial save commit the local draft.
+    /// Only the view can update text fields or close a focused sheet.
+    pub(crate) fn complete(&mut self, result: CommandResult) -> Option<DraftChange> {
+        use crate::workspace::{Confirm, Task};
+
+        let action = self.pending.take();
+        self.provider_row = None;
+        let quiet = matches!(
+            action,
+            Some(Action::Drawer(true) | Action::Desk(Task::Load))
+        );
+        match result {
+            Ok(message) => self.notice = (!quiet).then_some(message),
+            Err(CommandError::Saved(message)) => self.notice = Some(message),
+            Err(CommandError::Failed(message)) => {
+                if matches!(
+                    action,
+                    Some(Action::Desk(
+                        Task::Submit | Task::SaveYaml | Task::ConfirmClear
+                    ))
+                ) {
+                    self.desk.error = Some(message);
+                }
+                self.notice = Some(message);
+                return None;
+            }
+        }
+        match action? {
+            Action::Save(form) => return Some(DraftChange::Accept(form)),
+            Action::Desk(Task::Submit) => return Some(DraftChange::CloseProfile),
+            Action::Desk(Task::Single(_) | Task::Test) => self.refreshed(),
+            Action::Desk(Task::ConfirmDelete) => self.desk.confirm = Confirm::None,
+            Action::Desk(Task::ConfirmClear) => {
+                self.desk.confirm = Confirm::None;
+                return Some(DraftChange::ClearYaml);
+            }
+            _ => {}
+        }
+        None
+    }
+
     pub(crate) fn command(&mut self, a: Action) -> Option<Command> {
         Some(match a {
             Action::Toggle(s) => {

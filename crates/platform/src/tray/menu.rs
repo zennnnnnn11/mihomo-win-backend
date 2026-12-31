@@ -40,7 +40,7 @@ fn action(id: i32, state: &Summary) -> Option<Action> {
     Some(match id {
         1 => Action::Show,
         3 => Action::Proxy(!state.proxy),
-        4 => Action::Tun(!state.tun),
+        4 => state.tun.action(),
         5 => Action::Route(RoutingMode::Rule),
         6 => Action::Route(RoutingMode::Global),
         7 => Action::Route(RoutingMode::Direct),
@@ -60,7 +60,7 @@ impl Drop for Popup {
 fn items(state: &Summary) -> impl Iterator<Item = (usize, &'static str)> {
     (1..).zip(ITEMS).filter_map(|(id, label)| {
         let label = match id {
-            4 if state.applied_tun.is_some_and(|on| on != state.tun) => "TUN 虚拟网卡（已保存）",
+            4 if state.tun.pending => "TUN 虚拟网卡（已保存）",
             8 if !state.pending => return None,
             _ => label,
         };
@@ -75,7 +75,7 @@ pub(super) fn show(hwnd: HWND, state: &Summary, anchor: Option<POINT>) -> Result
         let flags = match id {
             2 | 9 => MF_SEPARATOR,
             3 if state.proxy => MF_STRING | MF_CHECKED,
-            4 if state.tun => MF_STRING | MF_CHECKED,
+            4 if state.tun.checked => MF_STRING | MF_CHECKED,
             _ => MF_STRING,
         };
         let label = native::wide(label)?;
@@ -105,23 +105,31 @@ pub(super) fn show(hwnd: HWND, state: &Summary, anchor: Option<POINT>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tray::TunItem;
+
     #[test]
-    fn pending_changes_only_mark_tun_when_its_value_differs() {
-        let mut state = Summary {
-            pending: true,
-            ..Default::default()
-        };
-        for saved in [false, true] {
-            state.tun = saved;
-            for live in [None, Some(saved), Some(!saved)] {
-                state.applied_tun = live;
-                let tun = if live == Some(!saved) {
-                    "TUN 虚拟网卡（已保存）"
-                } else {
-                    "TUN 虚拟网卡"
-                };
-                assert!(items(&state).any(|item| item == (4, tun)));
-                assert!(items(&state).any(|item| item == (8, "应用更改")));
+    fn menu_presents_the_three_independent_flags() {
+        for tun in [false, true] {
+            for tun_pending in [false, true] {
+                for pending in [false, true] {
+                    let state = Summary {
+                        tun: TunItem {
+                            checked: tun,
+                            pending: tun_pending,
+                        },
+                        pending,
+                        ..Default::default()
+                    };
+                    let label = if tun_pending {
+                        "TUN 虚拟网卡（已保存）"
+                    } else {
+                        "TUN 虚拟网卡"
+                    };
+                    assert_eq!(items(&state).find(|item| item.0 == 4), Some((4, label)));
+                    assert_eq!(items(&state).any(|item| item == (8, "应用更改")), pending);
+                    assert_eq!(action(4, &state), Some(Action::Tun(!tun)));
+                    assert_eq!(action(8, &state), pending.then_some(Action::Apply));
+                }
             }
         }
     }
@@ -130,7 +138,6 @@ mod tests {
     fn menu_actions_are_based_on_the_displayed_snapshot() {
         let state = Summary {
             proxy: true,
-            tun: false,
             ..Default::default()
         };
         assert_eq!(action(3, &state), Some(Action::Proxy(false)));
@@ -145,7 +152,10 @@ mod tests {
         assert_eq!(action(10, &state), Some(Action::Exit));
         assert_eq!(action(8, &state), None);
         let pending = Summary {
-            tun: true,
+            tun: TunItem {
+                checked: true,
+                pending: true,
+            },
             pending: true,
             ..state
         };

@@ -4,10 +4,10 @@ mod inspect;
 mod providers;
 use crate::workspace::Task as Desk;
 use crate::{
-    bridge::{Client, Command, CommandError, Event, Metrics, State, TelemetryScope},
+    bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
-    model::{Action, AppModel, Key, Page, Setting},
+    model::{Action, AppModel, DraftChange, Key, Page, Setting},
     motion::{Frame, NOTICE_LIFETIME},
     pages,
     squircle::Surface,
@@ -167,27 +167,20 @@ impl Meridian {
                 self.model.snapshot.update_known = true;
             }
             Event::Done(result) => {
-                let action = self.model.pending.take();
-                self.model.provider_row = None;
-                self.finish_maintenance(action, result.is_ok(), window, cx);
-                let failure = match result {
-                    Err(CommandError::Failed(msg)) => Some(msg),
-                    Ok(_) | Err(CommandError::Saved(_)) => None,
-                };
-                if failure.is_none()
-                    && let Some(Action::Save(form)) = action
-                {
-                    self.fields.accept(form, &self.model.snapshot.settings, cx);
+                self.finish_maintenance(self.model.pending, result.is_ok(), window, cx);
+                match self.model.complete(result) {
+                    Some(DraftChange::Accept(form)) => {
+                        self.fields.accept(form, &self.model.snapshot.settings, cx);
+                    }
+                    Some(DraftChange::CloseProfile) => self.close_sheet(window, cx),
+                    Some(DraftChange::ClearYaml) => self
+                        .fields
+                        .yaml
+                        .update(cx, |field, cx| field.reset(String::new(), cx)),
+                    None => {}
                 }
-                self.finish_desk(action, failure, window, cx);
-                if !matches!(
-                    action,
-                    Some(Action::Drawer(true) | Action::Desk(Desk::Load))
-                ) || result.is_err()
-                {
-                    self.report(result.unwrap_or_else(CommandError::message), cx);
-                } else {
-                    self.model.notice = None;
+                if self.model.notice.is_some() {
+                    self.dismiss_later(cx);
                 }
                 if let Some(path) = self.local_file.take() {
                     self.import_local(path, cx);

@@ -14,7 +14,7 @@ use gpui::{
     WindowHandle, WindowingRequest,
 };
 use mihomo_backend::windows::ProxyOwnership;
-use mihomo_platform::tray::{Action as TrayAction, Summary, Updater};
+use mihomo_platform::tray::{Action as TrayAction, Summary, TunItem, Updater};
 use std::{cell::Cell, rc::Rc};
 use tokio::sync::mpsc;
 
@@ -49,7 +49,7 @@ impl Resume {
     }
 }
 
-fn summary(snapshot: &Snapshot) -> Summary {
+pub(crate) fn summary(snapshot: &Snapshot) -> Summary {
     let title = snapshot.state.title();
     let mut tooltip = match snapshot.endpoint() {
         Some(address) => format!("Meridian · {title} ({address})"),
@@ -67,10 +67,40 @@ fn summary(snapshot: &Snapshot) -> Summary {
     Summary {
         tooltip,
         proxy: snapshot.ownership() == Some(ProxyOwnership::Owned),
-        tun: snapshot.settings.runtime.tun.enable,
-        applied_tun: snapshot.applied.map(|a| a.runtime.tun_enabled),
+        tun: TunItem {
+            checked: snapshot.settings.runtime.tun.enable,
+            pending: snapshot.tun_difference().is_some(),
+        },
         mode: snapshot.settings.runtime.mode,
         pending: snapshot.sync == crate::bridge::ConfigSync::Pending,
+    }
+}
+
+pub(crate) fn tray_command(action: TrayAction) -> Option<Command> {
+    Some(match action {
+        TrayAction::Proxy(enabled) => Command::SetSystemProxy(enabled),
+        TrayAction::Tun(enabled) => Command::Update(Edit::Tun(enabled)),
+        TrayAction::Route(mode) => Command::SetRoutingMode(mode),
+        TrayAction::Apply => Command::ReloadCore,
+        TrayAction::Show | TrayAction::Exit | TrayAction::Registered(_) => return None,
+    })
+}
+
+pub(crate) fn retained_warning(
+    previous: Option<&'static str>,
+    event: &Event,
+) -> Option<&'static str> {
+    match event {
+        Event::Done(Err(error)) => Some(error.message()),
+        Event::Warning(msg) | Event::Saved(Err(msg)) => Some(*msg),
+        Event::Catalogues(_)
+        | Event::ProviderRow(_)
+        | Event::Initial(_)
+        | Event::Background(_)
+        | Event::Progress(_)
+        | Event::Snapshot(_)
+        | Event::Done(Ok(_))
+        | Event::Saved(Ok(_)) => previous,
     }
 }
 
@@ -221,12 +251,16 @@ impl Desktop {
             TelemetryScope::default()
         );
         assert!(cx.update(|cx| cx.windows().is_empty()));
+        // A failed reply can arrive before GPUI delivers the close notification.
+        let failed = crate::bridge::CommandError::Failed("保存失败");
+        self.receive(Event::Done(Err(failed)), cx);
+        assert_eq!(self.warning.take(), Some(failed.message()));
         // Dispatch once with the stale handle before processing suspension,
         // then exercise the headless path without Shell or a live backend.
         let initial = summary(self.snapshot.as_ref().ok_or("missing snapshot")?);
         for action in [
-            TrayAction::Tun(!initial.tun),
-            TrayAction::Tun(initial.tun),
+            initial.tun.action(),
+            TrayAction::Tun(initial.tun.checked),
             TrayAction::Proxy(!initial.proxy),
             TrayAction::Proxy(initial.proxy),
             TrayAction::Route(RoutingMode::Direct),
@@ -247,7 +281,8 @@ impl Desktop {
                     .ok_or("missing tray response")?;
                 assert!(!matches!(event, Event::Done(Err(_))));
                 // The preview saved the second TUN edit. Simulate a failed live reload.
-                if action == TrayAction::Tun(initial.tun) && matches!(event, Event::Done(_)) {
+                if action == TrayAction::Tun(initial.tun.checked) && matches!(event, Event::Done(_))
+                {
                     self.verify_headless_tray_reload_warning(cx);
                 } else {
                     self.receive(event, cx);
@@ -255,7 +290,7 @@ impl Desktop {
             }
             let updated = summary(self.snapshot.as_ref().ok_or("missing tray snapshot")?);
             match action {
-                TrayAction::Tun(value) => assert_eq!(updated.tun, value),
+                TrayAction::Tun(value) => assert_eq!(updated.tun.checked, value),
                 TrayAction::Proxy(value) => assert_eq!(updated.proxy, value),
                 TrayAction::Route(mode) => assert_eq!(updated.mode, mode),
                 _ => return Err("unexpected tray action".into()),
@@ -296,27 +331,24 @@ impl Desktop {
             Event::Done(_) => self.resume.busy.set(false),
             _ => {}
         }
-        if let Some(handle) = self.window {
-            let _ = handle.update(cx, |view, window, cx| view.event(event, window, cx));
-        } else {
-            match event {
-                Event::Done(Err(error)) => self.warning = Some(error.message()),
-                Event::Warning(msg) | Event::Saved(Err(msg)) => self.warning = Some(msg),
-                _ => {}
-            }
+        // A close notification may still be queued when the reply arrives.
+        let warning = retained_warning(self.warning, &event);
+        if let Some(handle) = self.window
+            && handle
+                .update(cx, |view, window, cx| view.event(event, window, cx))
+                .is_ok()
+        {
+            return;
         }
+        self.warning = warning;
     }
 
     fn apply(&self, action: TrayAction, cx: &mut AsyncApp) {
         if self.resume.busy.get() {
             return;
         }
-        let command = match action {
-            TrayAction::Proxy(enabled) => Command::SetSystemProxy(enabled),
-            TrayAction::Tun(enabled) => Command::Update(Edit::Tun(enabled)),
-            TrayAction::Route(mode) => Command::SetRoutingMode(mode),
-            TrayAction::Apply => Command::ReloadCore,
-            TrayAction::Show | TrayAction::Exit | TrayAction::Registered(_) => return,
+        let Some(command) = tray_command(action) else {
+            return;
         };
         // A closed window can still have a queued close notification. Only
         // consume the command when GPUI actually enters the view callback.
@@ -450,8 +482,8 @@ mod tests {
         snapshot.settings.system_proxy_enabled = true;
         let projected = summary(&snapshot);
         assert_eq!(projected.tooltip, "Meridian · 已连接 (127.0.0.1:7890)");
-        assert!(!projected.proxy && projected.tun);
-        assert_eq!(projected.applied_tun, None);
+        assert!(!projected.proxy && projected.tun.checked);
+        assert!(!projected.tun.pending);
         assert_eq!(projected.mode, RoutingMode::Global);
         snapshot.applied = Some(AppliedConfig {
             digest: mihomo_backend::update::Sha256Digest([1; 32]),
@@ -463,8 +495,8 @@ mod tests {
         });
         snapshot.sync = crate::bridge::ConfigSync::Pending;
         let pending = summary(&snapshot);
-        assert!(pending.pending && pending.tun);
-        assert_eq!(pending.applied_tun, Some(false));
+        assert!(pending.pending && pending.tun.checked);
+        assert!(pending.tun.pending);
         assert_eq!(pending.mode, RoutingMode::Global);
         assert!(
             pending
@@ -474,11 +506,11 @@ mod tests {
         snapshot.applied.as_mut().unwrap().runtime.tun_enabled = true;
         let mode_only = summary(&snapshot);
         assert!(mode_only.pending);
-        assert_eq!(mode_only.applied_tun, Some(mode_only.tun));
+        assert!(!mode_only.tun.pending);
         snapshot.settings.runtime.tun.enable = false;
         let reversed = summary(&snapshot);
-        assert!(!reversed.tun && reversed.tooltip.contains("TUN 已开启"));
-        assert_eq!(reversed.applied_tun, Some(true));
+        assert!(!reversed.tun.checked && reversed.tooltip.contains("TUN 已开启"));
+        assert!(reversed.tun.pending);
         snapshot.sync = crate::bridge::ConfigSync::Unknown;
         assert!(!summary(&snapshot).pending);
         assert!(summary(&snapshot).tooltip.contains("配置状态待确认"));

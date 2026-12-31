@@ -98,7 +98,10 @@ fn details(r: &Remote) -> Div {
                 ),
         )
 }
-fn override_status(s: &Snapshot) -> &'static str {
+pub(super) fn override_status(s: &Snapshot, edited: bool) -> &'static str {
+    if edited {
+        return "未保存";
+    }
     match s.sync {
         ConfigSync::Pending => "配置有更改待应用",
         ConfigSync::Unknown => "配置状态待确认",
@@ -108,7 +111,7 @@ fn override_status(s: &Snapshot) -> &'static str {
     }
 }
 
-fn profile_status(s: &Snapshot) -> &'static str {
+pub(super) fn profile_status(s: &Snapshot) -> &'static str {
     if s.state != State::Running {
         return "上次使用";
     }
@@ -119,7 +122,11 @@ fn profile_status(s: &Snapshot) -> &'static str {
     }
 }
 
-fn profile_action(s: &Snapshot, active: bool, i: usize) -> Option<(&'static str, Action)> {
+pub(super) fn profile_action(
+    s: &Snapshot,
+    active: bool,
+    i: usize,
+) -> Option<(&'static str, Action)> {
     if active && s.state == State::Running {
         super::sync_action(s.sync)
     } else if s.state.can_start() || s.state == State::Running {
@@ -280,11 +287,7 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
                 .flex_none()
                 .justify_between()
                 .child(display("覆写内容", 20.))
-                .child(badge(if edited {
-                    "未保存"
-                } else {
-                    override_status(s)
-                })),
+                .child(badge(override_status(s, edited))),
         )
         .child(
             div()
@@ -373,11 +376,11 @@ mod tests {
     fn apply_targets_the_current_profile_and_includes_cleared_overrides() {
         let mut s = Snapshot::empty(State::Running);
         s.settings.override_yaml = Some("{}".into());
-        assert_eq!(override_status(&s), "已生效");
+        assert_eq!(override_status(&s, false), "已生效");
         assert_eq!(profile_action(&s, true, 0), None);
         s.sync = ConfigSync::Pending;
         assert!(profile_status(&s).contains("待应用"));
-        assert!(override_status(&s).contains("待应用"));
+        assert!(override_status(&s, false).contains("待应用"));
         assert_eq!(
             profile_action(&s, true, 0),
             Some(("应用更改", Action::Reload))
@@ -387,9 +390,9 @@ mod tests {
             Some(("启用", Action::Desk(Task::Activate(1))))
         );
         s.settings.override_yaml = None;
-        assert!(override_status(&s).contains("待应用"));
+        assert!(override_status(&s, false).contains("待应用"));
         s.sync = ConfigSync::Unknown;
-        assert!(override_status(&s).contains("待确认"));
+        assert!(override_status(&s, false).contains("待确认"));
         assert_eq!(
             profile_action(&s, true, 0),
             Some(("刷新状态", Action::Refresh))
