@@ -20,6 +20,19 @@ fn assert_desktop_rules(root: &yaml::Mapping) {
         policy["rule-set:cn-domains"],
         root["dns"]["default-nameserver"]
     );
+    assert_eq!(
+        root["dns"]["direct-nameserver"],
+        root["dns"]["default-nameserver"]
+    );
+    assert_eq!(root["dns"]["cache-algorithm"], "arc");
+    assert_eq!(root["dns"]["prefer-h3"], false);
+    assert_eq!(root["dns"]["use-hosts"], true);
+    assert_eq!(root["dns"]["use-system-hosts"], true);
+    assert_eq!(root["dns"]["fake-ip-filter-mode"], "blacklist");
+    let fake_ip_filter = root["dns"]["fake-ip-filter"].as_array().unwrap();
+    for entry in ["stun.l.google.com", "lens.l.google.com", "+.tailscale.io"] {
+        assert!(fake_ip_filter.iter().any(|item| item == entry));
+    }
     for (key, behavior) in [
         ("microsoft@cn", "domain"),
         ("win-update", "domain"),
@@ -41,6 +54,10 @@ fn assert_desktop_rules(root: &yaml::Mapping) {
     assert!(root["rule-providers"].get("category-ads-all").is_none());
     let rules = root["rules"].as_array().unwrap();
     let pos = |rule: &str| rules.iter().position(|r| r == rule).unwrap();
+    assert!(pos("PROCESS-NAME,tailscale.exe,DIRECT") < pos("RULE-SET,google,节点选择"));
+    assert!(
+        pos("IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve") < pos("RULE-SET,google,节点选择")
+    );
     assert!(pos("RULE-SET,microsoft@cn,DIRECT") < pos("RULE-SET,google,节点选择"));
     assert!(pos("RULE-SET,geolocation-!cn,节点选择") < pos("RULE-SET,cn-domains,DIRECT"));
     assert_eq!(rules.last(), Some(&json!("MATCH,节点选择")));

@@ -32,8 +32,13 @@ tun:
   route-exclude-address: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']
 
 dns:
+  prefer-h3: false
+  cache-algorithm: arc
+  use-hosts: true
+  use-system-hosts: true
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
+  fake-ip-filter-mode: blacklist
   fake-ip-filter:
     - '+.localhost'
     - '+.local'
@@ -43,11 +48,14 @@ dns:
     - '+.msftconnecttest.com'
     - 'time.windows.com'
     - '+.pool.ntp.org'
+    - '*.ntp.org.cn'
     - 'ntp.*.*'
     - 'time.*.*'
     - 'time.apple.com'
     - 'stun.*.*'
     - 'stun.*.*.*'
+    - 'stun.l.google.com'
+    - 'lens.l.google.com'
     - 'localhost.ptlogin2.qq.com'
     - 'localhost.sec.qq.com'
     - '+.market.xiaomi.com'
@@ -69,8 +77,10 @@ dns:
     - '+.steamcontent.com'
     - '+.ts.net'
     - '+.tailscale.com'
+    - '+.tailscale.io'
   default-nameserver: &domestic ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query']
   proxy-server-nameserver: *domestic
+  direct-nameserver: *domestic
   nameserver: &foreign ['https://1.1.1.1/dns-query#节点选择', 'https://8.8.8.8/dns-query#节点选择']
   # First match wins. Keep service exceptions ahead of the broader regional sets.
   nameserver-policy:
@@ -187,6 +197,10 @@ rules:
   - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
   - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve
+  - PROCESS-NAME,tailscale.exe,DIRECT
+  - PROCESS-NAME,tailscaled.exe,DIRECT
+  - PROCESS-NAME,tailscale-ipn.exe,DIRECT
   - IP-CIDR6,::1/128,DIRECT,no-resolve
   - IP-CIDR6,fc00::/7,DIRECT,no-resolve
   - IP-CIDR6,fe80::/10,DIRECT,no-resolve
