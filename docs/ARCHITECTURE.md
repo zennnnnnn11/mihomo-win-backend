@@ -405,6 +405,8 @@ Create one [`Client`](../crates/controller/src/transport.rs) per child and clone
 
 The [wire decoder](../crates/controller/src/wire.rs) normalizes upstream JSON into contract types. Connection metadata borrows source and destination IP strings from the input where possible, then parses them into address types before publishing a snapshot.
 
+The decoder orders strategy groups once for Meridian and `mihomo-ctl proxy groups`. It puts selectors first, other groups next and `GLOBAL` last, sorting by exact name within each tier. Member order comes from the core. The [Proxies page](../crates/app/src/pages/proxies.rs) tracks selection and scroll position by group name across catalogue refreshes ([P-023](PITFALLS.md#p-023--group-order-can-change-after-a-node-selection)).
+
 Each request owns its Hyper connection driver and has a 30 s default deadline. The body and WebSocket message limits are 4 MiB. The [stream adapters](../crates/controller/src/streams.rs) keep the latest snapshot or 32 log messages and report dropped items via `RecvError::Lagged`. The service resumes with the latest snapshot after lag and disconnects lagging log subscribers.
 
 `Timeouts.idle` defaults to 10 s for `/traffic` and `/memory`. `/connections` adds its requested interval. `/logs` is event-driven and uses `Timeouts.log_idle`, which defaults to `None`. A quiet log socket stays open until EOF, a close frame, an error or cancellation. Set `Some(duration)` only when a log silence deadline is intentional. All streams retain a handshake deadline and reconnect with delays doubling from 250 ms to 8 s. Dropping the final receiver interrupts connection setup, reads and backoff.

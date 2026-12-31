@@ -6,7 +6,7 @@ use crate::{
     surface::{self, CONTROL, OVERLAY},
     theme::Palette,
     typography::{body_strong, caption, number},
-    workspace::{Strip, Task, delay},
+    workspace::{Sort, Strip, Task, delay},
 };
 use gpui::{Div, MouseButton, Role, WeakEntity, div, prelude::*, px, uniform_list};
 use mihomo_backend::controller::{GroupKind, Proxy, ProxyGroup};
@@ -214,6 +214,12 @@ impl Grid {
         line
     }
 }
+
+fn node_list_id(name: &str, sort: Sort, filter: &str) -> gpui::SharedString {
+    // Both the group name and the filter can contain the sort delimiter.
+    format!("nodes-{}:{name}-{sort:?}-{filter}", name.len()).into()
+}
+
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let m = ui.model;
     let s = &m.snapshot;
@@ -248,10 +254,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         mark: m.mark,
     };
     let rows = grid.order.len().div_ceil(grid.columns);
-    let id = gpui::SharedString::from(format!(
-        "nodes-{}-{:?}-{}",
-        grid.group, m.desk.sort, m.desk.filter
-    ));
+    let id = node_list_id(&g.name, m.desk.sort, &m.desk.filter);
     ui.scroll.nodes.identify(&id);
     page.child(
         div()
@@ -299,4 +302,71 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
                     .mr(px(-10.)),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bridge::{Catalogues, Snapshot, catalog::Probe},
+        model::AppModel,
+        scroll::Region,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn node_selection_keeps_group_and_scroll_when_a_group_is_inserted() -> Result<(), &'static str>
+    {
+        let selector = |name: &str| ProxyGroup {
+            name: name.into(),
+            kind: GroupKind::Selector,
+            members: vec!["Tokyo".into(), "Paris".into()],
+            selected: Some("Tokyo".into()),
+            fixed: None,
+        };
+        let mut snapshot = Snapshot::empty(State::Running);
+        Arc::make_mut(&mut snapshot.nodes)
+            .groups
+            .push(selector("节点选择"));
+        let mut model = AppModel::new(true, false);
+        model.receive(snapshot.clone());
+        let region = Region::default();
+        let desk = &model.desk;
+        let group = &model.snapshot.nodes.groups[desk.group];
+        let id = node_list_id(&group.name, desk.sort, &desk.filter);
+        region.identify(&id);
+        region.handle().set_offset(gpui::point(px(0.), px(-84.)));
+
+        let nodes = Arc::make_mut(&mut snapshot.nodes);
+        nodes.preview(Probe::Select("节点选择".into(), "Paris".into()))?;
+        nodes.groups.insert(0, selector("手动选择"));
+        model.receive_catalogues(Catalogues {
+            nodes: snapshot.nodes,
+            rules: snapshot.rules,
+            providers: snapshot.providers,
+        });
+
+        assert_eq!(model.desk.group, 1);
+        let selected = &model.snapshot.nodes.groups[model.desk.group];
+        assert_eq!(selected.name, "节点选择");
+        assert_eq!(selected.selected.as_deref(), Some("Paris"));
+        let refreshed = node_list_id(&selected.name, model.desk.sort, &model.desk.filter);
+        region.identify(&refreshed);
+        assert_eq!(region.handle().offset().y, px(-84.));
+        assert_eq!(refreshed, id);
+        Ok(())
+    }
+
+    #[test]
+    fn node_list_distinguishes_group_sort_and_filter_even_with_delimiters() {
+        let id = node_list_id("A", Sort::Default, "B-Default-C");
+        for other in [
+            node_list_id("A-Default-B", Sort::Default, "C"),
+            node_list_id("B", Sort::Default, "B-Default-C"),
+            node_list_id("A", Sort::Latency, "B-Default-C"),
+            node_list_id("A", Sort::Default, "C"),
+        ] {
+            assert_ne!(id, other);
+        }
+    }
 }

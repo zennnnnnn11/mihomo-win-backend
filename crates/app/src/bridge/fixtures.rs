@@ -46,9 +46,9 @@ fn nodes() -> Nodes {
         );
     }
     for (name, kind, selected, count) in [
-        ("自动选择", GroupKind::UrlTest, 1, 18),
         ("手动选择", GroupKind::Selector, 3, 18),
         ("流媒体", GroupKind::Fallback, 0, 9),
+        ("自动选择", GroupKind::UrlTest, 1, 18),
         ("负载均衡", GroupKind::LoadBalance, 2, 12),
     ] {
         data.groups.push(ProxyGroup {

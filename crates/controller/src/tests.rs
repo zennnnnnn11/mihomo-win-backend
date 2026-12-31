@@ -200,6 +200,33 @@ async fn proxy_and_group_shapes_and_selection() {
 }
 
 #[tokio::test]
+async fn group_order_is_independent_of_map_iteration_and_preserves_members() -> crate::Result<()> {
+    let (client, mut server) = pair(false);
+    let expected = [
+        ("手动选择", "Selector", ["Tokyo", "Paris"]),
+        ("节点选择", "Selector", ["自动测速", "DIRECT"]),
+        ("Backup", "Fallback", ["Zurich", "Paris"]),
+        ("自动测速", "URLTest", ["Tokyo", "Berlin"]),
+        ("GLOBAL", "Selector", ["节点选择", "DIRECT"]),
+    ];
+    let mut upstream =
+        expected.map(|(name, kind, all)| json!({"name": name, "type": kind, "all": all}));
+    for _ in 0..upstream.len() {
+        upstream.rotate_left(1);
+        let body = json!({"proxies": upstream}).to_string();
+        let (groups, seen) = tokio::join!(client.groups(), server.answer(StatusCode::OK, body));
+        assert_eq!(seen.route, "GET /group");
+        let groups = groups?;
+        assert_eq!(groups.len(), expected.len());
+        for (group, (name, _, members)) in groups.iter().zip(expected) {
+            assert_eq!(group.name, name);
+            assert_eq!(group.members, members);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn probe_queries_and_failed_measurements() {
     let (client, mut server) = pair(false);
     let url = "https://a.test/x?a=b&c=d";

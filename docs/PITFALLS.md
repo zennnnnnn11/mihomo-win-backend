@@ -112,6 +112,12 @@ The [TUN parser](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/sing
 
 Omitting a provider proxy leaves [the internal connection](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/listener/inner/tcp.go#L30-L39) subject to [ordinary routing](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/tunnel/tunnel.go#L324-L418), including the global selector. Use `proxy: DIRECT` for desktop rule refreshes so they can run when all nodes are down.
 
+### P-023 — Group order can change after a node selection
+
+[`GET /group`](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/hub/route/groups.go#L31-L41) builds its array by iterating the [`tunnel.Proxies()` map](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/tunnel/tunnel.go#L219-L221). A refresh after a selection can move the same group to a different index, shuffling the cards and resetting an index-keyed node list.
+
+Sort only the outer array in the controller. Put selectors first, other groups next and `GLOBAL` last, breaking ties by exact name. Preserve each group's `all` order. Key the node list by group name, sort and filter so inserting another group preserves the scroll position.
+
 ---
 
 ## 2. Windows Platform & Environment Pitfalls

@@ -183,7 +183,13 @@ fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
             panic!("missing preview");
         };
         assert_eq!(first.nodes.groups.len(), 4);
-        assert!(first.nodes.groups[0].fixed.is_some());
+        assert!(
+            first
+                .nodes
+                .groups
+                .iter()
+                .any(|g| g.name == "自动选择" && g.fixed.is_some())
+        );
         assert_eq!(first.library.len(), 3);
         let derived = slug("", "Zürich Alpine!", &first.library).unwrap();
         assert_eq!(derived.as_str(), "z-rich-alpine.yaml");
@@ -193,7 +199,13 @@ fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
         // Unfix fixed UrlTest group, then select another node and test delay.
         assert!(tx.send(Command::Nodes(Probe::Unfix("自动选择".into()))));
         let (s, res) = reply(&mut client).await;
-        assert!(res.is_ok() && s.nodes.groups[0].fixed.is_none());
+        assert!(res.is_ok());
+        assert!(
+            s.nodes
+                .groups
+                .iter()
+                .any(|g| g.name == "自动选择" && g.fixed.is_none())
+        );
 
         assert!(tx.send(Command::Nodes(Probe::Select(
             "手动选择".into(),
@@ -201,10 +213,9 @@ fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
         ))));
         let (s, res) = reply(&mut client).await;
         assert!(res.is_ok());
-        assert_eq!(
-            s.nodes.groups[1].selected.as_deref(),
-            Some("东京 · Tokyo 01")
-        );
+        assert!(s.nodes.groups.iter().any(|g| {
+            g.name == "手动选择" && g.selected.as_deref() == Some("东京 · Tokyo 01")
+        }));
 
         assert!(tx.send(Command::Nodes(Probe::Group {
             group: "自动选择".into(),

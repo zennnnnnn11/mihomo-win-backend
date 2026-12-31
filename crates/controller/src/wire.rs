@@ -75,9 +75,26 @@ struct Group {
     fixed: Option<String>,
 }
 
+fn group_order(group: &ProxyGroup) -> (u8, &str) {
+    let rank = if group.name == "GLOBAL" {
+        2
+    } else {
+        match group.kind {
+            GroupKind::Selector => 0,
+            GroupKind::UrlTest
+            | GroupKind::Fallback
+            | GroupKind::LoadBalance
+            | GroupKind::Relay
+            | GroupKind::Smart
+            | GroupKind::Other => 1,
+        }
+    };
+    (rank, &group.name)
+}
+
 pub(crate) fn groups(bytes: &[u8]) -> Result<Vec<ProxyGroup>> {
     let data: Proxies<Option<Vec<Group>>> = decode(bytes)?;
-    Ok(data
+    let mut groups: Vec<_> = data
         .proxies
         .unwrap_or_default()
         .into_iter()
@@ -96,7 +113,10 @@ pub(crate) fn groups(bytes: &[u8]) -> Result<Vec<ProxyGroup>> {
             selected: nonempty(g.now),
             fixed: nonempty(g.fixed),
         })
-        .collect())
+        .collect();
+    // GET /group walks a Go map. Only the outer list is unordered (P-023).
+    groups.sort_unstable_by(|a, b| group_order(a).cmp(&group_order(b)));
+    Ok(groups)
 }
 
 #[derive(Deserialize)]
