@@ -1,9 +1,13 @@
 //! User-session subscriptions. Lock ordering for writers is subscriptions
 //! then profiles. No storage lock or transport selection guard spans an await.
 
+mod machine;
+#[cfg(test)]
+mod model;
 mod store;
 mod transport;
 
+pub(crate) use machine::should_forget_active;
 pub(crate) use transport::SubscriptionClient;
 
 use std::{
@@ -289,17 +293,21 @@ impl SubscriptionRecord {
         }
     }
 
-    fn success(&mut self, fetched: &FetchedSubscription) -> Result<()> {
-        self.usage = fetched.metadata.usage;
-        self.home_url = fetched
-            .metadata
-            .web_page_url
-            .as_ref()
-            .map(ToString::to_string);
-        self.server_interval_minutes = fetched.metadata.update_interval_minutes;
-        self.source_kind = Some(fetched.kind);
-        self.last_route = Some(fetched.route);
-        self.last_updated_unix_ms = Some(now_ms()?);
+    fn apply_success(
+        &mut self,
+        usage: Option<SubscriptionUsage>,
+        home_url: Option<String>,
+        server_interval_minutes: Option<u64>,
+        source_kind: SourceKind,
+        last_route: TransportRoute,
+        now_ms: u64,
+    ) -> Result<()> {
+        self.usage = usage;
+        self.home_url = home_url;
+        self.server_interval_minutes = server_interval_minutes;
+        self.source_kind = Some(source_kind);
+        self.last_route = Some(last_route);
+        self.last_updated_unix_ms = Some(now_ms);
         self.last_error = None;
         self.bump()
     }
@@ -330,7 +338,7 @@ fn safe_message(error: &Error) -> String {
 const DOWNLOADS: usize = 3;
 
 struct Download {
-    snapshot: store::Snapshot,
+    snapshot: machine::Snapshot,
     mode: crate::ProfileMode,
     result: Result<FetchedSubscription>,
 }
@@ -353,13 +361,10 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Session<B> {
         due_at: Option<u64>,
     ) -> Result<Option<Download>> {
         let snap = self.data.subscriptions()?.snapshot(name)?;
-        let record = snap.previous.as_ref().ok_or(Error::NoSubscription)?;
-        // An earlier batch item may have blocked while this one was disabled,
-        // rescheduled, or refreshed by a different caller.
-        if due_at.is_some_and(|now| !record.schedule().is_some_and(|s| s.is_due(now))) {
+        let Some(mode) = machine::check_fetch_eligibility(&snap, due_at)? else {
             return Ok(None);
-        }
-        let mode = snap.profile.as_ref().ok_or(ConfigError::NotFound)?.mode;
+        };
+        let record = snap.previous.as_ref().ok_or(Error::NoSubscription)?;
         let result = self.data.download(record, mode).await;
         Ok(Some(Download {
             snapshot: snap,

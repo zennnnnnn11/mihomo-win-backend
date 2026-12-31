@@ -208,7 +208,7 @@ impl<B: WinInetBackend + Clone> Data<B> {
     pub(crate) fn forget_profile(&self, name: &ConfigName) -> Result<()> {
         let _lock = self.lock()?;
         let mut s = self.read_settings()?;
-        if s.active_profile.as_ref() == Some(name) {
+        if crate::subscriptions::should_forget_active(s.active_profile.as_ref(), name) {
             s.active_profile = None;
             s.active_port = None;
             self.save(&s)?;

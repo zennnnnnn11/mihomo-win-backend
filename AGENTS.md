@@ -21,6 +21,9 @@ Every core brain directly drives production code and is backed by an exhaustive 
 | --- | --- | --- |
 | Service supervision & update install | `crates/service/src/supervisor/machine.rs`, `watchdog.rs` | `crates/service/src/supervisor/model.rs` (BFS: 350 states, 41,724 transitions) |
 | WinINet proxy ownership & rollback | `crates/platform/src/proxy/machine.rs` | `crates/platform/src/proxy/model.rs` (BFS: 124,410 states, 742,199 transitions; explicitly tracks 2,029 WinINet TOCTOU races) |
+| MSI provisioning & rollback | `crates/provision/src/machine.rs` | `crates/provision/src/model.rs` (BFS: 306 states, 792 transitions; reverse-BFS zero-wedge proof) |
+| Subscription 3-file persistence & recovery | `crates/backend/src/subscriptions/machine.rs` | `crates/backend/src/subscriptions/model.rs` (BFS: 69,947 states, 265,431 transitions; reverse-BFS crash & concurrency proof) |
+| Session watchdog coordination | `crates/backend/src/monitor/machine.rs` | `crates/backend/src/monitor/model.rs` (BFS: 276 states, 2,297 transitions; reverse-BFS liveness proof) |
 | Desktop UI & tray projection | `crates/app/src/bridge.rs`, `model.rs`, `desktop.rs`, `pages.rs`, `pages/profiles.rs` | `crates/app/src/pages/projection_tests.rs` (2,612,736 Cartesian combinations) |
 
 ## Change Navigation Map
@@ -31,12 +34,13 @@ Every core brain directly drives production code and is backed by an exhaustive 
 | IPC v2 requests, responses, streams | `crates/contract/src/ipc/mod.rs`, `frame.rs`, `session.rs`, `crates/service/src/ipc_server.rs`, `crates/backend/src/rpc.rs` |
 | Profile compilation, desktop base, policy | `crates/config/src/compiler.rs`, `yaml.rs`, `policy.rs`, `desktop.yaml`, `store.rs` |
 | Outbound node models & share links | `crates/outbound/tools/generate.py` (`--check` required!), `crates/outbound/src/share/` |
-| Subscriptions, scheduling, recovery | `crates/subscription/src/`, `crates/backend/src/subscriptions.rs`, `subscriptions/store.rs` |
+| Subscriptions, scheduling, recovery | `crates/subscription/src/`, `crates/backend/src/subscriptions.rs`, `subscriptions/machine.rs`, `subscriptions/store.rs`, `subscriptions/model.rs` |
+| Session watchdog & power recovery | `crates/backend/src/monitor.rs`, `monitor/machine.rs`, `monitor/model.rs` |
 | WinINet proxy takeover & recovery | `crates/platform/src/proxy/machine.rs`, `proxy.rs`, `proxy/bypass.rs`, `proxy/wininet.rs`, `proxy/model.rs` |
 | Desktop state, tray, commands | `crates/app/src/bridge.rs`, `bridge/live.rs`, `bridge/library.rs`, `bridge/worker.rs`, `desktop.rs`, `model.rs`, `shell.rs` |
 | Desktop pages & GPUI widgets | `crates/app/src/pages.rs`, `pages/*.rs`, `components.rs`, `fields.rs`, `text_field.rs`, `visual_tests.rs` |
 | Tray Win32 icon & popup menu | `crates/platform/src/tray.rs`, `tray/menu.rs` (keep business comparisons in `crates/app/src/desktop.rs`) |
-| Offline MSI / Burn installer | `installer/artifacts.lock.json`, `installer/package/*.wxs`, `installer/bundle/*.wxs`, `crates/provision/`, `scripts/Build-Installer.ps1` |
+| Offline MSI / Burn installer | `installer/artifacts.lock.json`, `installer/package/*.wxs`, `installer/bundle/*.wxs`, `crates/provision/src/machine.rs`, `crates/provision/src/transaction.rs`, `crates/provision/src/model.rs`, `scripts/Build-Installer.ps1` |
 
 ## Verification
 

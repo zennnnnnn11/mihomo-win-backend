@@ -1,3 +1,8 @@
+mod machine;
+#[cfg(test)]
+mod model;
+
+use self::machine::{Effect, ProbeDecision, WatchdogMachine};
 use crate::{
     Backend, Error, Event, Result, Subscription, WinInetBackend,
     lifecycle::{BackendState as State, CoreState},
@@ -161,7 +166,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             rpc: self.rpc.clone(),
             state: self.state.clone(),
             lifecycle: self.subscribe_lifecycle(),
-            last_running: None,
+            machine: WatchdogMachine::new(),
             source,
             lost: self.rpc.lost.subscribe(),
             refresh: self.refresh.clone(),
@@ -211,7 +216,7 @@ struct Watchdog<B> {
     rpc: Arc<Rpc>,
     state: watch::Sender<State>,
     lifecycle: Subscription<CoreState>,
-    last_running: Option<CoreState>,
+    machine: WatchdogMachine,
     source: Source,
     lost: watch::Receiver<()>,
     refresh: watch::Sender<()>,
@@ -225,18 +230,6 @@ fn publish(tx: &watch::Sender<State>, state: State) {
         *old = state;
         true
     });
-}
-
-fn offline(core: &CoreState) -> Option<State> {
-    match core {
-        CoreState::Stopped | CoreState::Stopping { .. } => Some(State::Offline),
-        CoreState::Failed { .. } => Some(State::Failed),
-        CoreState::Starting { .. } => Some(State::Connecting),
-        CoreState::Backoff { .. } => Some(State::Recovering),
-        CoreState::Running { .. } | CoreState::Validating { .. } | CoreState::Reloading { .. } => {
-            None
-        }
-    }
 }
 
 async fn probe<B: WinInetBackend + Clone>(
@@ -269,27 +262,40 @@ impl<B: WinInetBackend + Clone> Watchdog<B> {
         }
     }
 
+    fn execute(&self, effect: Effect) {
+        match effect {
+            Effect::None => {}
+            Effect::Publish(state) => publish(&self.state, state),
+            Effect::ForcePublish(state) => {
+                self.state.send_replace(state);
+            }
+            Effect::Protect(state) => self.protect(state),
+            Effect::NotifyRefresh => {
+                self.refresh.send_replace(());
+            }
+        }
+    }
+
     fn reconcile(&mut self, core: &CoreState) {
-        if let Some(state) = offline(core) {
-            self.protect(state);
-        } else if let CoreState::Running {
-            config, applied, ..
-        } = core
-        {
-            match self.data.apply(config, applied.runtime.mixed_port, false) {
-                Ok(()) => {
-                    // A second client can reload or change mode while the
-                    // connection stays Ready. Notify views once per change.
-                    if self.last_running.as_ref() == Some(core) {
-                        publish(&self.state, State::Ready);
-                    } else {
-                        self.last_running = Some(core.clone());
-                        self.state.send_replace(State::Ready);
+        match self.machine.on_probe_ok(core) {
+            ProbeDecision::Ignore => {}
+            ProbeDecision::Protect(state) => self.protect(state),
+            ProbeDecision::ApplyRunning => {
+                if let CoreState::Running {
+                    config, applied, ..
+                } = core
+                {
+                    match self.data.apply(config, applied.runtime.mixed_port, false) {
+                        Ok(()) => {
+                            let effect = self.machine.on_apply_ok(core);
+                            self.execute(effect);
+                        }
+                        Err(e) => {
+                            tracing::error!(error = %e, "proxy reconciliation failed");
+                            let effect = WatchdogMachine::on_apply_failed();
+                            self.execute(effect);
+                        }
                     }
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "proxy reconciliation failed");
-                    self.protect(State::Failed);
                 }
             }
         }
@@ -299,69 +305,63 @@ impl<B: WinInetBackend + Clone> Watchdog<B> {
         let period = Duration::from_secs(2);
         let mut timer = time::interval_at(time::Instant::now() + period, period);
         timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        let (mut online, mut suspended, mut debounce) = (false, false, false);
-        let (mut due, mut recovery) = (false, false);
         loop {
             // Loss always preempts an outstanding health check. Cancellation
             // discards an interrupted frame, never leaving it in the RPC slot.
             tokio::select! {
                 biased;
                 signal = self.lifecycle.signal() => match signal {
-                    Ok(Signal::Connected) => { online = true; due = true; }
+                    Ok(Signal::Connected) => {
+                        let effect = self.machine.on_lifecycle_connected();
+                        self.execute(effect);
+                    }
                     Ok(Signal::Sample(core)) => {
-                        if let Some(state) = offline(&core) {
-                            self.protect(if suspended { State::Suspended } else { state });
-                        } else if matches!(core, CoreState::Running {..}) {
-                            due = true;
-                        }
+                        let effect = self.machine.on_lifecycle_sample(&core);
+                        self.execute(effect);
                     }
                     Ok(Signal::Lost) => {
-                        online = false;
-                        self.protect(if suspended {State::Suspended} else {State::Offline});
+                        let effect = self.machine.on_lifecycle_lost();
+                        self.execute(effect);
                     }
-                    Ok(Signal::Rejected(e)) => {self.protect(State::Failed); return Err(e.into());}
-                    Err(e) => {self.protect(State::Failed); return Err(e);}
+                    Ok(Signal::Rejected(e)) => {
+                        self.protect(State::Failed);
+                        return Err(e.into());
+                    }
+                    Err(e) => {
+                        self.protect(State::Failed);
+                        return Err(e);
+                    }
                 },
                 _ = self.lost.changed() => {
-                    self.protect(if suspended {State::Suspended} else {State::Offline});
-                    due = false;
+                    let effect = self.machine.on_rpc_lost();
+                    self.execute(effect);
                 }
-                event = self.source.next() => match event {
-                    Some(Event::Suspended) => {
-                        suspended = true;
-                        publish(&self.state, State::Suspended);
-                    }
-                    Some(Event::Resumed | Event::NetworkChanged) => {
-                        if event == Some(Event::Resumed) { suspended = false; }
-                        if !suspended { debounce = true; publish(&self.state, State::Recovering); }
-                    }
-                    Some(Event::RecoveryDue) => {
-                        debounce = false;
-                        recovery = true;
-                        due = true;
-                        self.refresh.send_replace(());
-                    }
-                    None => {self.protect(State::Failed); return Err(Error::StreamClosed);}
+                event = self.source.next() => if let Some(event) = event {
+                    let effect = self.machine.on_event(event);
+                    self.execute(effect);
+                } else {
+                    self.protect(State::Failed);
+                    return Err(Error::StreamClosed);
                 },
-                result = probe(&self.rpc, &self.data, recovery), if due && online && !suspended && !debounce => {
-                    due = false;
+                result = probe(&self.rpc, &self.data, self.machine.recovery_pending()), if self.machine.should_probe() => {
                     match result {
-                        Ok((core, _lease)) => {
-                            recovery = false;
-                            self.reconcile(&core);
-                        }
+                        Ok((core, _lease)) => self.reconcile(&core),
                         // A foreground transaction owns the next observation.
                         // Its lifecycle event or the timer will wake us again.
-                        Err(Error::Busy) => {}
+                        Err(Error::Busy) => {
+                            let effect = self.machine.on_probe_busy();
+                            self.execute(effect);
+                        }
                         Err(e) => {
-                            tracing::warn!(error=%e, "service probe failed");
-                            self.protect(State::Offline);
+                            tracing::warn!(error = %e, "service probe failed");
+                            let effect = self.machine.on_probe_failed();
+                            self.execute(effect);
                         }
                     }
                 }
-                _ = timer.tick(), if !due || !online => {
-                    due = true;
-                    if !online && !suspended {self.protect(State::Offline);}
+                _ = timer.tick(), if self.machine.needs_tick() => {
+                    let effect = self.machine.on_tick();
+                    self.execute(effect);
                 }
             }
         }
