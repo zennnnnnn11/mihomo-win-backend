@@ -744,10 +744,9 @@ impl StatusPill {
         };
         ui.button("endpoint", label, Action::Endpoint)
             .relative()
-            .gap(px(8.))
             .px(px(12.))
             .h(px(28.))
-            .min_w(px(if available { 148. } else { 96. }))
+            .min_w(px(if available { 124. } else { 72. }))
             .child(surface::control(
                 p,
                 if copied {
@@ -758,7 +757,6 @@ impl StatusPill {
                 false,
                 press,
             ))
-            .child(ui.model.mark.indicator())
             .child(number(text, 12.).text_color(if copied { p.success } else { p.primary }))
     }
 }
