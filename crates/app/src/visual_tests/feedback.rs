@@ -573,10 +573,21 @@ fn material_selects_the_painted_window_and_content_surfaces() -> Check {
                     cx.notify();
                 })?;
                 draw_after(cx, 0);
+                let hero = bounds(cx, "overview-hero")?;
                 cx.update(|w, _| {
                     let p = Palette::for_appearance(appearance).with_material(material);
                     let viewport = w.viewport_size().scale(w.scale_factor());
                     let quads = w.painted_quads();
+                    // The padding to the left of the emblem should show the plain card.
+                    let at = point(hero.left() + px(12.), hero.center().y).scale(w.scale_factor());
+                    let surface = quads
+                        .iter()
+                        .rev()
+                        .find(|q| q.bounds.contains(&at) && q.content_mask.bounds.contains(&at));
+                    assert_eq!(
+                        surface.and_then(|q| q.background.as_solid()),
+                        Some(p.card.into())
+                    );
                     let root = quads.iter().find(|q| q.bounds.size == viewport);
                     if material == EffectiveMaterial::Mica {
                         // GPUI may cull a fully transparent root.
@@ -992,7 +1003,7 @@ fn outbound_click_reveals_and_focuses_cached_group_without_node_load() -> Check 
 }
 
 #[test]
-fn overview_wash_obeys_contrast_and_static_chart_requests_no_frames() -> Check {
+fn static_overview_requests_no_frames_on_any_material() -> Check {
     overview_fixture(|handle, cx| {
         handle.update(cx, |view, _, cx| {
             view.model.appearance.motion = true;
@@ -1011,11 +1022,6 @@ fn overview_wash_obeys_contrast_and_static_chart_requests_no_frames() -> Check {
                 cx.notify();
             })?;
             draw_after(cx, 1200);
-            if material == EffectiveMaterial::Contrast {
-                assert!(cx.debug_bounds("hero-wash").is_none());
-            } else {
-                assert_eq!(bounds(cx, "hero-wash")?.size.width, px(92.));
-            }
             cx.update(|w, cx| {
                 w.simulate_next_frame(cx);
                 w.draw(cx).clear(cx);

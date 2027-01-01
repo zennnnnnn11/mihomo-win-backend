@@ -550,10 +550,11 @@ async fn review(
         window.bounds_changed(cx);
         assert!((window.viewport_size().width - viewport.width).abs() <= px(1.));
         assert!((window.viewport_size().height - viewport.height).abs() <= px(1.));
-        window.draw(cx).clear(cx);
     })?;
     for page in Page::ALL {
         raw.update(cx, |_, window, cx| {
+            // The preceding review may have changed the view since its last capture.
+            window.draw(cx).clear(cx);
             click(window, cx, 90., nav_center(page, viewport.height));
             window.draw(cx).clear(cx);
         })?;

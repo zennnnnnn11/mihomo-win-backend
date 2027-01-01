@@ -161,25 +161,6 @@ impl Palette {
         }
     }
 
-    pub(crate) fn hero_wash(&self, state: crate::bridge::State) -> Option<Rgba> {
-        use crate::bridge::State;
-        if self.material == EffectiveMaterial::Contrast {
-            return None;
-        }
-        let (light, dark) = match state {
-            State::Running => (0x005f_b80f, 0x60cd_ff14),
-            State::Failed(_) => (0xc42b_1c0a, 0xff99_a40f),
-            State::Stopped
-            | State::Offline
-            | State::Connecting
-            | State::Starting
-            | State::Reloading
-            | State::Stopping
-            | State::Retrying => (0x0000_0006, 0xffff_ff0a),
-        };
-        Some(rgba(if self.dark { dark } else { light }))
-    }
-
     pub(crate) fn primary_button(&self, hover: f32, pressed: f32) -> (Rgba, Rgba) {
         (
             self.accent
@@ -308,29 +289,6 @@ mod tests {
                 if material == EffectiveMaterial::Contrast {
                     assert!(contrast(p.card, p.stroke) >= 3.);
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn hero_wash_preserves_text_contrast_and_respects_contrast_mode() {
-        use crate::bridge::State;
-        use mihomo_backend::lifecycle::CoreFailure;
-        for dark in [false, true] {
-            for (state, light, night) in [
-                (State::Running, 0x005f_b80f, 0x60cd_ff14),
-                (State::Stopped, 0x0000_0006, 0xffff_ff0a),
-                (State::Offline, 0x0000_0006, 0xffff_ff0a),
-                (State::Failed(CoreFailure::Spawn), 0xc42b_1c0a, 0xff99_a40f),
-            ] {
-                let wash = rgba(if dark { night } else { light });
-                for p in [Palette::new(dark), Palette::solid(dark)] {
-                    assert_eq!(p.hero_wash(state), Some(wash));
-                    let bg = p.base.blend(p.layer).blend(p.card).blend(wash);
-                    assert!(contrast(bg, p.primary) >= 7.);
-                    assert!(contrast(bg, p.secondary) >= 4.5);
-                }
-                assert_eq!(Palette::contrast(dark).hero_wash(state), None);
             }
         }
     }

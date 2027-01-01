@@ -10,7 +10,7 @@ use crate::{
     surface::CONTROL,
     typography::{body_strong, caption, label, number, semibold, subtitle},
 };
-use gpui::{Div, Role, div, linear_color_stop, linear_gradient, prelude::*, px};
+use gpui::{Div, Role, div, prelude::*, px};
 
 const GAP: f32 = 16.;
 
@@ -113,23 +113,6 @@ fn hero(ui: &Ui<'_, '_>, small: bool) -> (Div, Option<Div>) {
     let card = Card::panel(ui)
         .debug_selector(|| "overview-hero".into())
         .h_full()
-        .when_some(ui.colors.hero_wash(state), |el, wash| {
-            el.child(
-                div()
-                    .absolute()
-                    .left(px(1.))
-                    .top(px(1.))
-                    .bottom(px(1.))
-                    .w(px(92.))
-                    .debug_selector(|| "hero-wash".into())
-                    .rounded_l(px(crate::surface::OVERLAY - 1.))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(wash, 0.),
-                        linear_color_stop(wash.alpha(0.), 1.),
-                    )),
-            )
-        })
         .child(
             column()
                 .size_full()
