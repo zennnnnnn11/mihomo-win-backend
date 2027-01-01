@@ -4,7 +4,7 @@ use std::{borrow::Cow, path::PathBuf, sync::OnceLock};
 
 const FACES: [&str; 4] = ["Regular", "Medium", "Semibold", "Bold"];
 static INSTALLED: OnceLock<Families> = OnceLock::new();
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Families {
     pub(crate) misans: bool,
     pub(crate) cascadia: bool,
@@ -47,8 +47,8 @@ pub(crate) fn register(cx: &App) {
     });
 }
 
-pub(crate) fn families() -> &'static Families {
-    INSTALLED.get_or_init(Families::default)
+pub(crate) fn families() -> Families {
+    INSTALLED.get().copied().unwrap_or_default()
 }
 
 #[cfg(all(test, feature = "visual-tests"))]

@@ -290,6 +290,7 @@ struct Metadata<'a> {
     destination_port: Port<'a>,
     host: Option<String>,
     process: Option<String>,
+    process_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -329,7 +330,7 @@ impl Tracker<'_> {
                 .value()
                 .ok_or(Error::InvalidResponse)?,
             host: nonempty(meta.host),
-            process: nonempty(meta.process),
+            process: nonempty(meta.process_path).or_else(|| nonempty(meta.process)),
             started_at_unix_ms: u64::try_from(start.unix_timestamp_nanos().div_euclid(1_000_000))
                 .map_err(|_| Error::InvalidResponse)?,
             upload_bytes: self.upload,

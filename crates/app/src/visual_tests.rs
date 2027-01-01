@@ -1,5 +1,6 @@
 //! Test focus and visibility in memory. Render preview frames only on a hidden D3D target.
 //! Set `MERIDIAN_FRAME_DIR` to an output directory to retain PNGs for review.
+mod activity;
 mod drawers;
 mod marks;
 use crate::{
@@ -810,6 +811,7 @@ fn review_activity(
         Ok::<_, &'static str>(())
     })??;
     capture(handle, "ActivityLongRule", cx)?;
+    activity::capture_activity_states(handle, cx)?;
     handle.update(cx, |view, window, cx| {
         view.model.samples(Metrics::fixture(Stream::Connections));
         view.activate(Action::Monitor(Control::Pause), window, cx);

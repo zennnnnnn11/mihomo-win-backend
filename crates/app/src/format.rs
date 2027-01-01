@@ -92,6 +92,55 @@ pub(crate) fn updated(timestamp: Option<&str>) -> String {
         )
 }
 
+pub(crate) fn rate(value: u64) -> String {
+    format!("{}/s", bytes(value))
+}
+
+pub(crate) fn duration(start: u64, end: u64) -> String {
+    let Some(delta) = end.checked_sub(start) else {
+        return "—".into();
+    };
+    let seconds = delta / 1000;
+    if seconds == 0 {
+        format!("{delta} 毫秒")
+    } else if seconds < 60 {
+        format!("{seconds} 秒")
+    } else if seconds < 3600 {
+        format!("{} 分 {} 秒", seconds / 60, seconds % 60)
+    } else {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    }
+}
+
+pub(crate) fn date_time(ms: u64) -> String {
+    if let Some(zone) = timestamp_zone(ms) {
+        format!("{} {}  {zone}", date(ms / 1000), timestamp(ms))
+    } else {
+        "—".into()
+    }
+}
+
+pub(crate) fn log_line(entry: &mihomo_backend::controller::LogEntry) -> String {
+    use mihomo_backend::controller::LogSeverity;
+    let level = match entry.severity {
+        LogSeverity::Debug => "DEBUG",
+        LogSeverity::Info => "INFO",
+        LogSeverity::Warning => "WARNING",
+        LogSeverity::Error => "ERROR",
+        LogSeverity::Fatal => "FATAL",
+    };
+    format!(
+        "[{}] [{level}] {}",
+        timestamp(entry.received_at_unix_ms),
+        entry.payload
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,4 +180,30 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn log_lines_preserve_every_level_and_the_full_payload() {
+    use mihomo_backend::controller::{LogEntry, LogSeverity};
+    for (severity, name) in [
+        (LogSeverity::Debug, "DEBUG"),
+        (LogSeverity::Info, "INFO"),
+        (LogSeverity::Warning, "WARNING"),
+        (LogSeverity::Error, "ERROR"),
+        (LogSeverity::Fatal, "FATAL"),
+    ] {
+        let payload = "完整日志".repeat(500);
+        let line = LogEntry {
+            severity,
+            payload: payload.clone(),
+            received_at_unix_ms: 1000,
+        };
+        assert_eq!(
+            log_line(&line),
+            format!("[{}] [{name}] {payload}", timestamp(1000))
+        );
+    }
+    assert_eq!(duration(100, 1), "—");
+    assert_eq!(duration(100, 150), "50 毫秒");
+    assert_eq!(duration(0, 90_061_000), "25:01:01");
 }

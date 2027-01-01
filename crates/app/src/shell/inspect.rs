@@ -9,6 +9,41 @@ use gpui::{ClipboardItem, Context, Window};
 use tokio::sync::oneshot;
 
 impl Meridian {
+    pub(crate) fn copy_log(
+        &mut self,
+        entry: &mihomo_backend::controller::LogEntry,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(crate::format::log_line(entry)));
+        self.report("已复制日志", cx);
+        cx.notify();
+    }
+
+    pub(super) fn copy_logs(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .model
+            .desk
+            .monitor
+            .logs
+            .iter()
+            .filter_map(|&i| self.model.metrics.logs.get(i))
+            .map(|entry| crate::format::log_line(entry))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.report("已复制全部日志", cx);
+        }
+    }
+
+    pub(super) fn copy_details(&mut self, cx: &mut Context<Self>) {
+        if let Overlay::Connection(detail) = &self.model.overlay {
+            let text = crate::pages::connection::report(detail);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.report("已复制连接详情", cx);
+        }
+    }
+
     pub(crate) fn cancel_read(&mut self) {
         // Dropping the foreground task drops the receiver, including any
         // unconsumed reply. An older lookup can never overwrite a new one.

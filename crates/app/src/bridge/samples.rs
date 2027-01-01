@@ -66,7 +66,7 @@ pub(crate) fn rules() -> Vec<Rule> {
         })
         .collect()
 }
-const START: u64 = 1_798_973_700_000;
+pub(super) const START: u64 = 1_798_973_700_000;
 const HOSTS: [(&str, &str); 12] = [
     ("github.com", "chrome.exe"),
     ("api.spotify.com", "spotify.exe"),
@@ -102,11 +102,11 @@ pub(crate) fn connections() -> Connections {
                 } else {
                     Network::Tcp
                 },
-                source: None,
+                source: Some((Ipv4Addr::LOCALHOST, 51800 + u16::from(index)).into()),
                 destination_ip: Some(Ipv4Addr::new(192, 0, 2, index).into()),
                 destination_port: if index == 4 { 53 } else { 443 },
                 host: (!host.is_empty()).then(|| host.into()),
-                process: Some(process.into()),
+                process: Some(format!(r"C:\Program Files\Apps\{process}")),
                 started_at_unix_ms: START - number * 3000,
                 upload_bytes: 312_803 / number,
                 download_bytes: 23_562_000 / number.pow(2),
@@ -128,12 +128,41 @@ pub(crate) fn connections() -> Connections {
         connections,
     }
 }
-pub(super) fn tick(data: &mut Connections) {
+pub(super) fn initial() -> Connections {
+    let mut data = connections();
+    for i in 3..6 {
+        let mut flow = data.connections[i].clone();
+        flow.id = ConnectionId::from_u128(flow.id.as_u128() + 100);
+        flow.started_at_unix_ms -= 45_000;
+        data.connections.push(flow);
+    }
+    data
+}
+
+pub(super) fn tick(data: &mut Connections, at: u64) {
+    if at == START {
+        data.connections.truncate(HOSTS.len());
+    } else if at > START
+        && (at - START).is_multiple_of(6000)
+        && let Some(flow) = data
+            .connections
+            .iter_mut()
+            .min_by_key(|f| f.started_at_unix_ms)
+    {
+        flow.id = ConnectionId::from_u128(u128::from(at));
+        flow.started_at_unix_ms = at;
+        flow.upload_bytes = 0;
+        flow.download_bytes = 0;
+    }
     for flow in &mut data.connections {
-        flow.download_bytes += 24_000;
-        flow.upload_bytes += 950;
-        data.download_total_bytes += 24_000;
-        data.upload_total_bytes += 950;
+        let step = (flow.id.as_u128() * 7 + u128::from(at / 1000)) % 13;
+        let wave = u64::try_from(step).unwrap_or(12);
+        let down = wave.pow(3) * 1375;
+        let up = wave * 987;
+        flow.download_bytes += down;
+        flow.upload_bytes += up;
+        data.download_total_bytes += down;
+        data.upload_total_bytes += up;
     }
 }
 pub(crate) fn log(index: u64) -> LogEntry {

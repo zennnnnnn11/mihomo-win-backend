@@ -1,4 +1,5 @@
 mod activity;
+pub(crate) mod connection;
 mod import;
 mod inspect;
 mod overview;
@@ -13,6 +14,7 @@ mod uwp;
 pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     use crate::model::Overlay;
     let card = match &ui.model.overlay {
+        Overlay::Connection(detail) => connection::drawer(ui, detail),
         Overlay::Providers => providers::proxies(ui),
         Overlay::Probe => providers::probe(ui),
         Overlay::Closed => return div(),

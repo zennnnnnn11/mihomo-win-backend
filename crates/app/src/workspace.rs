@@ -1,4 +1,4 @@
-use crate::monitor::{LEVELS, Monitor, RuleStatus, Tab};
+use crate::monitor::{ConnectionSort, ConnectionView, LEVELS, Monitor, RuleStatus, Tab};
 use crate::{
     bridge::catalog::Nodes,
     model::{AppModel, Key, index},
@@ -12,6 +12,8 @@ pub(crate) enum Strip {
     RuleView,
     Rules,
     Activity,
+    ConnectionView,
+    ConnectionSort,
     Level,
     Sort,
     Tab,
@@ -25,6 +27,8 @@ impl Strip {
             Self::RuleView => (&["规则明细", "规则集"], 85.),
             Self::Rules => (&["全部", "已启用", "已禁用"], 60.),
             Self::Activity => (&["实时连接", "内核日志"], 93.),
+            Self::ConnectionView => (&["活跃", "已关闭"], 64.),
+            Self::ConnectionSort => (&["最新", "速率", "流量"], 48.),
             Self::Level => (&["信息", "警告", "错误", "调试"], 46.),
             Self::Sort => (&["默认", "延迟"], 46.),
             Self::Tab => (&["配置文件", "全局覆写"], 92.),
@@ -79,6 +83,14 @@ pub(crate) enum Confirm {
     Delete(ConfigName),
     ClearYaml,
     CloseAll,
+    CloseFiltered(Vec<mihomo_backend::controller::ConnectionId>),
+}
+impl Confirm {
+    pub(crate) fn cancel_close(&mut self) {
+        if matches!(self, Self::CloseAll | Self::CloseFiltered(_)) {
+            *self = Self::None;
+        }
+    }
 }
 pub(crate) struct EditTarget {
     pub(crate) name: ConfigName,
@@ -130,6 +142,8 @@ impl Desk {
             Strip::RuleView => self.rule_view,
             Strip::Rules => self.monitor.status as usize,
             Strip::Activity => self.monitor.tab as usize,
+            Strip::ConnectionView => self.monitor.view as usize,
+            Strip::ConnectionSort => self.monitor.sort as usize,
             Strip::Level => LEVELS
                 .iter()
                 .position(|level| *level == self.monitor.level)
@@ -164,6 +178,27 @@ impl AppModel {
             Strip::Activity => {
                 self.desk.confirm = Confirm::None;
                 self.desk.monitor.tab = if i == 1 { Tab::Logs } else { Tab::Connections };
+            }
+            Strip::ConnectionView => {
+                self.desk.confirm.cancel_close();
+                self.desk.monitor.view = if i == 1 {
+                    ConnectionView::Closed
+                } else {
+                    ConnectionView::Active
+                };
+                self.desk.monitor.filter_connections(&self.metrics);
+            }
+            Strip::ConnectionSort => {
+                let Some(&sort) = [
+                    ConnectionSort::Latest,
+                    ConnectionSort::Speed,
+                    ConnectionSort::Traffic,
+                ]
+                .get(i) else {
+                    return;
+                };
+                self.desk.monitor.sort = sort;
+                self.desk.monitor.filter_connections(&self.metrics);
             }
             Strip::Level => {
                 if let Some(level) = LEVELS.get(i) {

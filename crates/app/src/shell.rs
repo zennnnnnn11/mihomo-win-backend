@@ -126,6 +126,12 @@ impl Meridian {
                 self.appearance(window, cx);
             }
             Event::Snapshot(s) => {
+                if s.state != State::Running {
+                    self.model.desk.confirm.cancel_close();
+                    if matches!(self.model.overlay, crate::model::Overlay::Connection(_)) {
+                        self.close_sheet(window, cx);
+                    }
+                }
                 if matches!(self.model.overlay, crate::model::Overlay::Loopback)
                     && !s
                         .capabilities
@@ -209,6 +215,7 @@ impl Meridian {
                 Action::Collect => "正在释放内存…",
                 Action::Desk(Desk::Load) => "正在读取线路…",
                 Action::Monitor(crate::monitor::Control::RefreshRules) => "正在读取规则…",
+                Action::Monitor(crate::monitor::Control::CloseFiltered) => "正在断开匹配连接…",
                 Action::Start => "正在启动内核…",
                 Action::Reload => "正在应用配置…",
                 Action::Stop => "正在停止内核…",
@@ -257,17 +264,9 @@ impl Meridian {
         self.scope();
     }
 
-    pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn replaces_drawer(action: Action) -> bool {
         use crate::diagnostics::Operation;
-        use crate::workspace::Strip;
-        if let Action::Desk(Desk::Strip(Strip::ImportSource, i)) = action
-            && (!matches!(self.model.overlay, crate::model::Overlay::Profile)
-                || self.model.desk.edit.is_some()
-                || self.model.desk.selected(Strip::ImportSource) == i)
-        {
-            return;
-        }
-        let replaces_drawer = matches!(
+        matches!(
             action,
             Action::Navigate(_)
                 | Action::ChooseProfile
@@ -276,7 +275,20 @@ impl Meridian {
                 | Action::Probe
                 | Action::Desk(Desk::Import | Desk::Edit(_))
                 | Action::Inspect(Operation::View(_) | Operation::Dns)
-        );
+                | Action::Monitor(crate::monitor::Control::OpenConnection(_))
+        )
+    }
+
+    pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::workspace::Strip;
+        if let Action::Desk(Desk::Strip(Strip::ImportSource, i)) = action
+            && (!matches!(self.model.overlay, crate::model::Overlay::Profile)
+                || self.model.desk.edit.is_some()
+                || self.model.desk.selected(Strip::ImportSource) == i)
+        {
+            return;
+        }
+        let replaces_drawer = Self::replaces_drawer(action);
         if replaces_drawer && self.model.drawer() {
             self.close_sheet(window, cx);
         }
@@ -313,9 +325,11 @@ impl Meridian {
                     }
                 }
             }
-            Action::Monitor(control) => self.monitor(control, cx),
+            Action::Monitor(control) => self.monitor(control, window, cx),
             Action::Desk(Desk::Strip(
-                strip @ (crate::workspace::Strip::Activity
+                strip @ (Strip::Activity
+                | Strip::ConnectionView
+                | Strip::ConnectionSort
                 | crate::workspace::Strip::Level
                 | crate::workspace::Strip::Rules
                 | crate::workspace::Strip::RuleView),

@@ -190,6 +190,7 @@ pub(crate) enum Key {
     Press(&'static str, usize),
 }
 pub(crate) enum Overlay {
+    Connection(Box<crate::monitor::ConnectionDetail>),
     Viewer(crate::diagnostics::Viewer),
     Dns(crate::diagnostics::Lookup),
     Closed,

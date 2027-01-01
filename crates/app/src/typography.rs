@@ -15,33 +15,34 @@ fn stack(primary: &'static str, fallbacks: &[&str]) -> Font {
 }
 
 // MiSans uses non-CSS OS/2 weight classes. DirectWrite matches these exactly.
-static SANS: LazyLock<Font> = LazyLock::new(|| {
-    if crate::fonts::families().misans {
-        Font {
-            weight: FontWeight(330.),
-            ..stack("MiSans", &["Segoe UI Variable Text", "Microsoft YaHei UI"])
-        }
-    } else {
-        stack(
-            "Segoe UI Variable Text",
-            &["Microsoft YaHei UI", "Segoe UI"],
-        )
-    }
+static SANS_MISANS: LazyLock<Font> = LazyLock::new(|| Font {
+    weight: FontWeight(330.),
+    ..stack("MiSans", &["Segoe UI Variable Text", "Microsoft YaHei UI"])
 });
-static MONO: LazyLock<Font> = LazyLock::new(|| {
-    let family = if crate::fonts::families().cascadia {
-        "Cascadia Mono"
-    } else {
-        "Consolas"
-    };
-    stack(family, &["MiSans", "Microsoft YaHei UI"])
+static SANS_SYSTEM: LazyLock<Font> = LazyLock::new(|| {
+    stack(
+        "Segoe UI Variable Text",
+        &["Microsoft YaHei UI", "Segoe UI"],
+    )
 });
+static MONO_CASCADIA: LazyLock<Font> =
+    LazyLock::new(|| stack("Cascadia Mono", &["MiSans", "Microsoft YaHei UI"]));
+static MONO_CONSOLAS: LazyLock<Font> =
+    LazyLock::new(|| stack("Consolas", &["MiSans", "Microsoft YaHei UI"]));
 
 pub(crate) fn mono() -> Font {
-    MONO.clone()
+    if crate::fonts::families().cascadia {
+        MONO_CASCADIA.clone()
+    } else {
+        MONO_CONSOLAS.clone()
+    }
 }
 pub(crate) fn ui() -> Font {
-    SANS.clone()
+    if crate::fonts::families().misans {
+        SANS_MISANS.clone()
+    } else {
+        SANS_SYSTEM.clone()
+    }
 }
 
 pub(crate) fn medium() -> Font {

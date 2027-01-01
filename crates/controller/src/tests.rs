@@ -451,6 +451,32 @@ async fn provider_routes_encode_one_segment_and_accept_empty_replies() {
     assert!(server.0.try_recv().is_err());
 }
 
+#[test]
+fn connection_process_prefers_the_path() -> Result<(), Box<dyn std::error::Error>> {
+    let path = r"C:\Program Files\浏览器\chrome.exe";
+    for (process, process_path, expected) in [
+        (Some("chrome.exe"), Some(path), Some(path)),
+        (None, Some(path), Some(path)),
+        (Some("chrome.exe"), Some(""), Some("chrome.exe")),
+        (Some("chrome.exe"), None, Some("chrome.exe")),
+        (None, None, None),
+    ] {
+        let mut metadata = json!({"network":"tcp","destinationPort":443});
+        if let Some(value) = process {
+            metadata["process"] = json!(value);
+        }
+        if let Some(value) = process_path {
+            metadata["processPath"] = json!(value);
+        }
+        let data = json!({"uploadTotal":1,"downloadTotal":2,"connections":[{
+            "id":ID,"metadata":metadata,"upload":1,"download":2,"start":"2026-12-31T12:00:00Z"
+        }]});
+        let snapshot = crate::wire::connections(&serde_json::to_vec(&data)?)?;
+        assert_eq!(snapshot.connections[0].process.as_deref(), expected);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn connection_normalization_and_close_scope() {
     let (client, mut server) = pair(false);

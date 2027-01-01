@@ -90,6 +90,19 @@ fn paused_closes_and_log_clear_survive_resubscription() {
             let remaining = client.metrics.borrow().flows.clone().unwrap();
             assert_eq!(remaining.connections.len(), 11);
             assert!(!remaining.connections.iter().any(|flow| flow.id == id));
+            assert_eq!(client.metrics.borrow().closed.len(), 4);
+            assert_eq!(client.metrics.borrow().closed[0].flow.id, id);
+            let first = remaining.connections[0].id;
+            let second = remaining.connections[1].id;
+            assert!(sender.send(Command::CloseConnections(vec![id, first, second])));
+            assert!(reply(&mut client).await.1.is_ok());
+            assert_eq!(client.metrics.borrow().active().len(), 9);
+            assert_eq!(client.metrics.borrow().closed.len(), 6);
+            assert!(sender.send(Command::CloseConnections(Vec::new())));
+            assert!(reply(&mut client).await.1.is_err());
+            assert_eq!(client.metrics.borrow().active().len(), 9);
+            sender.clear_closed();
+            assert!(client.metrics.borrow().closed.is_empty());
             sender.send(Command::CloseAllConnections);
             assert!(reply(&mut client).await.1.is_ok());
             sender.scope(scope);
@@ -99,6 +112,7 @@ fn paused_closes_and_log_clear_survive_resubscription() {
                 .await
                 .unwrap()
                 .clone();
+            assert_eq!(resumed.closed.len(), 9);
             let remaining = resumed.flows.unwrap();
             assert_eq!(remaining.connections.len(), 0);
             sender.scope(TelemetryScope {
@@ -126,7 +140,9 @@ fn paused_closes_and_log_clear_survive_resubscription() {
             assert!(reply(&mut client).await.1.is_ok());
             client
                 .metrics
-                .wait_for(|data| data.stream == Stream::Idle && data.flows.is_none())
+                .wait_for(|data| {
+                    data.stream == Stream::Idle && data.flows.is_none() && data.closed.is_empty()
+                })
                 .await
                 .unwrap();
         })

@@ -413,8 +413,15 @@ impl Meridian {
     }
 }
 impl Meridian {
-    pub(super) fn monitor(&mut self, control: crate::monitor::Control, cx: &mut Context<Self>) {
-        use crate::monitor::Control;
+    pub(super) fn monitor(
+        &mut self,
+        control: crate::monitor::Control,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::monitor::{ConnectionDetail, ConnectionView, Control, Tab};
+        let busy = self.model.pending.is_some();
+        let data = &self.model.metrics;
         let desk = &mut self.model.desk;
         let command = match control {
             Control::Pause => {
@@ -428,23 +435,69 @@ impl Meridian {
                 self.client.clear_logs();
                 return;
             }
+            Control::ClearClosed => {
+                if desk.monitor.tab == Tab::Connections
+                    && desk.monitor.view == ConnectionView::Closed
+                {
+                    self.client.clear_closed();
+                }
+                return;
+            }
+            Control::OpenConnection(id) => {
+                if let Some(detail) = ConnectionDetail::find(data, id) {
+                    self.scroll.form.reset();
+                    desk.confirm.cancel_close();
+                    self.model.overlay = Overlay::Connection(Box::new(detail));
+                    self.fields.viewer_focus.focus(window, cx);
+                }
+                return;
+            }
+            Control::CopyDetails => return self.copy_details(cx),
+            Control::CopyLogs => return self.copy_logs(cx),
             Control::AskClose => {
-                desk.confirm = Confirm::CloseAll;
+                if desk
+                    .monitor
+                    .connection_action(
+                        data,
+                        busy,
+                        self.model.snapshot.state == crate::bridge::State::Running,
+                    )
+                    .2
+                {
+                    desk.confirm = desk.monitor.ask_close(data);
+                }
                 return;
             }
             Control::Cancel => {
                 desk.confirm = Confirm::None;
                 return;
             }
-            _ if self.model.pending.is_some() => return,
-            Control::CloseAll => {
-                if desk.confirm != Confirm::CloseAll {
+            Control::Close(_)
+            | Control::CloseAll
+            | Control::CloseFiltered
+            | Control::Rule { .. }
+            | Control::Filtered { .. }
+            | Control::RefreshRules
+                if busy =>
+            {
+                return;
+            }
+            Control::CloseFiltered | Control::CloseAll => {
+                let Some(command) = desk.monitor.confirm_close(control, &mut desk.confirm) else {
+                    return;
+                };
+                command
+            }
+            Control::Close(id) => {
+                if !data.active().iter().any(|f| f.id == id) {
                     return;
                 }
-                desk.confirm = Confirm::None;
-                Command::CloseAllConnections
+                desk.confirm.cancel_close();
+                if matches!(self.model.overlay, Overlay::Connection(_)) {
+                    self.fields.viewer_focus.focus(window, cx);
+                }
+                Command::CloseConnection(id)
             }
-            Control::Close(id) => Command::CloseConnection(id),
             Control::Rule { .. } | Control::Filtered { .. } => {
                 let Some(command) = desk
                     .monitor

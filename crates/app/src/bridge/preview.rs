@@ -195,6 +195,9 @@ impl Preview {
         let s = &mut self.state;
         match c {
             Command::Collect
+            | Command::CloseConnection(_)
+            | Command::CloseConnections(_)
+            | Command::CloseAllConnections
             | Command::LoadProviders(_)
             | Command::Maintain(..)
             | Command::SetSystemProxy(true)
@@ -213,6 +216,10 @@ impl Preview {
                     Err(super::DEBUG_REQUIRED)
                 };
             }
+            Command::CloseConnections(ids) if ids.is_empty() => return Err("暂无匹配的连接"),
+            Command::CloseConnections(_)
+            | Command::CloseConnection(_)
+            | Command::CloseAllConnections => return Ok("已断开连接"),
             Command::Maintain(job, source) => return super::providers::preview(s, &source, job),
             Command::SaveProbe(probe) => {
                 if !probe.is_valid() {

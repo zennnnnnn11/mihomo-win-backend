@@ -207,7 +207,7 @@ enum Effect {
     Load,
     Due,
     Collected,
-    Closed(Option<super::ConnectionId>),
+    Closed(std::collections::HashSet<super::ConnectionId>),
 }
 
 impl Updates {
@@ -220,8 +220,18 @@ impl Updates {
         let effect = match &command {
             Command::RefreshDue => Effect::Due,
             Command::Collect => Effect::Collected,
-            Command::CloseConnection(id) => Effect::Closed(Some(*id)),
-            Command::CloseAllConnections => Effect::Closed(None),
+            Command::CloseConnection(id) => Effect::Closed([*id].into()),
+            Command::CloseConnections(ids) => Effect::Closed(ids.iter().copied().collect()),
+            // Connections arriving after dispatch can outlive the global DELETE.
+            Command::CloseAllConnections => Effect::Closed(
+                session
+                    .samples
+                    .borrow()
+                    .active()
+                    .iter()
+                    .map(|f| f.id)
+                    .collect(),
+            ),
             Command::LoadRules | Command::LoadProviders(_) => Effect::Load,
             Command::Nodes(_)
             | Command::RefreshRules
@@ -245,8 +255,10 @@ impl Updates {
         // Successful incremental operations preserve the progress deadline.
         // Refresh everything after a failure in case the core disconnected.
         match effect {
-            Effect::Closed(id) if result.is_ok() => {
-                session.samples.send_modify(|data| data.closed(id));
+            Effect::Closed(ref ids) if result.is_ok() => {
+                session
+                    .samples
+                    .send_if_modified(|data| data.retire(ids, unix_ms()));
             }
             Effect::Load | Effect::Catalogues
                 if result.is_ok()

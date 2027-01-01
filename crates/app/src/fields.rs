@@ -54,6 +54,7 @@ impl Fields {
             if monitor.connection_query != text {
                 text.clone_into(&mut monitor.connection_query);
                 monitor.filter_connections(&view.model.metrics);
+                view.model.desk.confirm.cancel_close();
                 cx.notify();
             }
         })

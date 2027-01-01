@@ -1,4 +1,5 @@
 mod catalogues;
+mod close;
 use super::{
     AppId, Appearance, Command, CommandError, CommandResult, Edit, Event, INVALID_BYPASS, Outcome,
     Service, Session, Snapshot, State, Uwp, telemetry::Feed,
@@ -119,6 +120,8 @@ struct Refresh {
 
 struct Live<'a> {
     backend: &'a Backend,
+    samples: watch::Sender<super::Metrics>,
+    shutdown: watch::Receiver<bool>,
     generation: Option<(std::num::NonZeroU32, u64)>,
     dir: PathBuf,
     states: watch::Receiver<BackendState>,
@@ -181,14 +184,6 @@ async fn start_core(b: &Backend) -> Result<(), &'static str> {
         .await
         .map_err(|e| message(&e))?;
     Ok(())
-}
-async fn disconnect(b: &Backend, id: Option<mihomo_backend::controller::ConnectionId>) -> Outcome {
-    match id {
-        Some(id) => b.close_connection(id).await,
-        None => b.close_all_connections().await,
-    }
-    .map(|()| "已断开连接")
-    .map_err(|error| message(&error))
 }
 async fn enable_proxy(b: &Backend) -> Outcome {
     // Acknowledge an external edit without restoring over it before explicit takeover.
@@ -298,10 +293,9 @@ impl Service for Live<'_> {
             Command::SetRulesDisabled { source, changes } => {
                 return self.set_rules(&source, changes).await.map_err(Into::into);
             }
-            Command::CloseConnection(id) => {
-                return disconnect(b, Some(id)).await.map_err(Into::into);
-            }
-            Command::CloseAllConnections => return disconnect(b, None).await.map_err(Into::into),
+            Command::CloseConnection(id) => return self.disconnect(Some(id)).await,
+            Command::CloseAllConnections => return self.disconnect(None).await,
+            Command::CloseConnections(ids) => return self.close_matching(ids).await,
             Command::Nodes(op) => return self.catalog.probe(b, op).await.map_err(Into::into),
             Command::Profile(op) => return self.catalog.profile(b, *op).await,
             Command::Observe | Command::Refresh => {
@@ -406,6 +400,14 @@ impl Service for Live<'_> {
         }) = core
         {
             let current = (pid, generation);
+            if self.generation.is_some_and(|(previous, _)| previous != pid) {
+                self.samples.send_modify(|data| {
+                    // A new child can be observed without an intermediate stopped state.
+                    let stream = data.stream;
+                    *data = super::Metrics::default();
+                    data.stream = stream;
+                });
+            }
             if self.generation != Some(current) {
                 self.refresh_catalog().await;
             }
@@ -478,6 +480,7 @@ pub(super) async fn run(
     feed: Feed,
     o: Options,
     register: tokio::sync::oneshot::Sender<super::Recovery>,
+    shutdown: watch::Receiver<bool>,
 ) -> mihomo_backend::Result<()> {
     let mut loaded = false;
     loop {
@@ -493,6 +496,8 @@ pub(super) async fn run(
                 let _ = register.send(Box::new(b.session_end_handler()));
                 let mut live = Live {
                     backend: &b,
+                    shutdown,
+                    samples: session.samples.clone(),
                     generation: None,
                     dir,
                     states: b.backend_state(),

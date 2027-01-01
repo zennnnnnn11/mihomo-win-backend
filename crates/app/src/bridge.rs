@@ -23,17 +23,8 @@ use mihomo_backend::{
     windows::{AutostartStatus, FirewallStatus, ProxyOwnership, SystemProxyStatus},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    net::IpAddr,
-    num::NonZeroU16,
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
-pub(crate) use telemetry::{Metrics, Stream, TelemetryScope};
+use std::{io, net::IpAddr, num::NonZeroU16, path::Path, sync::Arc};
+pub(crate) use telemetry::{ClosedConnection, FlowRate, Metrics, Stream, TelemetryScope};
 use tokio::{
     runtime::{Builder, Runtime},
     sync::{mpsc, watch},
@@ -320,6 +311,7 @@ pub(crate) enum Command {
     },
     RefreshDue,
     CloseConnection(ConnectionId),
+    CloseConnections(Vec<ConnectionId>),
     CloseAllConnections,
     Nodes(catalog::Probe),
     Profile(Box<catalog::ProfileOp>),
@@ -423,6 +415,10 @@ impl Session {
         let _ = self.events.send(event);
     }
     fn running(&self, running: bool) {
+        // A fast restart can coalesce both edges of the running watch.
+        if !running && *self.running.borrow() {
+            self.samples.send_replace(Metrics::default());
+        }
         self.running.send_if_modified(|v| {
             let changed = *v != running;
             *v = running;
@@ -466,7 +462,7 @@ pub(super) fn revised_rules(
 
 #[derive(Clone)]
 pub(crate) struct Client {
-    accepting: Arc<AtomicBool>,
+    accepting: watch::Sender<bool>,
     requests: mpsc::UnboundedSender<Option<Command>>,
     scope: watch::Sender<TelemetryScope>,
     inspect: watch::Sender<bool>,
@@ -485,16 +481,20 @@ impl Client {
     pub(crate) fn current_scope(&self) -> TelemetryScope {
         *self.scope.borrow()
     }
+    pub(crate) fn clear_closed(&self) {
+        self.samples
+            .send_modify(|data| data.closed = Arc::default());
+    }
     pub(crate) fn clear_logs(&self) {
         self.samples.send_modify(|data| data.logs = Arc::default());
     }
     pub(crate) fn send(&self, command: Command) -> bool {
-        self.accepting.load(Ordering::Acquire) && self.requests.send(Some(command)).is_ok()
+        *self.accepting.borrow() && self.requests.send(Some(command)).is_ok()
     }
     pub(crate) fn close(&self) {
         // All producers run on the GPUI foreground thread. The marker follows
         // every accepted command and survives retained views and file dialogs.
-        if self.accepting.swap(false, Ordering::AcqRel) {
+        if self.accepting.send_replace(false) {
             self.suspend();
             let _ = self.requests.send(None);
         }
@@ -544,17 +544,18 @@ impl BackendBridge {
             active,
             samples: samples.clone(),
         };
+        let (accepting, shutdown) = watch::channel(true);
         let (register, recovery) = tokio::sync::oneshot::channel();
         let worker = runtime.spawn(async move {
             if options.preview {
                 preview::run(&mut session, feed).await;
                 Ok(())
             } else {
-                live::run(&mut session, feed, options, register).await
+                live::run(&mut session, feed, options, register, shutdown).await
             }
         });
         let client = Client {
-            accepting: Arc::new(AtomicBool::new(true)),
+            accepting,
             requests,
             inspect: observe,
             scope,
