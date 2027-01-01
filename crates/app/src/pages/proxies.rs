@@ -10,6 +10,22 @@ use crate::{
 use gpui::{Div, div, prelude::*, px};
 use mihomo_backend::controller::{GroupKind, Proxy, ProxyGroup};
 
+const GROUP_GAP: f32 = 8.;
+
+fn group_width(wide: bool) -> f32 {
+    if wide { 168. } else { 120. }
+}
+
+/// Region uses hidden overflow for custom wheel physics. GPUI's `scroll_to_item`
+/// ignores that axis, but clamps an explicit offset to the new extent in prepaint.
+pub(crate) fn reveal_group(scroll: &crate::scroll::Region, index: usize, window: &gpui::Window) {
+    let width = group_width(window.viewport_size().width >= px(960.));
+    let stride = window.pixel_snap(px(width)) + window.pixel_snap(px(GROUP_GAP));
+    scroll
+        .handle()
+        .set_offset(gpui::point(-stride * crate::model::index(index), px(0.)));
+}
+
 fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
     let data = &ui.model.snapshot.nodes;
     row()
@@ -21,7 +37,7 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .panel(ui, el, crate::scroll::Axis::Horizontal)
         })
         .flex_none()
-        .gap(px(8.))
+        .gap(px(GROUP_GAP))
         .py(px(4.))
         .children(data.groups.iter().enumerate().map(|(i, g)| {
             let selected = ui.model.desk.group == i;
@@ -29,6 +45,10 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
             let over = ui.model.value(Key::Hover("group", i));
             let fill = crate::theme::mix(ui.colors.card, ui.colors.control_hover, over);
             ui.button_in("group", i, g.name.clone(), action)
+                .debug_selector(|| format!("proxy-group-{i}"))
+                .when(selected && !ui.inert, |el| {
+                    el.track_focus(&ui.fields.group_focus)
+                })
                 .aria_selected(selected)
                 .flex_col()
                 .items_stretch()
@@ -36,7 +56,7 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .bg(ui.colors.subtle_hover.opacity(ui.highlight_in("group", i)))
                 .relative()
                 .flex_none()
-                .w(px(if ui.wide { 168. } else { 120. }))
+                .w(px(group_width(ui.wide)))
                 .h(ui.fit(64., 56.))
                 .justify_center()
                 .gap(px(4.))
@@ -94,7 +114,7 @@ fn toolbar(ui: &Ui<'_, '_>, g: &ProxyGroup) -> Div {
             Action::Desk(Task::Test),
         ))
 }
-fn latency(colors: &Palette, p: &Proxy) -> gpui::Rgba {
+pub(super) fn latency(colors: &Palette, p: &Proxy) -> gpui::Rgba {
     if p.alive {
         match p.delay_ms.map(std::num::NonZeroU32::get) {
             None => colors.secondary,

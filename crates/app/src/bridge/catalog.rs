@@ -7,8 +7,17 @@ use mihomo_backend::{
 };
 use std::{collections::HashMap, num::NonZeroU32, path::PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NodeRead {
+    #[default]
+    Waiting,
+    Ready,
+    Failed,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Nodes {
+    pub(crate) read: NodeRead,
     pub(crate) groups: Vec<ProxyGroup>,
     pub(crate) entries: HashMap<String, Proxy>,
 }
@@ -28,7 +37,7 @@ impl Nodes {
     }
     pub(crate) fn preview(&mut self, op: Probe) -> Outcome {
         match op {
-            Probe::Load => {}
+            Probe::Load => self.read = NodeRead::Ready,
             Probe::Select(name, node) => {
                 let g = self
                     .groups

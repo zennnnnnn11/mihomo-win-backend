@@ -1,3 +1,6 @@
+mod outbound;
+pub(crate) use outbound::{GroupTarget, Outbound};
+
 use crate::{
     bridge::{
         AppId, Appearance, Command, CommandError, CommandResult, Edit, Metrics, Snapshot, State,
@@ -143,6 +146,7 @@ pub(crate) enum Action {
     Monitor(crate::monitor::Control),
     Desk(crate::workspace::Task),
     Navigate(Page),
+    OpenGroup(GroupTarget),
     ChooseProfile,
     Toggle(Setting),
     Select(Group, usize),

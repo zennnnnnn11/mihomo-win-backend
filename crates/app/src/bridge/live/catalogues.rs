@@ -1,6 +1,6 @@
 use super::{Live, Outcome, message, running};
 use crate::bridge::{
-    catalog::Probe,
+    catalog::{NodeRead, Nodes, Probe},
     providers::{Job, Kind, Providers},
     worker,
 };
@@ -10,7 +10,11 @@ impl Live<'_> {
     pub(super) async fn refresh_catalog(&mut self) {
         self.providers = Providers::default();
         if self.catalog.probe(self.backend, Probe::Load).await.is_err() {
-            self.catalog.nodes = Arc::default();
+            // Never retain nodes from the previous core generation.
+            self.catalog.nodes = Arc::new(Nodes {
+                read: NodeRead::Failed,
+                ..Nodes::default()
+            });
         }
         if self.load_rules().await.is_err() {
             self.rules = Arc::default();

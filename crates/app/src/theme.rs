@@ -1,9 +1,39 @@
 //! Brushes follow `WinUI` in `Common_themeresources_any.xaml`.
 //! A control can sit directly on the content layer, a card, or an opaque flyout.
 use gpui::{App, Rgba, Window, WindowAppearance, rgb, rgba};
+use mihomo_platform::backdrop::Session;
 use std::sync::LazyLock;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EffectiveMaterial {
+    Mica,
+    Solid,
+    Contrast,
+}
+
+impl EffectiveMaterial {
+    pub(crate) fn resolve(
+        enabled: bool,
+        session: Session,
+        apply_and_verify: impl FnOnce() -> bool,
+    ) -> Self {
+        if session.high_contrast {
+            Self::Contrast
+        } else if enabled
+            && session.capabilities.supports_system_backdrop()
+            && session.transparency
+            && !session.remote
+            && apply_and_verify()
+        {
+            Self::Mica
+        } else {
+            Self::Solid
+        }
+    }
+}
+
 pub(crate) struct Palette {
+    pub(crate) material: EffectiveMaterial,
     pub(crate) dark: bool,
     pub(crate) base: Rgba,
     pub(crate) layer: Rgba,
@@ -37,6 +67,7 @@ pub(crate) struct Palette {
     pub(crate) attention_bg: Rgba,
 }
 
+pub(crate) const APPS_EDGE: u32 = 0xb1_b7be;
 pub(crate) const CLOSE: u32 = 0xc4_2b1c;
 pub(crate) const SMOKE: u32 = 0x0000_004d;
 
@@ -46,6 +77,7 @@ impl Palette {
         let brush = |light: u32, night: u32| rgba(if dark { night } else { light }.rotate_left(8));
         let solid = |light, night| rgb(if dark { night } else { light });
         Self {
+            material: EffectiveMaterial::Mica,
             dark,
             base: solid(0xf3_f3f3, 0x20_2020),
             layer: brush(0x80ff_ffff, 0x4c3a_3a3a),
@@ -80,17 +112,92 @@ impl Palette {
         }
     }
 
+    fn solid(dark: bool) -> Self {
+        Self {
+            material: EffectiveMaterial::Solid,
+            layer: rgb(if dark { 0x28_2828 } else { 0xf9_f9f9 }),
+            card: rgb(if dark { 0x33_3333 } else { 0xfd_fdfd }),
+            ..Self::new(dark)
+        }
+    }
+
+    fn contrast(dark: bool) -> Self {
+        let ink = rgb(if dark { 0xff_ffff } else { 0 });
+        Self {
+            material: EffectiveMaterial::Contrast,
+            primary: ink,
+            secondary: ink,
+            tertiary: ink,
+            // surface::control composites the elevated bevel over this stroke.
+            stroke: ink.alpha(0.85),
+            stroke_elevated: ink,
+            card_stroke: ink,
+            divider: ink,
+            ..Self::solid(dark)
+        }
+    }
+
+    pub(crate) fn with_material(&self, material: EffectiveMaterial) -> &'static Self {
+        Self::cached(self.dark, material)
+    }
+
+    fn cached(dark: bool, material: EffectiveMaterial) -> &'static Self {
+        static MICA: LazyLock<[Palette; 2]> = LazyLock::new(|| [false, true].map(Palette::new));
+        static SOLID: LazyLock<[Palette; 2]> = LazyLock::new(|| [false, true].map(Palette::solid));
+        static CONTRAST: LazyLock<[Palette; 2]> =
+            LazyLock::new(|| [false, true].map(Palette::contrast));
+        let palettes = match material {
+            EffectiveMaterial::Mica => &MICA,
+            EffectiveMaterial::Solid => &SOLID,
+            EffectiveMaterial::Contrast => &CONTRAST,
+        };
+        &palettes[usize::from(dark)]
+    }
+
+    pub(crate) fn root(&self) -> Rgba {
+        match self.material {
+            EffectiveMaterial::Mica => rgba(0x0000_0000),
+            EffectiveMaterial::Solid | EffectiveMaterial::Contrast => self.base,
+        }
+    }
+
+    pub(crate) fn hero_wash(&self, state: crate::bridge::State) -> Option<Rgba> {
+        use crate::bridge::State;
+        if self.material == EffectiveMaterial::Contrast {
+            return None;
+        }
+        let (light, dark) = match state {
+            State::Running => (0x005f_b80f, 0x60cd_ff14),
+            State::Failed(_) => (0xc42b_1c0a, 0xff99_a40f),
+            State::Stopped
+            | State::Offline
+            | State::Connecting
+            | State::Starting
+            | State::Reloading
+            | State::Stopping
+            | State::Retrying => (0x0000_0006, 0xffff_ff0a),
+        };
+        Some(rgba(if self.dark { dark } else { light }))
+    }
+
+    pub(crate) fn primary_button(&self, hover: f32, pressed: f32) -> (Rgba, Rgba) {
+        (
+            self.accent
+                .opacity(1. - 0.05 * (hover.max(pressed) + pressed)),
+            self.on_accent,
+        )
+    }
+
     pub(crate) fn accent_fill(&self, hover: f32, pressed: f32) -> Rgba {
         self.accent.opacity(1. - 0.1 * (hover + pressed))
     }
 
     pub(crate) fn for_appearance(appearance: WindowAppearance) -> &'static Self {
-        static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette::new(false));
-        static DARK: LazyLock<Palette> = LazyLock::new(|| Palette::new(true));
-        match appearance {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => &LIGHT,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => &DARK,
-        }
+        let dark = match appearance {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => false,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => true,
+        };
+        Self::cached(dark, EffectiveMaterial::Mica)
     }
 
     #[cfg(not(all(test, feature = "visual-tests")))]
@@ -132,6 +239,138 @@ mod tests {
         let a = luminance(bg);
         let b = luminance(bg.blend(fg));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn material_checks_every_gate_before_dwm_and_requires_readback() {
+        use mihomo_platform::backdrop::Capabilities;
+
+        for build in [
+            None,
+            Some(19_045),
+            Some(22_000),
+            Some(22_620),
+            Some(22_621),
+            Some(26_100),
+        ] {
+            for flags in 0..64_u8 {
+                let enabled = flags & 1 != 0;
+                let direct_composition = flags & 2 != 0;
+                let transparency = flags & 4 != 0;
+                let remote = flags & 8 != 0;
+                let high_contrast = flags & 16 != 0;
+                let applied = flags & 32 != 0;
+                let session = Session {
+                    capabilities: Capabilities {
+                        build,
+                        direct_composition,
+                    },
+                    high_contrast,
+                    remote,
+                    transparency,
+                };
+                let mut requested = false;
+                let material = EffectiveMaterial::resolve(enabled, session, || {
+                    requested = true;
+                    applied
+                });
+                let eligible = matches!(build, Some(22_621 | 26_100)) && flags & 31 == 7;
+                assert_eq!(requested, eligible, "{session:?} flags={flags}");
+                let expected = if high_contrast {
+                    EffectiveMaterial::Contrast
+                } else if eligible && applied {
+                    EffectiveMaterial::Mica
+                } else {
+                    EffectiveMaterial::Solid
+                };
+                assert_eq!(material, expected, "{session:?} flags={flags}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_verified_mica_exposes_the_root() {
+        for (appearance, base, layer, card) in [
+            (WindowAppearance::Light, 0xf3_f3f3, 0xf9_f9f9, 0xfd_fdfd),
+            (WindowAppearance::Dark, 0x20_2020, 0x28_2828, 0x33_3333),
+        ] {
+            let p = Palette::for_appearance(appearance);
+            let mica = p.with_material(EffectiveMaterial::Mica);
+            assert_eq!(mica.root(), rgba(0));
+            assert!(mica.layer.a < 1. && mica.card.a < 1.);
+            for material in [EffectiveMaterial::Solid, EffectiveMaterial::Contrast] {
+                let p = p.with_material(material);
+                assert_eq!(p.root(), rgb(base));
+                assert_eq!(p.layer, rgb(layer));
+                assert_eq!(p.card, rgb(card));
+                assert!(contrast(p.card, p.secondary) >= 4.5);
+                assert!(p.stroke.a < 1. && p.stroke.a <= p.stroke_elevated.a);
+                if material == EffectiveMaterial::Contrast {
+                    assert!(contrast(p.card, p.stroke) >= 3.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hero_wash_preserves_text_contrast_and_respects_contrast_mode() {
+        use crate::bridge::State;
+        use mihomo_backend::lifecycle::CoreFailure;
+        for dark in [false, true] {
+            for (state, light, night) in [
+                (State::Running, 0x005f_b80f, 0x60cd_ff14),
+                (State::Stopped, 0x0000_0006, 0xffff_ff0a),
+                (State::Offline, 0x0000_0006, 0xffff_ff0a),
+                (State::Failed(CoreFailure::Spawn), 0xc42b_1c0a, 0xff99_a40f),
+            ] {
+                let wash = rgba(if dark { night } else { light });
+                for p in [Palette::new(dark), Palette::solid(dark)] {
+                    assert_eq!(p.hero_wash(state), Some(wash));
+                    let bg = p.base.blend(p.layer).blend(p.card).blend(wash);
+                    assert!(contrast(bg, p.primary) >= 7.);
+                    assert!(contrast(bg, p.secondary) >= 4.5);
+                }
+                assert_eq!(Palette::contrast(dark).hero_wash(state), None);
+            }
+        }
+    }
+
+    #[test]
+    fn apps_tile_has_a_visible_outer_edge_in_both_themes() {
+        let light = Palette::solid(false);
+        let dark = Palette::solid(true);
+        let edge = rgb(APPS_EDGE);
+        // Both ends of the official Apps lower-left gradient.
+        for tile in [rgb(0x55_595e), rgb(0x38_3b3d)] {
+            assert!(contrast(light.base, tile) >= 3.);
+            assert!(contrast(tile, edge) >= 3.);
+        }
+        assert!(contrast(dark.base, edge) >= 3.);
+        assert!(contrast(dark.base.blend(dark.subtle_hover), edge) >= 3.);
+    }
+
+    #[test]
+    fn primary_button_keeps_opaque_text_and_aa_contrast_through_press() {
+        for dark in [false, true] {
+            for p in [
+                Palette::new(dark),
+                Palette::solid(dark),
+                Palette::contrast(dark),
+            ] {
+                let layer = p.base.blend(p.layer);
+                for (over, press, opacity) in
+                    [(0., 0., 1.), (1., 0., 0.95), (1., 1., 0.90), (0., 1., 0.90)]
+                {
+                    let (fill, text) = p.primary_button(over, press);
+                    assert_eq!(fill, p.accent.alpha(opacity));
+                    assert_eq!(text, p.on_accent.alpha(1.));
+                    for bg in [p.base, layer, layer.blend(p.card), p.flyout] {
+                        let ratio = contrast(bg.blend(fill), text);
+                        assert!(ratio >= 4.5, "{dark} {opacity} {ratio}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

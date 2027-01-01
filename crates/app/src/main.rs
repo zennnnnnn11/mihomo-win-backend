@@ -92,7 +92,8 @@ fn window_options(cx: &App, preview: bool) -> WindowOptions {
             traffic_light_position: None,
         }),
         window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::MicaBackdrop,
+        // Keep the first surface opaque until the live HWND passes DWM readback.
+        window_background: WindowBackgroundAppearance::Opaque,
         ..Default::default()
     }
 }

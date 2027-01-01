@@ -305,6 +305,7 @@ mod tests {
             );
         }
         Nodes {
+            read: crate::bridge::catalog::NodeRead::Ready,
             groups: vec![ProxyGroup {
                 name: "Auto".into(),
                 kind: GroupKind::UrlTest,

@@ -1,6 +1,6 @@
 use super::{
     Outcome, Snapshot, State,
-    catalog::{Nodes, Profile, ProfileOp, Remote, URL_SAVED, link_error, slug},
+    catalog::{NodeRead, Nodes, Profile, ProfileOp, Remote, URL_SAVED, link_error, slug},
     live::message,
 };
 use mihomo_backend::{
@@ -13,7 +13,10 @@ use mihomo_subscription::{SubscriptionSchedule, SubscriptionUrl};
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
 fn nodes() -> Nodes {
-    let mut data = Nodes::default();
+    let mut data = Nodes {
+        read: NodeRead::Ready,
+        ..Nodes::default()
+    };
     let mut names = Vec::new();
     for (place, protocol, ms) in [
         ("东京 · Tokyo 01", "VLESS", 38),

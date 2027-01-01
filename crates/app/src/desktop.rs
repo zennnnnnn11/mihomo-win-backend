@@ -10,8 +10,7 @@ use crate::{
     window_options,
 };
 use gpui::{
-    App, AppContext, AsyncApp, GraphicalEnvironment, QuitMode, WindowBackgroundAppearance,
-    WindowHandle, WindowingRequest,
+    App, AppContext, AsyncApp, GraphicalEnvironment, QuitMode, WindowHandle, WindowingRequest,
 };
 use mihomo_backend::windows::ProxyOwnership;
 use mihomo_platform::tray::{Action as TrayAction, Summary, TunItem, Updater};
@@ -181,9 +180,6 @@ impl Desktop {
         });
         options.show = !hidden;
         options.focus = !hidden;
-        if !self.resume.appearance.get().mica {
-            options.window_background = WindowBackgroundAppearance::Opaque;
-        }
         let client = self.connection.client.clone();
         let metrics = self.connection.metrics.clone();
         let resume = self.resume.clone();

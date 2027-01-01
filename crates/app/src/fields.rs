@@ -12,6 +12,7 @@ pub(crate) struct Fields {
     pub(crate) timeout: Entity<TextField>,
     pub(crate) domain: Entity<TextField>,
     pub(crate) viewer_focus: gpui::FocusHandle,
+    pub(crate) group_focus: gpui::FocusHandle,
     pub(crate) mrs: Entity<TextField>,
     pub(crate) rules: Entity<TextField>,
     pub(crate) connections: Entity<TextField>,
@@ -34,6 +35,20 @@ pub(crate) struct Fields {
     pub(crate) search: Entity<TextField>,
 }
 impl Fields {
+    fn proxy_filter(w: &mut Window, cx: &mut Context<Meridian>) -> Entity<TextField> {
+        let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
+        cx.observe(&filter, |view, e, cx| {
+            let text = e.read(cx).text();
+            if text != view.model.desk.filter {
+                text.clone_into(&mut view.model.desk.filter);
+                view.model.reorder();
+            }
+            cx.notify();
+        })
+        .detach();
+        filter
+    }
+
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Meridian>) -> Self {
         let rules = cx.new(|cx| TextField::new("搜索规则、策略或序号", w, cx));
         let connections = cx.new(|cx| TextField::new("搜索主机、进程或线路", w, cx));
@@ -73,16 +88,7 @@ impl Fields {
         cx.observe(&yaml, |_, _, cx| cx.notify()).detach();
         let links = cx.new(|cx| TextField::share_links(w, cx));
         cx.observe(&links, |_, _, cx| cx.notify()).detach();
-        let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
-        cx.observe(&filter, |view, e, cx| {
-            let text = e.read(cx).text();
-            if text != view.model.desk.filter {
-                text.clone_into(&mut view.model.desk.filter);
-                view.model.reorder();
-            }
-            cx.notify();
-        })
-        .detach();
+        let filter = Self::proxy_filter(w, cx);
         let mut secret = |hint| {
             cx.new(|cx| {
                 let mut e = TextField::new(hint, w, cx);
@@ -93,6 +99,7 @@ impl Fields {
         let url = secret("粘贴订阅链接 · 输入已隐藏");
         let edit_url = secret("粘贴新订阅链接 · 留空不更改 · 输入已隐藏");
         let viewer_focus = cx.focus_handle();
+        let group_focus = cx.focus_handle();
         let domain = Self::domain(w, cx);
         let search = cx.new(|cx| TextField::new("搜索应用", w, cx));
         cx.observe(&search, |view, e, cx| {
@@ -111,6 +118,7 @@ impl Fields {
         };
         Self {
             viewer_focus,
+            group_focus,
             domain,
             rules,
             connections,

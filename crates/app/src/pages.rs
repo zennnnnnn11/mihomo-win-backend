@@ -8,7 +8,7 @@ mod profiles;
 #[cfg(test)]
 mod projection_tests;
 mod providers;
-mod proxies;
+pub(crate) mod proxies;
 mod rules;
 mod uwp;
 
@@ -270,7 +270,12 @@ pub(crate) fn sheet(
         .px(px(if small { 24. } else { 36. }))
         .when_else(
             overview,
-            |el| el.py(ui.fit(24., 16.)),
+            // The content border already occupies the first pixel on each leading edge.
+            |el| {
+                el.pl(px(if small { 23. } else { 35. }))
+                    .pt(ui.fit(23., 15.))
+                    .pb(ui.fit(24., 16.))
+            },
             |el| el.pt(ui.fit(32., 16.)).pb(ui.fit(32., 16.)),
         )
         .child(content.w_full().max_w(px(992.)).when_else(

@@ -87,6 +87,18 @@ impl Ui<'_, '_> {
         px(if self.short { compact } else { standard })
     }
 
+    pub(crate) fn selection_fill(&self, id: &'static str, selected: bool) -> gpui::Rgba {
+        let p = self.colors;
+        let over = self.model.value(Key::Hover(id, usize::MAX));
+        let press = self.model.value(Key::Press(id, usize::MAX));
+        let plate = if selected {
+            p.subtle_hover
+        } else {
+            p.subtle_hover.opacity(over)
+        };
+        mix(plate, p.subtle_pressed, press)
+    }
+
     pub(crate) fn highlight(&self, id: &'static str) -> f32 {
         self.highlight_in(id, usize::MAX)
     }
@@ -430,6 +442,16 @@ impl ToggleSwitch {
         detail: impl Into<gpui::SharedString>,
     ) -> Div {
         let detail = detail.into();
+        let switch = Self::control(ui, setting, title, detail.clone());
+        field(ui, title, detail, switch)
+    }
+
+    pub(crate) fn control(
+        ui: &Ui<'_, '_>,
+        setting: Setting,
+        title: &'static str,
+        detail: impl Into<gpui::SharedString>,
+    ) -> Stateful<Div> {
         let action = Action::Toggle(setting);
         let enabled = ui.model.enabled(setting);
         let t = ui.model.switch_value(setting, enabled);
@@ -452,16 +474,14 @@ impl ToggleSwitch {
             Setting::Uwp(_) => "app",
         };
         let track = Self::track(ui, t, id, usize::MAX);
-        let switch = ui
-            .button(id, title, action)
+        ui.button(id, title, action)
             .role(Role::Switch)
             .aria_toggled(enabled.into())
-            .aria_description(detail.clone())
+            .aria_description(detail.into())
             .w(px(48.))
             .h(px(32.))
             .flex_none()
-            .child(track);
-        field(ui, title, detail, switch)
+            .child(track)
     }
     pub(crate) fn track(
         ui: &Ui<'_, '_>,
@@ -643,11 +663,10 @@ impl ActionButton {
         let press = ui.model.value(Key::Press(title, scope));
         let state = |normal, hover, pressed| mix(mix(normal, hover, over), pressed, press);
         let (surface, color) = match self {
-            Self::Primary => (
-                surface::control(p, p.accent_fill(over, press), true, press),
-                p.on_accent
-                    .opacity(1. - if p.dark { 0.5 } else { 0.3 } * press),
-            ),
+            Self::Primary => {
+                let (fill, text) = p.primary_button(over, press);
+                (surface::control(p, fill, true, press), text)
+            }
             Self::Secondary => (
                 surface::control(
                     p,

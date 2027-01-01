@@ -53,7 +53,7 @@ pub(crate) fn verify(cx: &App) -> Result<(), Box<dyn std::error::Error>> {
             };
             typesetter.shape_line(text.into(), gpui::px(16.), &[run], None)
         };
-        let line = shape("Mica 半透明窗口");
+        let line = shape("Mica 窗口材质");
         assert!(!line.runs.is_empty());
         assert_eq!(shape("1111").width, shape("8888").width);
     }

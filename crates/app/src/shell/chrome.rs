@@ -48,13 +48,7 @@ fn item(ui: &Ui<'_, '_>, page: Page) -> impl IntoElement {
     let p = ui.colors;
     let active = ui.model.page == page;
     let id = page.title();
-    let hover = ui.model.value(Key::Hover(id, usize::MAX));
     let press = ui.model.value(Key::Press(id, usize::MAX));
-    let plate = if active {
-        p.subtle_hover
-    } else {
-        p.subtle_hover.opacity(hover)
-    };
     ui.button(id, id, Action::Navigate(page))
         .aria_selected(active)
         .justify_start()
@@ -63,9 +57,9 @@ fn item(ui: &Ui<'_, '_>, page: Page) -> impl IntoElement {
         .flex_none()
         .h(px(ITEM_HEIGHT))
         .rounded(px(CONTROL))
-        .bg(mix(plate, p.subtle_pressed, press))
+        .bg(ui.selection_fill(id, active))
         .text_color(mix(p.primary, p.secondary, press))
-        .child(icons::nav(page))
+        .child(icons::nav(page, p.dark))
         .child(label(id).min_w_0().flex_1())
         .children(count(ui, page))
 }
@@ -156,7 +150,7 @@ fn footer(ui: &Ui<'_, '_>) -> Div {
     column()
         .debug_selector(|| "quota-footer".into())
         .flex_none()
-        .h(px(112.))
+        .h(px(92.))
         .mt(px(8.))
         .px(px(12.))
         .pt(px(12.))
@@ -196,9 +190,9 @@ fn footer(ui: &Ui<'_, '_>) -> Div {
                     .debug_selector(|| "quota-bar".into()),
             )
         })
-        .child(div().flex_1())
         .child(
             row()
+                .mt(px(4.)) // Plus the column gap gives 8 px below the bar.
                 .gap(px(4.))
                 .child(
                     div()

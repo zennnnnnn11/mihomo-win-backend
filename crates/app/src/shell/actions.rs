@@ -276,6 +276,27 @@ impl Meridian {
         })
         .detach();
     }
+    pub(super) fn open_group(
+        &mut self,
+        target: crate::model::GroupTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.current_group_target(target) {
+            return;
+        }
+        self.fields
+            .filter
+            .update(cx, |field, cx| field.reset(String::new(), cx));
+        self.model.desk.filter.clear();
+        self.model.desk.group = target.index;
+        self.model.reorder();
+        // Use the validated catalog directly, bypassing ordinary page-entry refresh.
+        self.show_page(crate::model::Page::Proxies, window, cx);
+        crate::pages::proxies::reveal_group(&self.scroll.groups, target.index, window);
+        self.fields.group_focus.focus(window, cx);
+    }
+
     fn probe(&self, t: Task) -> Option<Probe> {
         if t == Task::Load {
             return Some(Probe::Load);

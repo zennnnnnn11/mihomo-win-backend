@@ -5,6 +5,7 @@ use crate::{
         Ui, column, field, row,
     },
     model::{Action, Form, Group, Page, Setting},
+    theme::EffectiveMaterial,
     typography::{label, number},
 };
 use gpui::{Div, div, prelude::*, px};
@@ -286,8 +287,16 @@ fn appearance(ui: &Ui<'_, '_>) -> Div {
             ToggleSwitch::render(
                 ui,
                 Setting::Mica,
-                "Mica 半透明窗口",
-                "让桌面壁纸的色调融入窗口背景",
+                "Mica 窗口材质",
+                match ui.colors.material {
+                    EffectiveMaterial::Contrast => "高对比度模式已启用，当前使用纯色背景",
+                    EffectiveMaterial::Solid if ui.model.appearance.mica => {
+                        "当前系统或会话无法使用 Mica，已切换为纯色背景"
+                    }
+                    EffectiveMaterial::Mica | EffectiveMaterial::Solid => {
+                        "让桌面壁纸的色调融入窗口背景"
+                    }
+                },
             ),
             ToggleSwitch::render(
                 ui,

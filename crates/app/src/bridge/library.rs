@@ -1,6 +1,6 @@
 use super::{
     CommandResult, ConfigSync, Outcome, Snapshot, State,
-    catalog::{Catalog, Nodes, Probe, Profile, ProfileOp, Remote, URL_SAVED, slug},
+    catalog::{Catalog, NodeRead, Nodes, Probe, Profile, ProfileOp, Remote, URL_SAVED, slug},
     live::message,
 };
 use mihomo_backend::{
@@ -192,7 +192,11 @@ impl Catalog {
                 });
             }
         }
-        self.nodes = Arc::new(Nodes { groups, entries });
+        self.nodes = Arc::new(Nodes {
+            read: NodeRead::Ready,
+            groups,
+            entries,
+        });
         Ok(())
     }
     pub(super) async fn probe(&mut self, b: &Backend, op: Probe) -> Outcome {
@@ -221,7 +225,10 @@ impl Catalog {
                 return Ok("策略组延迟已更新");
             }
         }
-        self.load(b).await.map_err(|e| message(&e))?;
+        if let Err(error) = self.load(b).await {
+            Arc::make_mut(&mut self.nodes).read = NodeRead::Failed;
+            return Err(message(&error));
+        }
         Ok("线路已更新")
     }
 

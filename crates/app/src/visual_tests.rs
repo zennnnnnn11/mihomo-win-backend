@@ -503,7 +503,7 @@ fn remote_edit_replaces_only_the_url_and_clears_secret_drafts()
 
 fn nav_center(page: Page, height: gpui::Pixels) -> f32 {
     if page == Page::Preferences {
-        f32::from(height) - 154.
+        f32::from(height) - (16. + 92. + 8. + 18.)
     } else {
         74. + 40. * f32::from(page as u8)
     }
@@ -565,9 +565,17 @@ async fn review(
             seed(view, page);
         })?;
         if page == Page::Overview {
-            handle.update(cx, |view, _, _| view.model.appearance.mica = true)?;
+            handle.update(cx, |view, window, cx| {
+                if !view.model.enabled(Setting::Mica) {
+                    view.activate(Action::Toggle(Setting::Mica), window, cx);
+                }
+                assert!(view.model.enabled(Setting::Mica));
+            })?;
             capture(handle, "OverviewMica", cx)?;
-            handle.update(cx, |view, _, _| view.model.appearance.mica = false)?;
+            handle.update(cx, |view, window, cx| {
+                view.activate(Action::Toggle(Setting::Mica), window, cx);
+                assert!(!view.model.enabled(Setting::Mica));
+            })?;
         }
         if matches!(page, Page::Overview | Page::Profiles | Page::Preferences) {
             review_sync(handle, page, cx)?;
@@ -869,7 +877,7 @@ fn capture_frame(
     })??;
     let (mica, drawer, dark, center, scale) = handle.update(cx, |view, w, cx| {
         (
-            view.model.enabled(Setting::Mica),
+            view.material == crate::theme::EffectiveMaterial::Mica,
             view.model.drawer(),
             crate::theme::Palette::for_window(w, cx).dark,
             nav_center(view.model.page, w.viewport_size().height),
@@ -878,6 +886,13 @@ fn capture_frame(
     })?;
     let sample = image.get_pixel(8, 8);
     assert_eq!(sample[3] < 255, mica, "{page} RGBA {sample:?}");
+    if !drawer {
+        assert_eq!(
+            sample[3],
+            if mica { 0 } else { 255 },
+            "{page} RGBA {sample:?}"
+        );
+    }
     let accent = if dark {
         [96_u8, 205, 255]
     } else {

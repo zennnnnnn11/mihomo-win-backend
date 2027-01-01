@@ -10,7 +10,7 @@ use crate::{
     model::{Action, AppModel, DraftChange, Key, Page, Setting},
     motion::{Countdown, Frame, NOTICE_LIFETIME, Pace, Presence},
     pages, surface,
-    theme::Palette,
+    theme::{EffectiveMaterial, Palette},
     typography::ui,
 };
 pub(crate) use chrome::TITLE_HEIGHT;
@@ -18,6 +18,7 @@ use chrome::{sidebar, titlebar};
 use gpui::{
     ClipboardItem, Context, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*, px,
 };
+use mihomo_platform::backdrop;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -63,10 +64,12 @@ impl Notices {
 pub(crate) struct Meridian {
     pub(crate) model: AppModel,
     pub(crate) visible: bool,
+    pub(crate) material: EffectiveMaterial,
     client: Client,
     pub(crate) fields: Fields,
     pub(crate) scroll: crate::scroll::Scrolls,
     _metrics: Task<()>,
+    _material_changes: Task<()>,
     resume: crate::desktop::Resume,
     notices: Notices,
     notice_timer: Option<(Instant, Task<()>)>,
@@ -101,12 +104,34 @@ impl Meridian {
                 }
             }
         });
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-            .detach();
+        let mut changes = backdrop::observe_changes();
+        let material_changes = cx.spawn(async move |this, cx| {
+            while changes.changed().await {
+                if this
+                    .update_in(cx, |view, window, cx| {
+                        let previous = view.material;
+                        view.refresh_material(window);
+                        if previous != view.material {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.refresh_material(window);
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_visibility(window, |this, visibility, window, cx| {
             this.visible = visibility.is_visible();
             this.notice_availability(window, cx);
-            if !this.visible {
+            if this.visible {
+                this.refresh_material(window);
+            } else {
                 // A minimized window may not draw again until it is restored.
                 this.model.clear_feedback();
                 this.advance_motion(cx);
@@ -118,6 +143,7 @@ impl Meridian {
         cx.observe_window_activation(window, |this, window, cx| {
             this.notice_availability(window, cx);
             if window.is_window_active() {
+                this.refresh_material(window);
                 this.model.system_motion = mihomo_platform::client_animations_enabled();
                 if this.model.preview {
                     this.scope();
@@ -134,12 +160,14 @@ impl Meridian {
             cx.notify();
         })
         .detach();
-        let view = Self {
+        let mut view = Self {
+            material: EffectiveMaterial::Solid,
             visible: window.is_visible(),
             model,
             fields: Fields::new(window, cx),
             scroll: crate::scroll::Scrolls::default(),
             _metrics: metric_task,
+            _material_changes: material_changes,
             client,
             resume,
             notices: Notices {
@@ -150,6 +178,7 @@ impl Meridian {
             local_file: None,
             read_task: None,
         };
+        view.refresh_material(window);
         view.scope();
         view
     }
@@ -163,12 +192,27 @@ impl Meridian {
             animate: self.model.preview && !self.model.reduced(),
         });
     }
-    fn appearance(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_background_appearance(if self.model.appearance.mica {
-            WindowBackgroundAppearance::MicaBackdrop
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+    // Native settings are sampled on window and settings events, never during paint.
+    fn refresh_material(&mut self, window: &Window) {
+        let mut requested = false;
+        let material = match backdrop::session() {
+            Ok(session) => EffectiveMaterial::resolve(self.model.appearance.mica, session, || {
+                requested = true;
+                window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
+                backdrop::mica_applied(window).is_ok_and(|applied| applied)
+            }),
+            Err(_) => EffectiveMaterial::Solid,
+        };
+        if material != EffectiveMaterial::Mica
+            && (requested || self.material == EffectiveMaterial::Mica)
+        {
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        }
+        self.material = material;
+    }
+
+    fn appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_material(window);
         cx.set_reduce_motion(self.model.reduced());
         self.scope();
     }
@@ -355,12 +399,17 @@ impl Meridian {
         cx.notify();
     }
 
-    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
         self.model.navigate(page);
         self.resume.page.set(page);
         self.load_visible_providers();
         self.model.desk.confirm = crate::workspace::Confirm::None;
+        self.scope();
+    }
+
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(page, window, cx);
         if page == Page::Rules && self.model.snapshot.state == State::Running {
             self.client.send(Command::LoadRules);
         }
@@ -378,7 +427,6 @@ impl Meridian {
                 self.client.send(Command::Observe);
             }
         }
-        self.scope();
     }
 
     fn replaces_drawer(action: Action) -> bool {
@@ -386,6 +434,7 @@ impl Meridian {
         matches!(
             action,
             Action::Navigate(_)
+                | Action::OpenGroup(_)
                 | Action::ChooseProfile
                 | Action::Drawer(true)
                 | Action::Providers
@@ -419,6 +468,7 @@ impl Meridian {
         }
         match action {
             Action::Navigate(page) => self.navigate(page, window, cx),
+            Action::OpenGroup(target) => self.open_group(target, window, cx),
             Action::ChooseProfile => {
                 self.model.strip(crate::workspace::Strip::Tab, 0);
                 self.navigate(Page::Profiles, window, cx);
@@ -532,7 +582,7 @@ impl Render for Meridian {
         let short = window.viewport_size().height < px(640.);
         let model = &self.model;
         let generation = model.drawer_motion.generation;
-        let colors = Palette::for_window(window, cx);
+        let colors = Palette::for_window(window, cx).with_material(self.material);
         let view = Ui {
             colors,
             wide: window.viewport_size().width >= px(960.),
@@ -542,13 +592,6 @@ impl Render for Meridian {
             cx,
             short,
             inert: model.blocks_page(),
-        };
-        // Leave the title and navigation on Mica. Keep a neutral tint for
-        // platforms where DWM cannot supply the requested backdrop.
-        let backdrop = if model.enabled(Setting::Mica) {
-            colors.base.alpha(0.55)
-        } else {
-            colors.base
         };
         let step = model.value(Key::Page);
         let mut body = div()
@@ -587,7 +630,7 @@ impl Render for Meridian {
             .size_full()
             .flex()
             .overflow_hidden()
-            .bg(backdrop)
+            .bg(colors.root())
             .font(ui())
             .text_size(px(14.))
             .line_height(px(20.))

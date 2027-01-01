@@ -1,9 +1,10 @@
-//! Original vector marks, drawn on a 20-unit grid.
+//! Embedded Fluent Color navigation icons and original vector control marks.
 use crate::model::Page;
 use gpui::{
-    Canvas, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Styled,
-    WindowControlArea, canvas, point, px,
+    Canvas, Div, Image, ImageFormat, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions, Styled, WindowControlArea, canvas, div, img, point, prelude::*, px, rgb,
 };
+use std::sync::{Arc, LazyLock};
 
 struct Pen {
     path: PathBuilder,
@@ -26,33 +27,6 @@ impl Pen {
         }
     }
 
-    fn oval(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        let dx = w * 0.552_284_8;
-        let dy = h * 0.552_284_8;
-        self.path.move_to(self.at(x, y - h));
-        self.path.cubic_bezier_to(
-            self.at(x + w, y),
-            self.at(x + dx, y - h),
-            self.at(x + w, y - dy),
-        );
-        self.path.cubic_bezier_to(
-            self.at(x, y + h),
-            self.at(x + w, y + dy),
-            self.at(x + dx, y + h),
-        );
-        self.path.cubic_bezier_to(
-            self.at(x - w, y),
-            self.at(x - dx, y + h),
-            self.at(x - w, y + dy),
-        );
-        self.path.cubic_bezier_to(
-            self.at(x, y - h),
-            self.at(x - w, y - dy),
-            self.at(x - dx, y - h),
-        );
-        self.path.close();
-    }
-
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
         self.line(&[(x + 1., y), (x + w - 1., y)]);
         self.path
@@ -66,67 +40,6 @@ impl Pen {
         self.path.line_to(self.at(x, y + 1.));
         self.path.curve_to(self.at(x + 1., y), self.at(x, y));
         self.path.close();
-    }
-
-    fn icon(&mut self, page: Page) {
-        match page {
-            Page::Overview => {
-                for x in [2.5, 11.5] {
-                    for y in [2.5, 11.5] {
-                        self.rect(x, y, 6., 6.);
-                    }
-                }
-            }
-            Page::Proxies => {
-                self.oval(10., 10., 8., 8.);
-                self.oval(10., 10., 3.7, 8.);
-                self.line(&[(2., 10.), (18., 10.)]);
-            }
-            Page::Profiles => {
-                self.line(&[(2., 6.5), (10., 2.5), (18., 6.5), (10., 10.5)]);
-                self.path.close();
-                for y in [10., 13.5] {
-                    self.line(&[(2., y), (10., y + 4.), (18., y)]);
-                }
-            }
-            Page::Rules => {
-                for (y, x) in [(4.5, 13.), (10., 6.), (15.5, 11.)] {
-                    self.line(&[(2., y), (x - 2., y)]);
-                    self.oval(x, y, 1.85, 1.85);
-                    self.line(&[(x + 2., y), (18., y)]);
-                }
-            }
-            Page::Activity => self.line(&[
-                (1., 10.),
-                (5., 10.),
-                (8., 3.),
-                (12., 17.),
-                (15., 10.),
-                (19., 10.),
-            ]),
-            Page::Preferences => {
-                self.oval(10., 10., 3., 3.);
-                for i in 0..8_u8 {
-                    for (offset, r) in [
-                        (-0.5, 6.8),
-                        (-0.28, 6.8),
-                        (-0.17, 8.5),
-                        (0.17, 8.5),
-                        (0.28, 6.8),
-                    ] {
-                        let (s, c) =
-                            ((f32::from(i) + offset) * std::f32::consts::FRAC_PI_4).sin_cos();
-                        let p = self.at(10. + r * c, 10. + r * s);
-                        if i == 0 && offset < -0.4 {
-                            self.path.move_to(p);
-                        } else {
-                            self.path.line_to(p);
-                        }
-                    }
-                }
-                self.path.close();
-            }
-        }
     }
 }
 
@@ -153,8 +66,52 @@ fn mark(side: f32, width: f32, draw: impl FnOnce(&mut Pen) + 'static) -> Canvas<
     .flex_none()
 }
 
-pub(crate) fn nav(page: Page) -> Canvas<()> {
-    mark(20., 1.5, move |pen| pen.icon(page))
+// GPUI keys its decoded image cache by Image::id. Construct the encoded images once.
+static NAV: LazyLock<[Arc<Image>; Page::ALL.len()]> = LazyLock::new(|| {
+    Page::ALL.map(|page| {
+        let bytes: &[u8] = match page {
+            Page::Overview => include_bytes!("../assets/icons/ic_fluent_apps_24_color.png"),
+            Page::Proxies => include_bytes!("../assets/icons/ic_fluent_globe_24_color.png"),
+            Page::Profiles => {
+                include_bytes!("../assets/icons/ic_fluent_document_folder_24_color.png")
+            }
+            Page::Rules => include_bytes!("../assets/icons/ic_fluent_options_24_color.png"),
+            Page::Activity => include_bytes!("../assets/icons/ic_fluent_history_24_color.png"),
+            Page::Preferences => include_bytes!("../assets/icons/ic_fluent_settings_24_color.png"),
+        };
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+    })
+});
+
+pub(crate) fn nav_image(page: Page) -> Arc<Image> {
+    NAV[page as usize].clone()
+}
+
+pub(crate) fn nav(page: Page, dark: bool) -> Div {
+    div()
+        .relative()
+        .size(px(20.))
+        .flex_none()
+        .when(dark && page == Page::Overview, |el| {
+            // The Apps tile ends at #383B3D. Outline its two exposed edges
+            // on dark surfaces without recoloring the official gradient.
+            el.child(
+                div()
+                    .absolute()
+                    .left(px(1.5))
+                    .bottom(px(1.5))
+                    .size(px(9.))
+                    .rounded(px(1.5))
+                    .rounded_bl(px(3.))
+                    .bg(rgb(crate::theme::APPS_EDGE)),
+            )
+        })
+        .child(
+            img(nav_image(page))
+                .size(px(20.))
+                .flex_none()
+                .debug_selector(|| format!("nav-icon-{page:?}")),
+        )
 }
 
 pub(crate) fn caption(area: WindowControlArea, maximized: bool) -> Canvas<()> {
@@ -177,6 +134,46 @@ pub(crate) fn caption(area: WindowControlArea, maximized: bool) -> Canvas<()> {
         }
         WindowControlArea::Drag => {}
     })
+}
+
+pub(crate) fn outbound() -> Canvas<()> {
+    mark(16., 1.3, |pen| {
+        pen.line(&[(2., 13.), (2., 10.), (5., 7.), (14., 7.)]);
+        pen.line(&[(10.5, 3.5), (14., 7.), (10.5, 10.5)]);
+        pen.line(&[(2., 3.), (2., 4.), (5., 7.)]);
+    })
+}
+
+pub(crate) fn system_proxy() -> Canvas<()> {
+    mark(16., 1.3, |pen| {
+        pen.rect(1.5, 2., 13., 9.);
+        pen.line(&[(8., 11.), (8., 14.)]);
+        pen.line(&[(5., 14.), (11., 14.)]);
+        pen.line(&[(5., 6.5), (11., 6.5)]);
+        pen.line(&[(9., 4.5), (11., 6.5), (9., 8.5)]);
+    })
+}
+
+pub(crate) fn network_adapter() -> Canvas<()> {
+    mark(16., 1.3, |pen| {
+        pen.rect(1.5, 2.5, 13., 10.);
+        pen.line(&[
+            (4., 5.),
+            (12., 5.),
+            (12., 8.),
+            (10., 8.),
+            (10., 10.),
+            (6., 10.),
+            (6., 8.),
+            (4., 8.),
+            (4., 5.),
+        ]);
+        pen.line(&[(4., 14.5), (12., 14.5)]);
+    })
+}
+
+pub(crate) fn forward() -> Canvas<()> {
+    mark(16., 1.25, |pen| pen.line(&[(6., 4.), (10., 8.), (6., 12.)]))
 }
 
 pub(crate) fn chevron(expanded: bool) -> Canvas<()> {
@@ -209,4 +206,23 @@ pub(crate) fn status(kind: crate::components::InfoBar) -> Canvas<()> {
             pen.line(&[(7.25, 12.75), (12.75, 7.25)]);
         }
     })
+}
+
+#[cfg(all(test, feature = "visual-tests"))]
+#[test]
+fn fluent_color_icons_are_distinct_transparent_64px_pngs() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut ids = std::collections::HashSet::new();
+    for page in Page::ALL {
+        let image = nav_image(page);
+        assert!(Arc::ptr_eq(&image, &nav_image(page)));
+        assert!(ids.insert(image.id()), "{page:?}");
+        let rgba = image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Png)?
+            .into_rgba8();
+        assert_eq!(rgba.dimensions(), (64, 64));
+        assert!(rgba.pixels().any(|p| p[3] == 0));
+        assert!(rgba.pixels().any(|p| p[3] == 255));
+        assert!(rgba.pixels().any(|p| (1..255).contains(&p[3])));
+    }
+    Ok(())
 }

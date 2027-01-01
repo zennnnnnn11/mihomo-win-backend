@@ -7,7 +7,7 @@ use crate::{
     bridge::{FlowRate, Metrics, Stream},
     model::{Key, Overlay, RowTarget},
     monitor::{ConnectionDetail, Control},
-    theme::Palette,
+    theme::{EffectiveMaterial, Palette},
 };
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, WindowAppearance};
 
@@ -513,6 +513,121 @@ fn text_width(cx: &mut VisualTestContext, text: &str, font_size: f32) -> Pixels 
 }
 
 #[test]
+fn sidebar_images_and_quota_fit_regular_and_compact_windows() -> Check {
+    overview_fixture(|_, cx| {
+        let selectors = [
+            "nav-icon-Overview",
+            "nav-icon-Proxies",
+            "nav-icon-Profiles",
+            "nav-icon-Rules",
+            "nav-icon-Activity",
+            "nav-icon-Preferences",
+        ];
+        let mut cached = Vec::new();
+        for (width, height, inner) in [(1080., 710., 184.), (760., 550., 160.)] {
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                cx.update(|_, cx| cx.set_global(Appearance(appearance)));
+                resize(cx, width, height);
+                draw_after(cx, 0);
+                for (page, selector) in Page::ALL.into_iter().zip(selectors) {
+                    let icon = bounds(cx, selector)?;
+                    assert_eq!(icon.size, size(px(20.), px(20.)));
+                    assert_eq!(icon.center().y, px(nav_center(page, px(height))));
+                    let decoded = cx
+                        .update(|w, cx| crate::icons::nav_image(page).get_render_image(w, cx))
+                        .ok_or_else(|| format!("missing decoded {page:?}"))?;
+                    if let Some(previous) = cached.get(page as usize) {
+                        assert!(std::sync::Arc::ptr_eq(previous, &decoded));
+                    } else {
+                        cached.push(decoded);
+                    }
+                }
+                let footer = bounds(cx, "quota-footer")?;
+                let bar = bounds(cx, "quota-bar")?;
+                let status = bounds(cx, "quota-status")?;
+                assert_eq!(footer.size, size(px(inner + 24.), px(92.)));
+                assert_eq!(footer.bottom(), px(height - 16.));
+                assert_eq!(bar.size, size(px(inner), px(3.)));
+                assert_eq!(status.top() - bar.bottom(), px(8.));
+                assert_eq!(status.bottom(), footer.bottom());
+                assert_eq!(bounds(cx, "quota-preview")?.right(), bar.right());
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn material_selects_the_painted_window_and_content_surfaces() -> Check {
+    overview_fixture(|handle, cx| {
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            cx.update(|_, cx| cx.set_global(Appearance(appearance)));
+            for material in [
+                EffectiveMaterial::Solid,
+                EffectiveMaterial::Contrast,
+                EffectiveMaterial::Mica,
+            ] {
+                // A GPUI test window has no HWND. Inject only the result of the native check.
+                handle.update(cx, |view, _, cx| {
+                    view.material = material;
+                    cx.notify();
+                })?;
+                draw_after(cx, 0);
+                cx.update(|w, _| {
+                    let p = Palette::for_appearance(appearance).with_material(material);
+                    let viewport = w.viewport_size().scale(w.scale_factor());
+                    let quads = w.painted_quads();
+                    let root = quads.iter().find(|q| q.bounds.size == viewport);
+                    if material == EffectiveMaterial::Mica {
+                        // GPUI may cull a fully transparent root.
+                        assert!(
+                            root.is_none_or(|q| q.background.as_solid().is_none_or(|c| c.a == 0.))
+                        );
+                    } else {
+                        assert_eq!(
+                            root.and_then(|q| q.background.as_solid()),
+                            Some(p.base.into())
+                        );
+                    }
+                    for color in [p.layer, p.card] {
+                        assert!(
+                            quads
+                                .iter()
+                                .any(|q| q.background.as_solid() == Some(color.into()))
+                        );
+                    }
+                });
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn window_without_hwnd_keeps_preference_and_paints_opaque_fallback() -> Check {
+    overview_fixture(|handle, cx| {
+        for enabled in [true, false, true] {
+            handle.update(cx, |view, window, cx| {
+                if view.model.appearance.mica != enabled {
+                    view.activate(Action::Toggle(Setting::Mica), window, cx);
+                }
+                assert_eq!(view.model.appearance.mica, enabled);
+                assert_ne!(view.material, EffectiveMaterial::Mica);
+            })?;
+            draw_after(cx, 0);
+            cx.update(|w, cx| {
+                let p = Palette::for_window(w, cx);
+                let viewport = w.viewport_size().scale(w.scale_factor());
+                assert!(w.painted_quads().iter().any(|q| {
+                    q.bounds.size == viewport && q.background.as_solid() == Some(p.base.into())
+                }));
+            });
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn compact_footer_shows_expiry_and_paints_quota_in_both_themes() -> Check {
     overview_fixture(|handle, cx| {
         let initial = handle.update(cx, |view, _, _| view.model.snapshot.clone())?;
@@ -533,7 +648,7 @@ fn compact_footer_shows_expiry_and_paints_quota_in_both_themes() -> Check {
                 })?;
                 draw_after(cx, 0);
                 let footer = bounds(cx, "quota-footer")?;
-                assert_eq!(footer.size, size(px(184.), px(112.)));
+                assert_eq!(footer.size, size(px(184.), px(92.)));
                 assert_eq!(footer.bottom(), px(550. - 16.));
                 let used = bounds(cx, "quota-used")?;
                 let limit = bounds(cx, "quota-total")?;
@@ -546,6 +661,7 @@ fn compact_footer_shows_expiry_and_paints_quota_in_both_themes() -> Check {
                 assert_eq!(used.size.height, px(28.));
                 assert_eq!(limit.left(), used.right() + px(4.));
                 assert!(limit.right() <= bar.right() && limit.bottom() <= bar.top());
+                assert_eq!(status.top() - bar.bottom(), px(8.));
                 assert_eq!(status.left(), bar.left());
                 assert_eq!(status.right() + px(4.), badge.left());
                 assert_eq!(badge.right(), bar.right());
@@ -599,11 +715,11 @@ fn compact_footer_shows_expiry_and_paints_quota_in_both_themes() -> Check {
 }
 
 #[test]
-fn overview_two_status_rows_and_hero_share_the_right_edge() -> Check {
+fn overview_cards_align_and_trailing_actions_keep_their_insets() -> Check {
     overview_fixture(|handle, cx| {
         for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
             cx.update(|_, cx| cx.set_global(Appearance(appearance)));
-            for (width, height) in [(760., 550.), (1080., 710.)] {
+            for (width, height) in [(760., 550.), (920., 710.), (1080., 710.)] {
                 resize(cx, width, height);
                 let tree = cx
                     .update(|w, _| w.debug_a11y_tree_json())
@@ -617,25 +733,62 @@ fn overview_two_status_rows_and_hero_share_the_right_edge() -> Check {
                 let hero = bounds(cx, "overview-hero")?;
                 let speeds = bounds(cx, "overview-speeds")?;
                 let status = bounds(cx, "overview-status")?;
-                let axis = hero.right() - px(20.);
-                assert_eq!(status.right(), hero.right());
+                let routing = bounds(cx, "overview-routing")?;
+                let outbound = bounds(cx, "overview-outbound")?;
+                let proxy = bounds(cx, "overview-proxy")?;
+                let tun = bounds(cx, "overview-tun")?;
+                assert_eq!(bounds(cx, "overview-emblem")?.size, size(px(56.), px(56.)));
+                assert_eq!(hero.left(), speeds.left());
+                assert_eq!(hero.left(), outbound.left());
+                assert_eq!(speeds.top(), hero.bottom() + px(16.));
+                assert_eq!(proxy.left(), outbound.right() + px(16.));
+                assert_eq!(tun.left(), proxy.right() + px(16.));
+                assert_eq!(tun.right(), routing.right());
+                assert_eq!(bounds(cx, "tun-switch")?.size, size(px(48.), px(32.)));
+                assert_eq!(bounds(cx, "proxy-switch")?.size, size(px(48.), px(32.)));
+                for card in [proxy, tun] {
+                    assert_eq!(card.top(), outbound.top());
+                    assert_eq!(card.bottom(), outbound.bottom());
+                    assert!((card.size.width - outbound.size.width).abs() <= px(1.));
+                }
                 if width < 920. {
+                    assert_eq!(hero.size, size(px(512.), px(144.)));
+                    assert_eq!(speeds.size, size(px(512.), px(184.)));
                     assert_eq!(status.top(), speeds.bottom() + px(16.));
                     assert_eq!(status.left(), speeds.left());
+                    assert_eq!(status.size, size(px(248.), px(204.)));
+                    assert_eq!(routing.size, status.size);
+                    assert_eq!(routing.top(), status.top());
+                    assert_eq!(outbound.top(), routing.bottom() + px(16.));
+                    assert_eq!(outbound.size, size(px(160.), px(128.)));
                 } else {
-                    assert_eq!(speeds.top(), status.top());
-                    assert_eq!(speeds.bottom(), status.bottom());
+                    assert_eq!(hero.origin, point(px(260.), px(72.)));
+                    assert_eq!(status.right(), px(width - 36.));
+                    assert_eq!(status.left(), hero.right() + px(16.));
+                    assert_eq!(hero.size.height, px(184.));
+                    assert_eq!(status.top(), hero.top());
+                    assert_eq!(status.bottom(), hero.bottom());
+                    assert_eq!(speeds.size.height, px(248.));
+                    assert_eq!(speeds.right(), proxy.right());
+                    assert_eq!(hero.right(), speeds.right());
+                    assert_eq!(routing.left(), tun.left());
+                    assert_eq!(routing.right(), status.right());
+                    assert_eq!(speeds.top(), routing.top());
+                    assert_eq!(speeds.bottom(), routing.bottom());
+                    assert_eq!(outbound.top(), routing.bottom() + px(16.));
+                    assert_eq!(outbound.size.height, px(150.));
+                    assert_eq!(outbound.bottom(), px(height - 24.));
                 }
                 let version = bounds(cx, "overview-version")?;
                 let collect = bounds(cx, "overview-collect")?;
                 assert_eq!(collect.size.height, px(24.));
                 assert!(collect.bottom() < version.top() && version.bottom() < status.bottom());
-                assert_eq!(version.right(), axis);
-                for (action, label) in [
-                    (collect, "释放"),
-                    (bounds(cx, "core-重载配置")?, "重载配置"),
+                assert_eq!(version.right(), status.right() - px(20.));
+                for (action, label, card) in [
+                    (collect, "释放", status),
+                    (bounds(cx, "core-重载配置")?, "重载配置", hero),
                 ] {
-                    assert_eq!(action.right(), axis);
+                    assert_eq!(action.right(), card.right() - px(20.));
                     // Only the 8px leading inset remains on the borderless action.
                     assert_eq!(action.size.width, text_width(cx, label, 14.) + px(8.));
                 }
@@ -681,6 +834,289 @@ fn only_the_last_hero_ghost_loses_its_trailing_inset() -> Check {
         let inline = bounds(cx, "core-切换配置")?;
         assert_eq!(inline.size.width, text_width(cx, "切换配置", 14.) + px(16.));
         assert!(inline.right() < bounds(cx, "page-heading")?.right() - px(24.));
+        Ok(())
+    })
+}
+
+#[test]
+fn overview_fractional_scale_has_no_phantom_scroll_and_banners_expand() -> Check {
+    use crate::bridge::{ConfigSync, State};
+    use mihomo_backend::lifecycle::CoreFailure;
+
+    overview_fixture(|handle, cx| {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            for width in [920., 1080.] {
+                resize(cx, width, 710.);
+                let limit =
+                    handle.update(cx, |view, _, _| view.scroll.overview.handle().max_offset())?;
+                assert_eq!(limit.y, px(0.), "{width} at {scale}");
+                let left_span = bounds(cx, "overview-hero")?.right();
+                let middle = bounds(cx, "overview-proxy")?.right();
+                let memory = bounds(cx, "overview-status")?.left();
+                let tun = bounds(cx, "overview-tun")?.left();
+                cx.update(|w, _| {
+                    assert_eq!(
+                        w.pixel_snap(left_span),
+                        w.pixel_snap(middle),
+                        "{width} at {scale}"
+                    );
+                    assert_eq!(
+                        w.pixel_snap(memory),
+                        w.pixel_snap(tun),
+                        "{width} at {scale}"
+                    );
+                });
+            }
+        }
+        for (state, sync) in [
+            (State::Running, ConfigSync::Pending),
+            (State::Running, ConfigSync::Unknown),
+            (State::Retrying, ConfigSync::Current),
+            (State::Failed(CoreFailure::Spawn), ConfigSync::Current),
+        ] {
+            handle.update(cx, |view, _, cx| {
+                view.model.snapshot.state = state;
+                view.model.snapshot.sync = sync;
+                view.scroll.overview.reset();
+                cx.notify();
+            })?;
+            draw_after(cx, 0);
+            let banner = bounds(cx, "overview-banner")?;
+            assert_eq!(
+                banner.top(),
+                bounds(cx, "overview-hero")?.bottom() + px(16.)
+            );
+            assert_eq!(
+                bounds(cx, "overview-speeds")?.top(),
+                banner.bottom() + px(16.)
+            );
+            let limit = handle.update(cx, |view, _, _| {
+                view.scroll.overview.handle().max_offset().y
+            })?;
+            assert_eq!(limit, banner.size.height + px(16.));
+            assert_eq!(bounds(cx, "overview-tun")?.bottom(), px(686.) + limit);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn recovery_actions_fit_the_bottom_tiles_without_wrapping() -> Check {
+    use mihomo_backend::windows::ProxyOwnership::{ExternallyChanged, Pending, RestorePending};
+    overview_fixture(|handle, cx| {
+        for (width, height) in [(760., 550.), (920., 710.), (1080., 710.)] {
+            resize(cx, width, height);
+            for (ownership, text) in [
+                (ExternallyChanged, "重新接管"),
+                (Pending, "恢复"),
+                (RestorePending, "恢复"),
+            ] {
+                handle.update(cx, |view, _, cx| {
+                    if let Some(status) = &mut view.model.snapshot.proxy {
+                        status.ownership = ownership;
+                    }
+                    let scroll = view.scroll.overview.handle();
+                    scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+                    cx.notify();
+                })?;
+                draw_after(cx, 0);
+                let tile = bounds(cx, "overview-proxy")?;
+                let button = bounds(cx, "proxy-recovery")?;
+                assert_eq!(button.size, size(px(88.), px(32.)));
+                assert_eq!(button.right(), tile.right() - px(16.));
+                assert!(button.left() >= tile.left() + px(16. + 16. + 8.));
+                assert!(button.top() >= px(48.) && tile.bottom() <= px(height));
+                assert!(text_width(cx, text, 14.) <= button.size.width - px(24.));
+                assert!(cx.debug_bounds("proxy-switch").is_none());
+                assert!(
+                    cx.update(|w, _| w.debug_a11y_tree_json())
+                        .is_some_and(|tree| tree.contains(text))
+                );
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn outbound_click_reveals_and_focuses_cached_group_without_node_load() -> Check {
+    use mihomo_backend::config::RoutingMode;
+    overview_fixture(|handle, cx| {
+        resize(cx, 920., 710.);
+        handle.update(cx, |view, _, cx| {
+            // Exercise the live navigation branch with the isolated preview client.
+            view.model.preview = false;
+            let mut snapshot = view.model.snapshot.clone();
+            snapshot.settings.runtime.mode = RoutingMode::Global;
+            let groups = &mut std::sync::Arc::make_mut(&mut snapshot.nodes).groups;
+            let mut global = groups[0].clone();
+            global.name = "GLOBAL".into();
+            groups.push(global);
+            view.model.receive(snapshot);
+            view.fields
+                .filter
+                .update(cx, |field, cx| field.reset("no-such-proxy".into(), cx));
+            cx.notify();
+        })?;
+        draw_after(cx, 0);
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.desk.filter, "no-such-proxy");
+            assert!(view.model.desk.order.is_empty());
+            assert_eq!(view.model.desk.group, 0);
+        })?;
+        let tile = bounds(cx, "overview-outbound")?;
+        press(cx, tile);
+        cx.simulate_mouse_up(tile.center(), MouseButton::Left, Modifiers::default());
+        draw_after(cx, 100);
+        let selected = bounds(cx, "proxy-group-4")?;
+        handle.update(cx, |view, window, cx| {
+            assert_eq!(view.model.page, Page::Proxies);
+            assert_eq!(view.model.desk.group, 4);
+            assert_eq!(view.model.snapshot.nodes.groups[4].name, "GLOBAL");
+            assert_eq!(view.model.pending, None);
+            assert_eq!(view.fields.filter.read(cx).text(), "");
+            assert_eq!(view.model.desk.filter, "");
+            assert!(!view.model.desk.order.is_empty());
+            assert!(view.fields.group_focus.is_focused(window));
+            let strip = view.scroll.groups.handle();
+            assert!(strip.max_offset().x > px(0.));
+            assert_eq!(strip.offset().x, -strip.max_offset().x);
+            assert!(
+                selected.left() >= strip.bounds().left()
+                    && selected.right() <= strip.bounds().right()
+            );
+        })?;
+        Ok(())
+    })
+}
+
+#[test]
+fn overview_wash_obeys_contrast_and_static_chart_requests_no_frames() -> Check {
+    overview_fixture(|handle, cx| {
+        handle.update(cx, |view, _, cx| {
+            view.model.appearance.motion = true;
+            view.model.system_motion = true;
+            assert!(view.visible && !view.model.reduced());
+            cx.set_reduce_motion(false);
+        })?;
+        resize(cx, 1080., 710.);
+        for material in [
+            EffectiveMaterial::Mica,
+            EffectiveMaterial::Solid,
+            EffectiveMaterial::Contrast,
+        ] {
+            handle.update(cx, |view, _, cx| {
+                view.material = material;
+                cx.notify();
+            })?;
+            draw_after(cx, 1200);
+            if material == EffectiveMaterial::Contrast {
+                assert!(cx.debug_bounds("hero-wash").is_none());
+            } else {
+                assert_eq!(bounds(cx, "hero-wash")?.size.width, px(92.));
+            }
+            cx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+                assert_eq!(w.simulate_next_frame(cx), 0);
+            });
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn overview_chart_paints_guides_and_one_latest_download_marker() -> Check {
+    overview_fixture(|handle, cx| {
+        resize(cx, 920., 710.);
+        let card = bounds(cx, "overview-speeds")?;
+        let material = handle.update(cx, |view, _, _| view.material)?;
+        for samples in [0, 1, 48] {
+            handle.update(cx, |view, _, cx| {
+                let mut metrics = Metrics::preview();
+                metrics.rates.truncate(samples);
+                view.model.metrics = metrics;
+                cx.notify();
+            })?;
+            draw_after(cx, 0);
+            cx.update(|w, cx| {
+                let p = Palette::for_window(w, cx).with_material(material);
+                let scale = w.scale_factor();
+                let quads = w.painted_quads();
+                let width = (card.size.width - px(48.)).scale(scale);
+                for (color, count) in [(p.divider.opacity(0.55), 2), (p.divider, 1)] {
+                    assert_eq!(
+                        quads
+                            .iter()
+                            .filter(|q| q.bounds.size.width == width
+                                && q.bounds.size.height == px(1.).scale(scale)
+                                && q.background.as_solid() == Some(color.into()))
+                            .count(),
+                        count
+                    );
+                }
+                // GPUI splits rounded quads into a center and four masked strips.
+                // Count the painted center once for each concentric circle.
+                for (side, color) in [(6., p.accent), (8., p.base.blend(p.layer).blend(p.card))] {
+                    let markers = quads.iter().filter(|q| {
+                        q.content_mask.bounds.contains(&q.bounds.center())
+                            && q.background.as_solid() == Some(color.into())
+                            && q.bounds.center().x == (card.right() - px(24.)).scale(scale)
+                            && q.bounds.size == size(px(side), px(side)).scale(scale)
+                            && q.bounds.center().y > card.top().scale(scale)
+                            && q.bounds.center().y < card.bottom().scale(scale)
+                    });
+                    assert_eq!(markers.count(), usize::from(samples > 0));
+                }
+            });
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn routing_list_marks_saved_choice_and_reports_the_applied_mode() -> Check {
+    use crate::model::Group;
+    use mihomo_backend::{
+        config::RoutingMode,
+        lifecycle::{AppliedConfig, LiveRuntime},
+    };
+    overview_fixture(|handle, cx| {
+        resize(cx, 920., 710.);
+        handle.update(cx, |view, _, cx| {
+            let mut s = view.model.snapshot.clone();
+            s.settings.runtime.mode = RoutingMode::Direct;
+            s.applied = Some(AppliedConfig {
+                digest: mihomo_backend::update::Sha256Digest([1; 32]),
+                runtime: LiveRuntime {
+                    mixed_port: s.settings.runtime.mixed_port,
+                    mode: RoutingMode::Global,
+                    tun_enabled: false,
+                },
+            });
+            view.model.receive(s);
+            cx.notify();
+        })?;
+        draw_after(cx, 0);
+        let saved = bounds(cx, "route-2")?;
+        let pill = bounds(cx, "route-pill")?;
+        assert_eq!(pill.size, size(px(3.), px(16.)));
+        assert_eq!(pill.left(), saved.left());
+        assert_eq!(pill.center().y, saved.center().y);
+        let tree = cx
+            .update(|w, _| w.debug_a11y_tree_json())
+            .ok_or("missing route choices")?;
+        assert!(tree.contains("当前：全局"));
+        for hint in ["按规则分流", "全部走代理", "全部直连"] {
+            assert!(tree.contains(hint), "{hint}");
+        }
+        let dest = bounds(cx, "route-0")?;
+        press(cx, dest);
+        cx.simulate_mouse_up(dest.center(), MouseButton::Left, Modifiers::default());
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.pending, Some(Action::Select(Group::Route, 0)));
+        })?;
         Ok(())
     })
 }
