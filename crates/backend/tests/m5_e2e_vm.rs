@@ -295,6 +295,8 @@ impl Guest {
         self.cli(&[
             "profile",
             "import",
+            "--mode",
+            "preserve",
             "work.yaml",
             "Work",
             raw.to_str().ok_or("fixture path")?,
