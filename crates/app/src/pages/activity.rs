@@ -22,14 +22,27 @@ fn address(flow: &Connection) -> String {
     )
 }
 fn route(flow: &Connection) -> String {
-    let mut route = flow.rule.clone();
-    for (index, name) in flow.chains.iter().rev().enumerate() {
-        if index > 0 {
+    const BREAKS: [char; 5] = ['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'];
+    let mut route = match (flow.rule.trim(), flow.rule_payload.trim()) {
+        ("", payload) => payload.to_owned(),
+        (rule, "") => rule.to_owned(),
+        (rule, payload) => format!("{rule}({payload})"),
+    };
+    let mut has_chain = false;
+    for name in flow.chains.iter().rev().map(|name| name.trim()) {
+        if name.is_empty() {
+            continue;
+        }
+        if has_chain {
             route.push_str("  →  ");
         } else if !route.is_empty() {
             route.push_str("   ·   ");
         }
         route.push_str(name);
+        has_chain = true;
+    }
+    if route.contains(BREAKS) {
+        return route.replace("\r\n", " ").replace(BREAKS, " ");
     }
     route
 }
@@ -282,6 +295,47 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
 mod tests {
     use super::*;
     use crate::bridge::{Metrics, samples};
+
+    #[test]
+    fn matched_rule_and_chain_have_no_empty_delimiters() {
+        let mut flow = samples::connections().connections.remove(0);
+        for (rule, payload, expected) in [
+            ("RuleSet", "google", "RuleSet(google)"),
+            (
+                "DomainSuffix",
+                "googleapis.com",
+                "DomainSuffix(googleapis.com)",
+            ),
+            ("GeoIP", "cn", "GeoIP(cn)"),
+            ("Match", "", "Match"),
+            ("Final", "  ", "Final"),
+            ("", "google", "google"),
+            (" ", "", ""),
+            ("DomainRegex", r"^(a|b)\.cn$", r"DomainRegex(^(a|b)\.cn$)"),
+            ("Rule\nSet", "中\r\n文\u{2028}组", "Rule Set(中 文 组)"),
+        ] {
+            flow.rule = rule.into();
+            flow.rule_payload = payload.into();
+            flow.chains.clear();
+            assert_eq!(route(&flow), expected);
+            let separator = if expected.is_empty() { "" } else { "   ·   " };
+            flow.chains = vec!["DIRECT".into()];
+            assert_eq!(route(&flow), format!("{expected}{separator}DIRECT"));
+            flow.chains = vec![
+                "香港\r一".into(),
+                String::new(),
+                "自动选择".into(),
+                "  ".into(),
+            ];
+            assert_eq!(
+                route(&flow),
+                format!("{expected}{separator}自动选择  →  香港 一")
+            );
+        }
+        flow.rule = "RuleSet".into();
+        flow.rule_payload = "很长的名称".repeat(200);
+        assert!(route(&flow).ends_with(")   ·   自动选择  →  香港 一"));
+    }
 
     #[test]
     fn log_summary_uses_the_newest_matching_timestamp() -> Result<(), &'static str> {

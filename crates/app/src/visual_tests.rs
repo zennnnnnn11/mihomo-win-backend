@@ -75,6 +75,7 @@ fn visible_unfocused_window_keeps_telemetry() -> Result<(), Box<dyn std::error::
 fn check_import_sources(
     cx: &mut VisualTestContext,
     visible: bool,
+    replacing: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tree = cx
         .update(|w, cx| {
@@ -82,8 +83,13 @@ fn check_import_sources(
             w.debug_a11y_tree_json()
         })
         .ok_or("missing drawer accessibility tree")?;
+    assert!(!tree.contains("PRIVATE_TOKEN"));
     let tree: serde_json::Value = serde_json::from_str(&tree)?;
     let nodes = tree["nodes"].as_object().ok_or("missing drawer controls")?;
+    let replacement = nodes
+        .values()
+        .any(|node| node["aria"]["label"] == "粘贴新订阅链接 · 留空不更改 · 输入已隐藏");
+    assert_eq!(replacement, replacing);
     for &label in Strip::ImportSource.options().0 {
         let present = nodes
             .values()
@@ -192,24 +198,39 @@ fn check_profile_edits(
             // Seed dormant fields without closing another drawer first.
             assert!(!view.model.drawer());
             let f = &view.fields;
-            for field in [&f.slug, &f.links, &f.links_display, &f.links_slug] {
+            for field in [
+                &f.url,
+                &f.edit_url,
+                &f.slug,
+                &f.links,
+                &f.links_display,
+                &f.links_slug,
+            ] {
                 field.update(cx, |e, cx| e.reset("stale".into(), cx));
             }
             view.activate(Action::Desk(Task::Edit(index)), w, cx);
             view.activate(Action::Desk(Task::Strip(Strip::ImportSource, 1)), w, cx);
             let p = &view.model.snapshot.library[index];
             assert_eq!(p.remote.is_some(), remote);
-            assert_eq!(view.model.desk.edit.as_ref(), Some(&p.name));
+            let target = view.model.desk.edit.as_ref().map(|t| (&t.name, t.remote));
+            assert_eq!(target, Some((&p.name, remote)));
             assert_eq!(view.model.desk.creation_source(), None);
             assert_eq!(view.model.desk.import_source, ImportSource::Remote);
             let f = &view.fields;
             assert!(f.display.read(cx).focus.is_focused(w));
             assert_eq!(f.display.read(cx).text(), p.display);
-            for field in [&f.slug, &f.links, &f.links_display, &f.links_slug] {
+            for field in [
+                &f.url,
+                &f.edit_url,
+                &f.slug,
+                &f.links,
+                &f.links_display,
+                &f.links_slug,
+            ] {
                 assert_eq!(field.read(cx).text(), "");
             }
         })?;
-        check_import_sources(cx, false)?;
+        check_import_sources(cx, false, remote)?;
         cx.simulate_keystrokes("escape");
     }
     Ok(())
@@ -246,7 +267,7 @@ fn import_drawer_isolates_share_links() -> Result<(), Box<dyn std::error::Error>
         view.activate(Action::Desk(Task::Import), w, cx);
         view.model.snapshot.library.len()
     })?;
-    check_import_sources(&mut cx, true)?;
+    check_import_sources(&mut cx, true, false)?;
     check_import_drafts(handle, &mut cx)?;
     let subscription = "https://sub.example:8443/api/v1/subscribe";
     submit_paste(handle, &mut cx, &mut events, subscription)?;
@@ -287,6 +308,7 @@ fn import_drawer_isolates_share_links() -> Result<(), Box<dyn std::error::Error>
             let f = &view.fields;
             for field in [
                 &f.url,
+                &f.edit_url,
                 &f.display,
                 &f.slug,
                 &f.interval,
@@ -314,6 +336,163 @@ fn import_drawer_isolates_share_links() -> Result<(), Box<dyn std::error::Error>
         assert!(view.model.value(key).abs() < f32::EPSILON);
     })?;
     check_profile_edits(handle, &mut cx, count)?;
+    cx.update(|w, _| w.remove_window());
+    app.quit();
+    bridge.shutdown()?;
+    Ok(())
+}
+
+fn check_edit_dismissal(
+    handle: WindowHandle<Meridian>,
+    cx: &mut VisualTestContext,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::bridge::{CommandError, Event};
+    let edit = Action::Desk(Task::Edit(0));
+    let submit = Action::Desk(Task::Submit);
+    handle.update(cx, |view, w, cx| {
+        view.activate(edit, w, cx);
+        view.fields.edit_url.update(cx, |e, cx| {
+            e.reset("ftp://example.org/PRIVATE_TOKEN".into(), cx);
+        });
+        view.activate(submit, w, cx);
+        assert_eq!(
+            view.model.desk.error,
+            Some("请输入有效的 HTTP 或 HTTPS 订阅链接")
+        );
+        assert!(view.model.pending.is_none());
+        assert!(
+            view.fields
+                .edit_url
+                .read(cx)
+                .text()
+                .contains("PRIVATE_TOKEN")
+        );
+        let remote = view.model.snapshot.library[0].remote.take();
+        view.activate(submit, w, cx);
+        assert_eq!(view.model.desk.error, Some("配置已变化，请重新打开"));
+        assert!(view.model.pending.is_none());
+        view.model.snapshot.library[0].remote = remote;
+    })?;
+    check_import_sources(cx, false, true)?;
+    cx.simulate_keystrokes("escape");
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer() && view.fields.edit_url.read(cx).text().is_empty());
+        view.activate(edit, w, cx);
+        view.fields.edit_url.update(cx, |e, cx| {
+            e.reset("https://example.org/PRIVATE_TOKEN".into(), cx);
+        });
+        for error in [
+            CommandError::Failed("保存失败"),
+            CommandError::Saved("已保存，未生效"),
+        ] {
+            view.model.pending = Some(submit);
+            view.event(Event::Done(Err(error)), w, cx);
+            let retained = matches!(error, CommandError::Failed(_));
+            assert_eq!(view.model.drawer(), retained);
+            assert_eq!(!view.fields.edit_url.read(cx).text().is_empty(), retained);
+        }
+        view.activate(edit, w, cx);
+        view.fields
+            .edit_url
+            .update(cx, |e, cx| e.reset("stale".into(), cx));
+    })?;
+    cx.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        click(w, cx, 90., 180.);
+    });
+    handle.update(cx, |view, w, cx| {
+        assert!(!view.model.drawer() && view.fields.edit_url.read(cx).text().is_empty());
+        view.activate(edit, w, cx);
+        view.fields
+            .edit_url
+            .update(cx, |e, cx| e.reset("stale".into(), cx));
+        view.activate(Action::Desk(Task::Edit(1)), w, cx);
+        assert_eq!(view.fields.edit_url.read(cx).text().len(), 0);
+    })?;
+    check_import_sources(cx, false, false)
+}
+
+#[test]
+fn remote_edit_replaces_only_the_url_and_clears_secret_drafts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{bridge::Event, desktop::Resume};
+    let (bridge, connection) = BackendBridge::start(crate::Options {
+        preview: true,
+        ..Default::default()
+    })?;
+    let mut events = connection.events;
+    let initial = events.blocking_recv().ok_or("missing library")?;
+    let mut app = gpui::TestAppContext::single();
+    app.update(crate::keyboard);
+    let handle = app.open_window(size(px(760.), px(550.)), |w, cx| {
+        Meridian::new(
+            connection.client,
+            connection.metrics,
+            Resume::default(),
+            true,
+            w,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(handle.into(), &app);
+    cx.update(|w, _| w.activate_window());
+    cx.simulate_accessibility_activation();
+    handle.update(&mut cx, |view, w, cx| {
+        view.event(initial, w, cx);
+        view.model.appearance.motion = false;
+        view.activate(Action::Navigate(Page::Profiles), w, cx);
+        view.activate(Action::Desk(Task::Edit(0)), w, cx);
+        assert!(view.fields.display.read(cx).focus.is_focused(w));
+        assert_eq!(view.fields.edit_url.read(cx).text().len(), 0);
+        assert!(view.fields.edit_url.read(cx).is_secret());
+    })?;
+    check_import_sources(&mut cx, false, true)?;
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "https://new.example/sub?PRIVATE_TOKEN".into(),
+        ));
+    });
+    cx.simulate_keystrokes("tab ctrl-v");
+    handle.update(&mut cx, |view, w, cx| {
+        assert!(view.fields.edit_url.read(cx).focus.is_focused(w));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    })?;
+    cx.simulate_keystrokes("ctrl-a ctrl-c ctrl-x");
+    check_import_sources(&mut cx, false, true)?;
+    handle.update(&mut cx, |view, w, cx| {
+        assert!(
+            cx.read_from_clipboard()
+                .and_then(|i| i.text())
+                .is_some_and(|text| text == "unchanged")
+        );
+        assert!(
+            view.fields
+                .edit_url
+                .read(cx)
+                .text()
+                .contains("PRIVATE_TOKEN")
+        );
+        view.activate(Action::Desk(Task::Submit), w, cx);
+        assert_eq!(view.model.pending, Some(Action::Desk(Task::Submit)));
+    })?;
+    let snapshot = events.blocking_recv().ok_or("missing saved library")?;
+    let done = events.blocking_recv().ok_or("missing edit completion")?;
+    assert!(matches!(snapshot, Event::Snapshot(_)));
+    assert!(matches!(
+        done,
+        Event::Done(Ok("订阅链接已保存，点「刷新」即可下载新配置"))
+    ));
+    handle.update(&mut cx, |view, w, cx| {
+        view.event(snapshot, w, cx);
+        view.event(done, w, cx);
+        assert!(!view.model.drawer());
+        assert_eq!(view.fields.edit_url.read(cx).text().len(), 0);
+        let p = &view.model.snapshot.library[0];
+        assert_eq!(p.display, "Zürich · Alpine");
+        assert_eq!(p.mode, mihomo_backend::ProfileMode::Preserve);
+        assert!(p.remote.as_ref().is_some_and(|r| r.masked_url == "https://new.example/sub?***" && r.usage.is_none()));
+    })?;
+    check_edit_dismissal(handle, &mut cx)?;
     cx.update(|w, _| w.remove_window());
     app.quit();
     bridge.shutdown()?;
@@ -617,7 +796,22 @@ fn review_activity(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::bridge::{Metrics, Stream};
     use crate::monitor::Control;
+    handle.update(cx, |view, _, cx| {
+        let mut data = Metrics::fixture(Stream::Connections);
+        let flows = data.flows.as_mut().ok_or("missing connection sample")?;
+        let first = std::sync::Arc::make_mut(flows)
+            .connections
+            .first_mut()
+            .ok_or("missing first flow")?;
+        first.rule = "RuleSet".into();
+        first.rule_payload = "google-长规则集名称-".repeat(10);
+        view.model.samples(data);
+        cx.notify();
+        Ok::<_, &'static str>(())
+    })??;
+    capture(handle, "ActivityLongRule", cx)?;
     handle.update(cx, |view, window, cx| {
+        view.model.samples(Metrics::fixture(Stream::Connections));
         view.activate(Action::Monitor(Control::Pause), window, cx);
         assert!(view.model.desk.monitor.paused());
         view.activate(Action::Monitor(Control::AskClose), window, cx);

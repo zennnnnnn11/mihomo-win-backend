@@ -28,7 +28,7 @@ pub use state::{BackendConfig, Settings};
 pub use streams::Subscription;
 pub use subscriptions::{
     SubscriptionBatch, SubscriptionImportOptions, SubscriptionOptionsPatch,
-    SubscriptionRefreshOutcome, SubscriptionSummary,
+    SubscriptionRefreshIssue, SubscriptionRefreshOutcome, SubscriptionSummary,
 };
 
 /// Protocol version required by this backend build.

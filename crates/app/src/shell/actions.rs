@@ -2,15 +2,67 @@ use super::Meridian;
 use crate::{
     bridge::{
         Command,
-        catalog::{Probe, ProfileOp, slug},
+        catalog::{Probe, ProfileOp, Remote, slug},
     },
     model::{Action, Key, Overlay},
     motion::Pace,
-    workspace::{Confirm, Desk, ImportSource, Strip, Task},
+    workspace::{Confirm, Desk, EditTarget, ImportSource, Strip, Task},
 };
 use gpui::{Context, PathPromptOptions, Window};
 use mihomo_backend::{SubscriptionImportOptions, SubscriptionOptionsPatch};
 use std::path::PathBuf;
+
+fn interval_minutes(text: &str, stored: Option<u64>) -> Result<Option<u64>, &'static str> {
+    let value = text.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    // A CLI override below the scheduling floor is valid on disk. Leave it
+    // untouched when editing another field.
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|&v| {
+            Some(v) == stored
+                || v >= mihomo_subscription::SubscriptionSchedule::MIN_INTERVAL_MINUTES
+        })
+        .map(Some)
+        .ok_or("更新间隔至少为 15 分钟")
+}
+
+fn subscription_url(text: &str) -> Result<String, &'static str> {
+    let url = text.trim();
+    mihomo_subscription::SubscriptionUrl::parse(url)
+        .map_err(|_| "请输入有效的 HTTP 或 HTTPS 订阅链接")?;
+    Ok(url.to_owned())
+}
+
+fn subscription_patch(
+    r: &Remote,
+    d: &Desk,
+    url: &str,
+    interval: &str,
+) -> Result<Option<SubscriptionOptionsPatch>, &'static str> {
+    let url = (!url.trim().is_empty())
+        .then(|| subscription_url(url))
+        .transpose()?;
+    let interval = interval_minutes(interval, r.interval)?;
+    let strategy = Desk::STRATEGIES[d.strategy];
+    let patch = SubscriptionOptionsPatch {
+        url,
+        proxy_strategy: (r.strategy != strategy).then_some(strategy),
+        auto_update: (r.auto != d.automatic).then_some(d.automatic),
+        accept_invalid_certs: (r.insecure != d.insecure).then_some(d.insecure),
+        update_interval_minutes: (r.interval != interval).then_some(interval),
+        ..Default::default()
+    };
+    let changed = patch.url.is_some()
+        || patch.proxy_strategy.is_some()
+        || patch.auto_update.is_some()
+        || patch.accept_invalid_certs.is_some()
+        || patch.update_interval_minutes.is_some();
+    Ok(changed.then_some(patch))
+}
 
 impl Meridian {
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -44,7 +96,10 @@ impl Meridian {
         let r = p.and_then(|p| p.remote.as_ref());
         let d = &mut self.model.desk;
         d.mode = p.map_or(mihomo_backend::ProfileMode::ExtractNodes, |p| p.mode);
-        d.edit = p.map(|p| p.name.clone());
+        d.edit = p.map(|p| EditTarget {
+            name: p.name.clone(),
+            remote: r.is_some(),
+        });
         d.automatic = r.is_none_or(|r| r.auto);
         d.insecure = r.is_some_and(|r| r.insecure);
         d.strategy = r
@@ -96,6 +151,40 @@ impl Meridian {
             text: text.to_owned(),
         })
     }
+    fn submit_edit(
+        &self,
+        target: &EditTarget,
+        display: String,
+        cx: &Context<Self>,
+    ) -> Result<ProfileOp, &'static str> {
+        let d = &self.model.desk;
+        let p = self
+            .model
+            .snapshot
+            .library
+            .iter()
+            .find(|p| p.name == target.name && p.remote.is_some() == target.remote)
+            .ok_or("配置已变化，请重新打开")?;
+        if display.is_empty() {
+            return Err("请输入显示名称");
+        }
+        let patch = if let Some(remote) = &p.remote {
+            subscription_patch(
+                remote,
+                d,
+                self.fields.edit_url.read(cx).text(),
+                self.fields.interval.read(cx).text(),
+            )?
+        } else {
+            None
+        };
+        Ok(ProfileOp::Edit {
+            name: target.name.clone(),
+            display: (p.display != display).then_some(display),
+            mode: (p.mode != d.mode).then_some(d.mode),
+            patch,
+        })
+    }
     fn submit(&self, cx: &Context<Self>) -> Result<ProfileOp, &'static str> {
         let f = &self.fields;
         let d = &self.model.desk;
@@ -106,56 +195,12 @@ impl Meridian {
         if display.contains("://") {
             return Err("请使用名称，不要在此输入链接");
         }
-        let value = f.interval.read(cx).text().trim();
-        let interval = if value.is_empty() {
-            None
-        } else {
-            Some(
-                value
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|v| *v >= 15)
-                    .ok_or("更新间隔至少为 15 分钟")?,
-            )
-        };
-        let strategy = Desk::STRATEGIES[d.strategy];
-        if let Some(name) = &d.edit {
-            if display.is_empty() {
-                return Err("请输入显示名称");
-            }
-            let p = self
-                .model
-                .snapshot
-                .library
-                .iter()
-                .find(|p| p.name == *name)
-                .ok_or("配置已变化，请重新打开")?;
-            let patch = p
-                .remote
-                .as_ref()
-                .filter(|r| {
-                    r.strategy != strategy
-                        || r.auto != d.automatic
-                        || r.insecure != d.insecure
-                        || r.interval != interval
-                })
-                .map(|_| SubscriptionOptionsPatch {
-                    proxy_strategy: Some(strategy),
-                    auto_update: Some(d.automatic),
-                    update_interval_minutes: Some(interval),
-                    accept_invalid_certs: Some(d.insecure),
-                    ..Default::default()
-                });
-            return Ok(ProfileOp::Edit {
-                name: name.clone(),
-                display: (p.display != display).then_some(display),
-                mode: (p.mode != d.mode).then_some(d.mode),
-                patch,
-            });
+        if let Some(target) = &d.edit {
+            return self.submit_edit(target, display, cx);
         }
-        let url = f.url.read(cx).text().trim().to_owned();
-        mihomo_subscription::SubscriptionUrl::parse(&url)
-            .map_err(|_| "请输入有效的 HTTP 或 HTTPS 订阅链接")?;
+        let interval = interval_minutes(f.interval.read(cx).text(), None)?;
+        let strategy = Desk::STRATEGIES[d.strategy];
+        let url = subscription_url(f.url.read(cx).text())?;
         let name = slug(
             f.slug.read(cx).text(),
             &display,
@@ -412,5 +457,76 @@ impl Meridian {
             Control::RefreshRules => Command::RefreshRules,
         };
         self.dispatch(Action::Monitor(control), command, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mihomo_backend::ProxyStrategy;
+
+    #[test]
+    fn remote_patch_only_sends_changed_fields_including_a_url_alone() {
+        let remote = Remote {
+            masked_url: "https://example.org/sub?***".into(),
+            kind: None,
+            usage: None,
+            strategy: ProxyStrategy::Auto,
+            auto: true,
+            insecure: false,
+            interval: Some(3),
+            effective: Some(15),
+            updated: None,
+            issue: None,
+        };
+        let mut desk = Desk {
+            automatic: true,
+            ..Desk::default()
+        };
+        for blank in ["", " \t "] {
+            assert!(
+                subscription_patch(&remote, &desk, blank, "3")
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for url in [
+            "ftp://example.org",
+            "https://",
+            "http:///a",
+            "https://test/\0",
+        ] {
+            assert!(matches!(
+                subscription_patch(&remote, &desk, url, "3"),
+                Err("请输入有效的 HTTP 或 HTTPS 订阅链接")
+            ));
+        }
+        for url in ["https://example.org/sub?new", "http://example.org/sub"] {
+            let patch = subscription_patch(&remote, &desk, &format!(" {url} "), "3")
+                .unwrap()
+                .unwrap();
+            assert_eq!(patch.url.as_deref(), Some(url));
+            assert!(patch.proxy_strategy.is_none() && patch.auto_update.is_none());
+            assert!(
+                patch.accept_invalid_certs.is_none() && patch.update_interval_minutes.is_none()
+            );
+            assert!(patch.timeout_secs.is_none() && patch.user_agent.is_none());
+        }
+        assert!(subscription_patch(&remote, &desk, "", "14").is_err());
+        assert!(interval_minutes("3", None).is_err());
+        let clear = subscription_patch(&remote, &desk, "", "").unwrap().unwrap();
+        assert!(clear.url.is_none());
+        assert_eq!(clear.update_interval_minutes, Some(None));
+        desk.strategy = 1;
+        desk.insecure = true;
+        desk.automatic = false;
+        let combined = subscription_patch(&remote, &desk, "https://example.org", "15")
+            .unwrap()
+            .unwrap();
+        assert!(combined.url.is_some());
+        assert_eq!(combined.auto_update, Some(false));
+        assert_eq!(combined.proxy_strategy, Some(ProxyStrategy::Direct));
+        assert_eq!(combined.accept_invalid_certs, Some(true));
+        assert_eq!(combined.update_interval_minutes, Some(Some(15)));
     }
 }

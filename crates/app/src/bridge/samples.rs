@@ -87,6 +87,14 @@ pub(crate) fn connections() -> Connections {
         .map(|(index, (host, process))| {
             let direct = matches!(index, 7 | 9 | 10);
             let number = u64::from(index);
+            let (rule, payload) = match index {
+                2 => ("RuleSet", "spotify-media"),
+                4 => ("RuleSet", "google"),
+                5 => ("DomainSuffix", "ytimg.com"),
+                7 | 9 | 10 => ("GeoIP", "cn"),
+                8 => ("Match", ""),
+                _ => ("DomainSuffix", host),
+            };
             Connection {
                 id: ConnectionId::from_u128(u128::from(index)),
                 network: if matches!(index, 2 | 4 | 5 | 12) {
@@ -109,8 +117,8 @@ pub(crate) fn connections() -> Connections {
                 } else {
                     vec!["香港 · Victoria".into(), "自动选择".into()]
                 },
-                rule: if direct { "GEOIP" } else { "DOMAIN-SUFFIX" }.into(),
-                rule_payload: if direct { "CN" } else { host }.into(),
+                rule: rule.into(),
+                rule_payload: payload.into(),
             }
         })
         .collect();

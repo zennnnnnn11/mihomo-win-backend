@@ -12,12 +12,15 @@ struct Presentation {
     submit: &'static str,
 }
 
-fn presentation(desk: &Desk, editing_remote: bool) -> Presentation {
+fn presentation(desk: &Desk) -> Presentation {
     let source = desk.creation_source();
     let (remote, submit) = match source {
         Some(ImportSource::Remote) => (true, "导入订阅"),
         Some(ImportSource::Links) => (false, "导入节点"),
-        None => (editing_remote, "保存更改"),
+        None => (
+            desk.edit.as_ref().is_some_and(|target| target.remote),
+            "保存更改",
+        ),
     };
     Presentation {
         source,
@@ -67,6 +70,14 @@ fn links_input(ui: &Ui<'_, '_>) -> Div {
         )
 }
 
+fn input(title: &'static str, field: &gpui::Entity<crate::text_field::TextField>) -> Div {
+    column()
+        .gap(px(6.))
+        .flex_none()
+        .child(label(title))
+        .child(field.clone())
+}
+
 fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
     let d = &ui.model.desk;
     let f = ui.fields;
@@ -76,13 +87,6 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
         .flex_1()
         .map(|el| ui.scroll.form.panel(ui, el, crate::scroll::Axis::Vertical))
         .gap(ui.fit(16., 12.));
-    let input = |title, field: &gpui::Entity<crate::text_field::TextField>| {
-        column()
-            .gap(px(6.))
-            .flex_none()
-            .child(label(title))
-            .child(field.clone())
-    };
     if form.source == Some(ImportSource::Links) {
         return body
             .child(links_input(ui))
@@ -95,6 +99,16 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
     body = body.child(input("显示名称", &f.display));
     if form.source.is_some() {
         body = body.child(input("配置标识", &f.slug));
+    } else if form.remote {
+        body = body.child(
+            input("新订阅链接（可选）", &f.edit_url).child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(ui.colors.secondary)
+                    .child("保存后点「刷新」即可从新链接下载。"),
+            ),
+        );
     }
     body = body.child(crate::components::divider(ui)).child(
         column()
@@ -165,14 +179,7 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let d = &ui.model.desk;
-    let editing_remote = d.edit.as_ref().is_some_and(|name| {
-        ui.model
-            .snapshot
-            .library
-            .iter()
-            .any(|p| &p.name == name && p.remote.is_some())
-    });
-    let form = presentation(d, editing_remote);
+    let form = presentation(d);
     let error = if form.source == Some(ImportSource::Links) {
         ui.fields.links.read(ui.cx).limit_error().or(d.error)
     } else {
@@ -224,10 +231,13 @@ mod tests {
                 for remote in [false, true] {
                     let desk = Desk {
                         import_source,
-                        edit: editing.then(|| "work.yaml".parse().unwrap()),
+                        edit: editing.then(|| crate::workspace::EditTarget {
+                            name: "work.yaml".parse().unwrap(),
+                            remote,
+                        }),
                         ..Desk::default()
                     };
-                    let form = presentation(&desk, remote);
+                    let form = presentation(&desk);
                     assert_eq!(form.source, (!editing).then_some(import_source));
                     let expected = if editing {
                         (remote, "保存更改")

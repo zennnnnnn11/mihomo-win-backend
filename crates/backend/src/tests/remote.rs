@@ -1211,6 +1211,43 @@ async fn scheduled_download_survives_interrupted_wait_and_rechecks_before_commit
 }
 
 #[tokio::test]
+async fn scheduled_results_from_a_replaced_url_leave_the_new_summary_clean() -> TestResult {
+    use crate::SubscriptionRefreshIssue as Issue;
+    for (reply, issue) in [
+        (Reply::body(UPDATED), Issue::Stale),
+        (
+            Reply::body(b"<html>failed"),
+            Issue::Download(SubscriptionError::HtmlResponse),
+        ),
+    ] {
+        let f = Fixture::new();
+        let b = f
+            .open()
+            .await
+            .with_subscription_transport(Panel::new([Reply::provider(), reply]));
+        import(&b).await?;
+        let mut batch = b.scheduled_batch(u64::MAX)?;
+        assert!(batch.ready().await);
+        let patch = Patch {
+            url: Some(NEW_URL.into()),
+            ..Patch::default()
+        };
+        b.edit_profile(&name(), None, None, Some(patch)).await?;
+        let edited = b.get_subscription(&name())?;
+        let outcome = batch
+            .commit_next()
+            .await
+            .ok_or("missing scheduled result")?;
+        assert_eq!(outcome.issue(), Some(issue));
+        assert_eq!(edited.last_issue(), None);
+        assert_eq!(outcome.summary.as_ref(), Some(&edited));
+        assert_eq!(b.get_subscription(&name())?, edited);
+        assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn completed_download_cannot_publish_after_session_shutdown() -> TestResult {
     let f = Fixture::new();
     let b = f
@@ -1293,6 +1330,84 @@ async fn interrupted_deletion_repairs_selection_before_settings_are_read() -> Te
 }
 
 #[tokio::test]
+async fn url_only_edit_keeps_downloaded_profile_until_explicit_refresh() -> TestResult {
+    let f = Fixture::new();
+    let panel = Panel::new([
+        Reply::provider(),
+        Reply::body(b"<html>failed"),
+        Reply::body(UPDATED),
+    ]);
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    let initial = import(&b).await?;
+    b.start_profile(&name()).await?;
+    assert!(matches!(
+        b.refresh_subscription(&name()).await,
+        Err(Error::Subscription(SubscriptionError::HtmlResponse))
+    ));
+    let failed = b.get_subscription(&name())?;
+    assert!(failed.usage.is_some() && failed.last_error.is_some());
+    assert_eq!(panel.take_calls()?.len(), 2);
+    let patch = |url: &str| {
+        Some(Patch {
+            url: Some(url.into()),
+            ..Patch::default()
+        })
+    };
+    let before = b.profile_library()?;
+    assert!(matches!(
+        b.edit_profile(&name(), Some("Bad"), None, patch("ftp://example.org"))
+            .await,
+        Err(Error::Subscription(SubscriptionError::InvalidUrl))
+    ));
+    assert_eq!(b.profile_library()?, before);
+    // The parser normalizes the legacy ampersand query separator.
+    b.edit_profile(&name(), None, None, patch(&URL.replace('&', "?")))
+        .await?;
+    let unchanged = b.get_subscription(&name())?;
+    assert_eq!(
+        unchanged,
+        SubscriptionSummary {
+            revision: failed.revision + 1,
+            ..failed
+        }
+    );
+    b.edit_profile(
+        &name(),
+        None,
+        None,
+        patch(&URL.replace("privateToken", "otherToken")),
+    )
+    .await?;
+    let rotated = b.get_subscription(&name())?;
+    assert_eq!(rotated.masked_url, initial.masked_url);
+    assert_eq!(rotated.revision, initial.revision + 2);
+    assert!(rotated.usage.is_none() && rotated.home_url.is_none());
+    assert!(rotated.last_route.is_none() && rotated.last_issue().is_none());
+    assert!(rotated.server_interval_minutes.is_none() && rotated.next_update_unix_ms.is_none());
+    assert_eq!(rotated.source_kind, initial.source_kind);
+    assert_eq!(rotated.last_updated_unix_ms, initial.last_updated_unix_ms);
+    b.edit_profile(&name(), None, None, patch(NEW_URL)).await?;
+    assert_eq!(
+        b.get_subscription(&name())?.masked_url,
+        "https://new.example/sub?***"
+    );
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    assert!(panel.take_calls()?.is_empty());
+    let reload = Request::Reload { config: name() };
+    assert_eq!(f.service.count(&reload), 0);
+    b.refresh_subscription(&name()).await?;
+    let calls = panel.take_calls()?;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        SubscriptionUrl::parse(&calls[0].target)?,
+        SubscriptionUrl::parse(NEW_URL)?
+    );
+    assert_eq!(b.read_profile(&name())?, UPDATED);
+    assert_eq!(f.service.count(&reload), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn composite_edit_validates_before_writing_and_publishes_before_reload() -> TestResult {
     use crate::ProfileMode::ExtractNodes;
     let f = Fixture::new();
@@ -1317,6 +1432,7 @@ async fn composite_edit_validates_before_writing_and_publishes_before_reload() -
     assert_eq!(f.service.count(&reload), 0);
     f.service.reject_reload.store(true, SeqCst);
     let patch = Patch {
+        url: Some(NEW_URL.into()),
         timeout_secs: Some(45),
         ..Patch::default()
     };
@@ -1331,6 +1447,7 @@ async fn composite_edit_validates_before_writing_and_publishes_before_reload() -
     assert_eq!(meta.display_name, "Changed");
     assert_eq!(summary.display_name.as_deref(), Some("Changed"));
     assert_eq!(summary.timeout_secs, 45);
+    assert_eq!(summary.masked_url, "https://new.example/sub?***");
     assert_eq!(summary.revision, 2);
     assert_eq!(b.read_profile(&name())?, FRAGMENT);
     assert_eq!(f.service.count(&reload), 1);

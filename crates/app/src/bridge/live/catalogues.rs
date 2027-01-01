@@ -42,7 +42,8 @@ impl Live<'_> {
         // changed() has already awaited the download. Only publication and
         // an optional active reload occupy the serial command handler.
         if let Some(item) = job.batch.commit_next().await {
-            job.failed |= self.catalog.record_batch(&[item]);
+            job.failed |= item.error.is_some();
+            self.catalog.record_scheduled(&item);
             return Ok("正在自动更新订阅");
         }
         let (failed, started) = (job.failed, job.started);

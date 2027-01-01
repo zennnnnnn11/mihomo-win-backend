@@ -2,14 +2,10 @@
 use super::{Outcome, Snapshot};
 use mihomo_backend::{
     ConfigName, ProxyStrategy, SourceKind, SubscriptionImportOptions, SubscriptionOptionsPatch,
-    SubscriptionUsage,
+    SubscriptionRefreshIssue, SubscriptionUsage,
     controller::{GroupKind, Proxy, ProxyGroup},
 };
-use std::{
-    collections::{HashMap, HashSet},
-    num::NonZeroU32,
-    path::PathBuf,
-};
+use std::{collections::HashMap, num::NonZeroU32, path::PathBuf};
 
 #[derive(Clone, Default)]
 pub(crate) struct Nodes {
@@ -96,7 +92,7 @@ pub(crate) struct Remote {
     pub(crate) interval: Option<u64>,
     pub(crate) effective: Option<u64>,
     pub(crate) updated: Option<u64>,
-    pub(crate) failed: bool,
+    pub(crate) issue: Option<SubscriptionRefreshIssue>,
 }
 #[derive(Clone)]
 pub(crate) struct Profile {
@@ -132,6 +128,8 @@ pub(crate) enum ProfileOp {
     Delete(ConfigName),
     Override(Option<String>),
 }
+
+pub(super) const URL_SAVED: &str = "订阅链接已保存，点「刷新」即可下载新配置";
 
 pub(super) fn link_error(error: mihomo_backend::SubscriptionError) -> &'static str {
     use mihomo_backend::SubscriptionError as Error;
@@ -214,5 +212,5 @@ pub(super) struct Catalog {
     pub(super) compiled: Option<super::library::PreviewDigest>,
     pub(super) schedule: super::worker::Schedule,
     pub(super) nodes: std::sync::Arc<Nodes>,
-    pub(super) errors: HashSet<ConfigName>,
+    pub(super) errors: HashMap<ConfigName, SubscriptionRefreshIssue>,
 }

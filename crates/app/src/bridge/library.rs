@@ -1,11 +1,12 @@
 use super::{
     CommandResult, ConfigSync, Outcome, Snapshot, State,
-    catalog::{Catalog, Nodes, Probe, Profile, ProfileOp, Remote, slug},
+    catalog::{Catalog, Nodes, Probe, Profile, ProfileOp, Remote, URL_SAVED, slug},
     live::message,
 };
 use mihomo_backend::{
     Backend, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, RuntimeSettings,
-    controller::Proxy, update::Sha256Digest,
+    SubscriptionRefreshIssue as Issue, SubscriptionRefreshOutcome, controller::Proxy,
+    update::Sha256Digest,
 };
 use std::{collections::HashMap, io::Read, path::Path, sync::Arc};
 
@@ -55,18 +56,41 @@ fn read_local(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 impl Catalog {
-    pub(super) fn record_batch(
-        &mut self,
-        entries: &[mihomo_backend::SubscriptionRefreshOutcome],
-    ) -> bool {
+    fn record_refresh(&mut self, name: &ConfigName, issue: Option<Issue>) {
+        // A download can fail after an edit retired its revision. Only the
+        // current record knows whether that failure was actually published.
+        match issue {
+            None | Some(Issue::Download(_)) => {
+                self.errors.remove(name);
+            }
+            Some(transient) => {
+                self.errors.insert(name.clone(), transient);
+            }
+        }
+    }
+
+    pub(super) fn record_scheduled(&mut self, entry: &SubscriptionRefreshOutcome) {
+        // Foreground edits can commit while scheduled I/O is pending. An
+        // obsolete result must neither add nor erase the new source's marker.
+        let issue = entry.issue();
+        if issue == Some(Issue::Stale)
+            || (matches!(issue, Some(Issue::Download(_)))
+                && entry
+                    .summary
+                    .as_ref()
+                    .and_then(mihomo_backend::SubscriptionSummary::last_issue)
+                    != issue)
+        {
+            return;
+        }
+        self.record_refresh(&entry.config, issue);
+    }
+
+    pub(super) fn record_batch(&mut self, entries: &[SubscriptionRefreshOutcome]) -> bool {
         let mut failed = false;
         for entry in entries {
-            if entry.error.is_some() {
-                failed = true;
-                self.errors.insert(entry.config.clone());
-            } else {
-                self.errors.remove(&entry.config);
-            }
+            failed |= entry.error.is_some();
+            self.record_refresh(&entry.config, entry.issue());
         }
         failed
     }
@@ -127,6 +151,9 @@ impl Catalog {
                 s.sync = self.compare(b, s, &p, digest);
             }
             let remote = subscription.map(|v| Remote {
+                issue: v
+                    .last_issue()
+                    .or_else(|| self.errors.get(&p.config).copied()),
                 masked_url: v.masked_url,
                 kind: v.source_kind,
                 usage: v.usage,
@@ -136,7 +163,6 @@ impl Catalog {
                 interval: v.update_interval_minutes,
                 effective: v.effective_interval_minutes,
                 updated: v.last_updated_unix_ms,
-                failed: v.last_error.is_some() || self.errors.contains(&p.config),
             });
             s.library.push(Profile {
                 name: p.config,
@@ -239,8 +265,13 @@ impl Catalog {
                 options,
             } => {
                 available(b, &name)?;
-                b.import_subscription(&name, &url, Some(&display), options)
-                    .await?;
+                let result = b
+                    .import_subscription(&name, &url, Some(&display), options)
+                    .await;
+                if matches!(result, Ok(_) | Err(Error::SubscriptionReload(_))) {
+                    self.errors.remove(&name);
+                }
+                result?;
             }
             ProfileOp::ShareLinks {
                 name,
@@ -280,22 +311,25 @@ impl Catalog {
                 mode,
                 patch,
             } => {
-                b.edit_profile(&name, display.as_deref(), mode, patch)
-                    .await?;
-                return Ok("配置已保存");
+                let replacing = patch.as_ref().is_some_and(|p| p.url.is_some());
+                let result = b.edit_profile(&name, display.as_deref(), mode, patch).await;
+                if replacing && matches!(result, Ok(_) | Err(Error::ProfileReload(_))) {
+                    self.errors.remove(&name);
+                }
+                result?;
+                return Ok(if replacing {
+                    URL_SAVED
+                } else {
+                    "配置已保存"
+                });
             }
             ProfileOp::Refresh(name) => {
-                self.errors.remove(&name);
-                if let Err(e) = b.refresh_subscription(&name).await {
-                    if !matches!(e, Error::SubscriptionReload(_)) {
-                        self.errors.insert(name);
-                    }
-                    return Err(e.into());
-                }
+                let result = b.refresh_subscription(&name).await;
+                self.record_refresh(&name, result.as_ref().err().map(Issue::from));
+                result?;
             }
             ProfileOp::RefreshAll => {
                 let results = b.refresh_all_subscriptions().await?;
-                self.errors.clear();
                 if self.record_batch(&results) {
                     return Err("部分订阅未完成刷新，请查看标记的配置".into());
                 }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 pub(super) struct Preview {
     state: Snapshot,
+    sources: super::fixtures::Sources,
     presentation: Option<Presentation>,
 }
 
@@ -64,7 +65,7 @@ impl Preview {
             expire: 0,
         });
         s.rules = Arc::new(super::samples::rules());
-        super::fixtures::seed(&mut s);
+        let sources = super::fixtures::seed(&mut s);
         s.providers = super::providers::Providers::fixture(&s.nodes);
         s.startup = Some(AutostartStatus {
             run_entry_matches: false,
@@ -119,6 +120,7 @@ impl Preview {
         s.update_known = true;
         Self {
             state: s,
+            sources,
             presentation: None,
         }
     }
@@ -224,7 +226,7 @@ impl Preview {
                 s.rules = super::revised_rules(&s.rules, &source, &changes)?;
             }
             Command::Nodes(op) => return Arc::make_mut(&mut s.nodes).preview(op),
-            Command::Profile(op) => return super::fixtures::apply(s, *op),
+            Command::Profile(op) => return super::fixtures::apply(s, &mut self.sources, *op),
             Command::StartCore => s.state = State::Running,
             Command::StopCore => s.state = State::Stopped,
             Command::SetRoutingMode(mode) => s.settings.runtime.mode = mode,

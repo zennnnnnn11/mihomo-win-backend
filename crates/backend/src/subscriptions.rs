@@ -103,13 +103,102 @@ impl fmt::Debug for SubscriptionSummary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubscriptionRefreshOutcome {
     pub config: ConfigName,
     pub summary: Option<SubscriptionSummary>,
     pub error: Option<String>,
     pub reloaded: bool,
+}
+
+impl fmt::Debug for SubscriptionRefreshOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubscriptionRefreshOutcome")
+            .field("config", &self.config)
+            .field("issue", &self.issue())
+            .field("reloaded", &self.reloaded)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Safe projection for consumers of single and batch refresh results. Only
+/// download diagnostics are persisted, and only for the matching revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscriptionRefreshIssue {
+    Download(SubscriptionError),
+    Busy,
+    Stale,
+    NoSubscription,
+    MissingProfile,
+    ReloadUnconfirmed,
+    StorageOrSession,
+    Unknown,
+}
+
+impl From<&Error> for SubscriptionRefreshIssue {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Subscription(error) => Self::Download(*error),
+            Error::Busy => Self::Busy,
+            Error::StaleSubscription => Self::Stale,
+            Error::NoSubscription => Self::NoSubscription,
+            Error::Config(ConfigError::NotFound) => Self::MissingProfile,
+            Error::SubscriptionReload(_) => Self::ReloadUnconfirmed,
+            Error::Platform(_)
+            | Error::Config(_)
+            | Error::Io(_)
+            | Error::State(_)
+            | Error::Service(_)
+            | Error::Frame(_)
+            | Error::Protocol(_)
+            | Error::Disconnected
+            | Error::Ambiguous(_)
+            | Error::StaleAppContainer
+            | Error::NoProfile
+            | Error::CoreStopped
+            | Error::CoreFailed
+            | Error::PublicationPending(_)
+            | Error::StaleProfile
+            | Error::ProfileExists
+            | Error::ProfileReload(_)
+            | Error::RoutingModeSave(_)
+            | Error::NoListener
+            | Error::InvalidProbe
+            | Error::InvalidBypass
+            | Error::StreamClosed
+            | Error::Task(_) => Self::StorageOrSession,
+        }
+    }
+}
+
+impl SubscriptionSummary {
+    #[must_use]
+    pub fn last_issue(&self) -> Option<SubscriptionRefreshIssue> {
+        self.last_error.as_deref().map(|message| {
+            download_failure(message).map_or(
+                SubscriptionRefreshIssue::Unknown,
+                SubscriptionRefreshIssue::Download,
+            )
+        })
+    }
+}
+
+impl SubscriptionRefreshOutcome {
+    /// Classify only the canonical messages produced by `safe_message`.
+    #[must_use]
+    pub fn issue(&self) -> Option<SubscriptionRefreshIssue> {
+        use SubscriptionRefreshIssue as Issue;
+        self.error.as_deref().map(|message| match message {
+            "another session or lifecycle transaction is active" => Issue::Busy,
+            "subscription or profile changed during download" => Issue::Stale,
+            "subscription not found" => Issue::NoSubscription,
+            "subscription profile missing" => Issue::MissingProfile,
+            "subscription saved but live application was not confirmed" => Issue::ReloadUnconfirmed,
+            "subscription storage or session error" => Issue::StorageOrSession,
+            _ => download_failure(message).map_or(Issue::Unknown, Issue::Download),
+        })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -139,30 +228,32 @@ pub(crate) struct SubscriptionRecord {
 fn read_failure<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> std::result::Result<Option<String>, D::Error> {
-    use SubscriptionError as Failure;
     let value = Option::<String>::deserialize(de)?;
-    Ok(value.filter(|message| {
-        let status = message
-            .rsplit_once(' ')
-            .and_then(|(_, code)| code.parse().ok());
-        status.is_some_and(|code| Failure::HttpStatus(code).to_string() == *message)
-            || [
-                Failure::InvalidUrl,
-                Failure::InvalidHeader,
-                Failure::InvalidTimeout,
-                Failure::InvalidProxy,
-                Failure::Transport,
-                Failure::InvalidRedirect,
-                Failure::RedirectLimit,
-                Failure::TooLarge,
-                Failure::InvalidEncoding,
-                Failure::HtmlResponse,
-                Failure::EmptyNodes,
-                Failure::InvalidProfile,
-            ]
-            .iter()
-            .any(|error| error.to_string() == *message)
-    }))
+    Ok(value.filter(|message| download_failure(message).is_some()))
+}
+
+fn download_failure(message: &str) -> Option<SubscriptionError> {
+    use SubscriptionError as Failure;
+    if let Some(code) = message.strip_prefix("subscription returned HTTP ") {
+        let error = Failure::HttpStatus(code.parse().ok()?);
+        return (error.to_string() == message).then_some(error);
+    }
+    [
+        Failure::InvalidUrl,
+        Failure::InvalidHeader,
+        Failure::InvalidTimeout,
+        Failure::InvalidProxy,
+        Failure::Transport,
+        Failure::InvalidRedirect,
+        Failure::RedirectLimit,
+        Failure::TooLarge,
+        Failure::InvalidEncoding,
+        Failure::HtmlResponse,
+        Failure::EmptyNodes,
+        Failure::InvalidProfile,
+    ]
+    .into_iter()
+    .find(|error| error.to_string() == message)
 }
 
 impl fmt::Debug for SubscriptionRecord {
@@ -322,14 +413,15 @@ fn now_ms() -> Result<u64> {
 }
 
 fn safe_message(error: &Error) -> String {
-    match error {
-        Error::Subscription(_)
-        | Error::NoSubscription
-        | Error::StaleSubscription
-        | Error::SubscriptionReload(_)
-        | Error::Busy => error.to_string(),
-        Error::Config(ConfigError::NotFound) => "subscription profile missing".into(),
-        _ => "subscription storage or session error".into(),
+    use SubscriptionRefreshIssue as Issue;
+    match Issue::from(error) {
+        Issue::Download(_)
+        | Issue::NoSubscription
+        | Issue::Stale
+        | Issue::ReloadUnconfirmed
+        | Issue::Busy => error.to_string(),
+        Issue::MissingProfile => "subscription profile missing".into(),
+        Issue::StorageOrSession | Issue::Unknown => "subscription storage or session error".into(),
     }
 }
 
@@ -592,5 +684,125 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// Reports clock or initial index errors. Individual failures appear in the outcomes.
     pub async fn refresh_due_subscriptions(&self) -> Result<Vec<SubscriptionRefreshOutcome>> {
         self.session().refresh_due().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SubscriptionError as Failure;
+    use SubscriptionRefreshIssue as Issue;
+
+    fn outcome(error: String) -> SubscriptionRefreshOutcome {
+        SubscriptionRefreshOutcome {
+            config: "work.yaml".parse().unwrap(),
+            summary: None,
+            error: Some(error),
+            reloaded: false,
+        }
+    }
+
+    #[test]
+    fn persisted_diagnostics_and_batch_downloads_share_one_allowlist() {
+        let mut record = SubscriptionRecord::new(
+            "work.yaml".parse().unwrap(),
+            "https://example.org/sub".parse().unwrap(),
+            SubscriptionImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(record.summary(None).last_issue(), None);
+        for failure in [
+            Failure::InvalidUrl,
+            Failure::InvalidHeader,
+            Failure::InvalidTimeout,
+            Failure::InvalidProxy,
+            Failure::Transport,
+            Failure::InvalidRedirect,
+            Failure::RedirectLimit,
+            Failure::TooLarge,
+            Failure::InvalidEncoding,
+            Failure::HtmlResponse,
+            Failure::EmptyNodes,
+            Failure::InvalidProfile,
+            Failure::HttpStatus(0),
+            Failure::HttpStatus(206),
+            Failure::HttpStatus(304),
+            Failure::HttpStatus(403),
+            Failure::HttpStatus(503),
+            Failure::HttpStatus(u16::MAX),
+        ] {
+            record.last_error = Some(failure.to_string());
+            let stored: SubscriptionRecord =
+                serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+            let expected = Some(Issue::Download(failure));
+            assert_eq!(stored.summary(None).last_issue(), expected);
+            assert_eq!(
+                outcome(safe_message(&Error::Subscription(failure))).issue(),
+                expected
+            );
+        }
+        for failure in [
+            Failure::SubscriptionUrl,
+            Failure::YamlInput,
+            Failure::InvalidDisplayName,
+        ] {
+            assert_eq!(
+                read_failure(serde_json::Value::String(failure.to_string())).unwrap(),
+                None
+            );
+            assert_eq!(outcome(failure.to_string()).issue(), Some(Issue::Unknown));
+        }
+    }
+
+    #[test]
+    fn malformed_diagnostics_are_never_renderable() {
+        for message in [
+            "subscription returned HTTP +403",
+            "subscription returned HTTP 0403",
+            "subscription returned HTTP 65536",
+            "subscription returned HTTP -1",
+            "subscription returned HTTP 403\n",
+            "subscription returned HTTP 403 secret",
+            "secret 403",
+            "https://example.org/secret",
+            "subscription transport failed secret",
+            "subscription not found secret",
+            "",
+        ] {
+            assert_eq!(
+                read_failure(serde_json::Value::String(message.into())).unwrap(),
+                None
+            );
+            let result = outcome(message.into());
+            assert_eq!(result.issue(), Some(Issue::Unknown));
+            assert!(!format!("{result:?}").contains("secret"));
+        }
+    }
+
+    #[test]
+    fn batch_and_single_issues_agree_without_persisting_session_errors() {
+        for (error, expected) in [
+            (Error::Busy, Issue::Busy),
+            (Error::StaleSubscription, Issue::Stale),
+            (Error::NoSubscription, Issue::NoSubscription),
+            (Error::Config(ConfigError::NotFound), Issue::MissingProfile),
+            (
+                Error::SubscriptionReload(Box::new(Error::Disconnected)),
+                Issue::ReloadUnconfirmed,
+            ),
+            (
+                Error::Io(io::Error::other("secret")),
+                Issue::StorageOrSession,
+            ),
+        ] {
+            assert_eq!(Issue::from(&error), expected);
+            let message = safe_message(&error);
+            assert!(!message.contains("secret"));
+            assert_eq!(download_failure(&message), None);
+            let mut result = outcome(message);
+            assert_eq!(result.issue(), Some(expected));
+            result.error = None;
+            assert_eq!(result.issue(), None);
+        }
     }
 }

@@ -459,10 +459,16 @@ async fn connection_normalization_and_close_scope() {
         if let Some(src) = source {
             metadata["sourceIP"] = json!(src);
         }
-        let data = json!({"uploadTotal":1,"downloadTotal":2,"connections":[{
+        let mut data = json!({"uploadTotal":1,"downloadTotal":2,"connections":[{
             "id":ID, "metadata":metadata, "upload":1, "download":2,
             "start":"1970-01-01T08:00:01.123456789+08:00","chains":null
         }]});
+        if source.is_some() {
+            data["connections"][0]["rulePayload"] = json!("google");
+        }
+        if source == Some("::1") {
+            data["connections"][0]["rule"] = json!("RuleSet");
+        }
         let (result, seen) = tokio::join!(
             client.connections(),
             server.answer(StatusCode::OK, data.to_string())
@@ -471,6 +477,15 @@ async fn connection_normalization_and_close_scope() {
         let conn = result.unwrap().connections.remove(0);
         assert_eq!(conn.started_at_unix_ms, 1123);
         assert_eq!(conn.destination_port, 53);
+        assert_eq!(
+            conn.rule,
+            if source == Some("::1") { "RuleSet" } else { "" }
+        );
+        assert_eq!(
+            conn.rule_payload,
+            if source.is_some() { "google" } else { "" }
+        );
+        assert_eq!(conn.chains, Vec::<String>::new());
         assert_eq!(
             conn.source,
             (source == Some("::1")).then(|| "[::1]:42".parse().unwrap())

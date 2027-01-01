@@ -274,7 +274,10 @@ fn proxies_profiles_slugs_and_override_yaml_round_trip_in_preview() {
                 .iter()
                 .find(|p| p.name.as_str() == "pacific.yaml")
                 .and_then(|p| p.remote.as_ref())
-                .is_some_and(|r| r.failed)
+                .is_some_and(|r| r.issue
+                    == Some(mihomo_backend::SubscriptionRefreshIssue::Download(
+                        mihomo_backend::SubscriptionError::HttpStatus(403)
+                    )))
         );
 
         // Invalid override YAML is rejected without overwriting previous valid override.
@@ -392,6 +395,97 @@ async fn subscriptions_drop_before_switch_pause_hide_stop_or_disconnect() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn preview_url_edit_is_atomic_and_distinguishes_identical_masks() {
+    use crate::bridge::{catalog::ProfileOp, preview::Preview};
+    use mihomo_backend::{ProfileMode, SubscriptionOptionsPatch};
+    let mut preview = Preview::new();
+    let before = preview.snapshot().await;
+    let first = before.library[0].remote.as_ref().unwrap();
+    assert!(first.usage.is_some());
+    let edit = |index: usize, url: &str, rename: bool, interval| {
+        Command::Profile(Box::new(ProfileOp::Edit {
+            name: before.library[index].name.clone(),
+            display: rename.then(|| "Renamed".into()),
+            mode: rename.then_some(ProfileMode::ExtractNodes),
+            patch: Some(SubscriptionOptionsPatch {
+                url: Some(url.into()),
+                update_interval_minutes: interval,
+                ..SubscriptionOptionsPatch::default()
+            }),
+        }))
+    };
+    for op in [
+        edit(0, "file:///secret", true, None),
+        edit(1, "https://example.org", true, None),
+    ] {
+        let result = preview.execute(op).await;
+        assert!(result.is_err() && !format!("{result:?}").contains("secret"));
+    }
+    let after = preview.snapshot().await;
+    for (old, new) in before.library.iter().zip(&after.library) {
+        assert_eq!(old.display, new.display);
+        assert_eq!(old.mode, new.mode);
+    }
+    assert_eq!(after.usage, before.usage);
+    let same = "https://ALPINE.example:443/api/v1/client/subscribe?fixture";
+    let rotated = "https://alpine.example/api/v1/client/subscribe?secret";
+    assert_eq!(
+        preview.execute(edit(0, same, false, None)).await,
+        Ok(catalog::URL_SAVED)
+    );
+    assert_eq!(preview.snapshot().await.usage, before.usage);
+    assert_eq!(
+        preview.execute(edit(0, rotated, false, None)).await,
+        Ok(catalog::URL_SAVED)
+    );
+    let changed = preview.snapshot().await;
+    let r = changed.library[0].remote.as_ref().unwrap();
+    assert_eq!(r.masked_url, first.masked_url);
+    assert!(r.usage.is_none() && changed.usage.is_none());
+    assert_eq!((r.kind, r.updated), (first.kind, first.updated));
+    assert_eq!(r.effective, None);
+    let replacement = "https://user:pass@new.example/sub/private?secret#hidden";
+    assert!(
+        preview
+            .execute(edit(2, replacement, true, Some(Some(3))))
+            .await
+            .is_ok()
+    );
+    let changed = preview.snapshot().await;
+    let pacific = &changed.library[2];
+    let r = pacific.remote.as_ref().unwrap();
+    assert_eq!(pacific.display, "Renamed");
+    assert_eq!(r.masked_url, "https://***@new.example/sub/***?***#***");
+    assert!(r.issue.is_none());
+    assert_eq!(r.effective, Some(15));
+    assert!(
+        preview
+            .execute(edit(2, replacement, false, Some(None)))
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        preview.snapshot().await.library[2]
+            .remote
+            .as_ref()
+            .unwrap()
+            .effective,
+        None
+    );
+    assert!(
+        preview
+            .execute(Command::Profile(Box::new(ProfileOp::RefreshAll)))
+            .await
+            .is_ok()
+    );
+    let refreshed = preview.snapshot().await;
+    let r = refreshed.library[2].remote.as_ref().unwrap();
+    assert!(r.issue.is_none());
+    assert_eq!(r.effective, Some(360));
+    assert!(r.updated > first.updated);
 }
 
 #[tokio::test]

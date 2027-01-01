@@ -24,6 +24,10 @@ The compiler applies global YAML over the chosen base, then applies runtime sett
 
 Meridian saves the name, compilation mode and subscription options together. If a reload fails, the saved edit survives. Runtime controls and tray checkmarks show saved preferences. Overview and the tray tooltip report the confirmed port, routing mode and TUN state. You can switch TUN back immediately.
 
+To replace a remote subscription link, choose **编辑** and paste the new URL into **新订阅链接（可选）**. The field opens empty and masks input. Leave it blank to keep the current link. Saving keeps the downloaded profile. Choose **刷新** to fetch the new source immediately. The card shows the reason for a failed refresh and flags updates whose activation is still unconfirmed.
+
+In **实时连接**, each connection shows the matched rule and its payload, such as `RuleSet(google)`, followed by the proxy chain. Search also matches the payload.
+
 For **待应用**, choose **应用更改** in Overview, Preferences, the current profile card or the tray to apply the saved configuration. For **待确认**, Meridian could not compare the saved configuration with the running one. Check the local files and refresh status. **重启内核** uses the last accepted configuration.
 
 Meridian refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.

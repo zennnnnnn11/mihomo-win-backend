@@ -164,6 +164,62 @@ fn earliest_backend_deadline_and_no_immediate_loop_on_failure() {
 }
 
 #[test]
+fn transient_only_cache_never_attributes_a_retired_download_to_a_new_source() {
+    use mihomo_backend::{Error, SubscriptionError, SubscriptionRefreshIssue as Issue};
+    let mut catalog = catalog::Catalog::default();
+    let mut outcome = SubscriptionRefreshOutcome {
+        config: "active.yaml".parse().unwrap(),
+        error: None,
+        summary: None,
+        reloaded: false,
+    };
+    for (error, expected) in [
+        (Error::Busy, Some(Issue::Busy)),
+        (Error::StaleSubscription, Some(Issue::Stale)),
+        (
+            Error::SubscriptionReload(Box::new(Error::Disconnected)),
+            Some(Issue::ReloadUnconfirmed),
+        ),
+        (Error::Subscription(SubscriptionError::HtmlResponse), None),
+        (
+            Error::Subscription(SubscriptionError::HttpStatus(403)),
+            None,
+        ),
+    ] {
+        outcome.error = Some(error.to_string());
+        assert!(catalog.record_batch(std::slice::from_ref(&outcome)));
+        assert_eq!(catalog.errors.get(&outcome.config).copied(), expected);
+    }
+}
+
+#[test]
+fn obsolete_scheduled_outcomes_leave_newer_card_state_alone() {
+    use mihomo_backend::{Error, SubscriptionError, SubscriptionRefreshIssue as Issue};
+    let mut catalog = catalog::Catalog::default();
+    let mut item = SubscriptionRefreshOutcome {
+        config: "active.yaml".parse().unwrap(),
+        error: Some(Error::StaleSubscription.to_string()),
+        summary: None,
+        reloaded: false,
+    };
+    catalog.record_scheduled(&item);
+    assert!(catalog.errors.is_empty());
+    item.error = Some(Error::Busy.to_string());
+    catalog.record_scheduled(&item);
+    for error in [
+        Error::StaleSubscription,
+        Error::Subscription(SubscriptionError::Transport),
+    ] {
+        item.error = Some(error.to_string());
+        catalog.record_scheduled(&item);
+        assert_eq!(catalog.errors.get(&item.config), Some(&Issue::Busy));
+    }
+    item.error = None;
+    catalog.record_scheduled(&item);
+    assert!(catalog.errors.is_empty());
+}
+
+#[test]
 fn batch_marks_and_clears_only_the_affected_sources() {
     let mut catalog = catalog::Catalog::default();
     let mut active = SubscriptionRefreshOutcome {
@@ -179,11 +235,14 @@ fn batch_marks_and_clears_only_the_affected_sources() {
         reloaded: false,
     };
     assert!(catalog.record_batch(&[active.clone(), other.clone()]));
-    assert!(!catalog.errors.contains(&active.config));
-    assert!(catalog.errors.contains(&other.config));
+    assert!(!catalog.errors.contains_key(&active.config));
+    assert_eq!(
+        catalog.errors.get(&other.config),
+        Some(&mihomo_backend::SubscriptionRefreshIssue::Unknown)
+    );
     active.reloaded = false;
     assert!(!catalog.record_batch(&[active]));
-    assert!(catalog.errors.contains(&other.config));
+    assert!(catalog.errors.contains_key(&other.config));
     other.error = None;
     assert!(!catalog.record_batch(&[other]));
     assert!(catalog.errors.is_empty());

@@ -373,6 +373,8 @@ The YAML editor indexes line starts for byte lookups and calculates the visible 
 
 Subscription URLs use `Visibility::Secret` to mask display and block copy and cut. In `gpui_platform_windows`, `App::prompt_for_paths` returns a one-shot receiver. A command can become pending before the dialog returns. Keep the selected path until the worker acknowledges that command. Validate the extension and cap reads at `MAX_CONFIG_BYTES + 1` before import. Never open the picker in preview or host tests (W-005).
 
+Two different subscription tokens can have the same masked URL. Never prefill a replacement field with the mask or compare masks for equality. Preview compares digests of parsed URLs. Reset both secret editors when the drawer closes or changes targets.
+
 ### G-019 — Give virtual rows the full viewport width
 
 In the first D3D11 readback the totals and close buttons moved horizontally with the length of the connection hostname. A fixed row height alone leaves the measured content width free to vary. Set `w_full()` on the root returned to `uniform_list`, keep the action and number columns at their intrinsic widths, and give the payload `flex_1().min_w_0().truncate()`. Use the same column widths for the rule header and rows. A filtered row number is only a position in the projection. Resolve it to the original controller rule index or connection UUID before binding an action.
@@ -434,6 +436,8 @@ In GPUI 0.3.0 `Div::paint`, `paint_mouse_listeners` (which registers user `.on_s
 ### G-031 — A single owner for automatic subscription refresh
 
 `Backend::start_monitor()` already checks subscriptions on startup and after each 60-second sleep. Adding a second timer races the GUI queue and leaves an idle wake even with no subscriptions. Meridian uses `start_monitor_with_external_schedule()` to keep the native watchdog and session recovery while owning the subscription clock. The watchdog retains its independent service health checks. Trust `next_update_unix_ms` for provider intervals and the backend floor. Failed downloads keep their previous success time, so an overdue timestamp can otherwise cause an immediate retry loop. Back off the attempted deadlines and honor earlier wakes for newly due sources. A partial failure can coincide with a successful active reload. Check each outcome's `reloaded` flag and retain failure markers for unrelated subscriptions.
+
+A scheduled download can finish after a URL edit. The store rejects an obsolete success with `StaleSubscription` and skips persisting an obsolete failure. Neither result should change the new link’s card. Read download issues from the current summary. Only session issues such as a busy writer or an unconfirmed reload need transient card markers.
 
 ### G-032 — Asset progress has its own visibility and completion rules
 

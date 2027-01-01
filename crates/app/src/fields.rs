@@ -19,6 +19,7 @@ pub(crate) struct Fields {
     pub(crate) filter: Entity<TextField>,
     pub(crate) yaml: Entity<TextField>,
     pub(crate) url: Entity<TextField>,
+    pub(crate) edit_url: Entity<TextField>,
     pub(crate) links: Entity<TextField>,
     pub(crate) links_display: Entity<TextField>,
     pub(crate) links_slug: Entity<TextField>,
@@ -81,11 +82,15 @@ impl Fields {
             cx.notify();
         })
         .detach();
-        let url = cx.new(|cx| {
-            let mut e = TextField::new("粘贴订阅链接 · 输入已隐藏", w, cx);
-            e.secret();
-            e
-        });
+        let mut secret = |hint| {
+            cx.new(|cx| {
+                let mut e = TextField::new(hint, w, cx);
+                e.secret();
+                e
+            })
+        };
+        let url = secret("粘贴订阅链接 · 输入已隐藏");
+        let edit_url = secret("粘贴新订阅链接 · 留空不更改 · 输入已隐藏");
         let viewer_focus = cx.focus_handle();
         let domain = Self::domain(w, cx);
         let search = cx.new(|cx| TextField::new("搜索应用", w, cx));
@@ -112,6 +117,7 @@ impl Fields {
             yaml,
             filter,
             url,
+            edit_url,
             links,
             links_display: field("留空使用首个节点名称"),
             links_slug: field("配置标识 · 留空自动生成"),
@@ -132,6 +138,7 @@ impl Fields {
     pub(crate) fn clear_import(&self, cx: &mut App) {
         for field in [
             &self.url,
+            &self.edit_url,
             &self.display,
             &self.slug,
             &self.interval,

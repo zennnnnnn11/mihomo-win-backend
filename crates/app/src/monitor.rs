@@ -304,6 +304,9 @@ mod tests {
             monitor.filter_connections(&data);
             assert!(monitor.connections.contains(&0));
         }
+        monitor.connection_query = "SPOTIFY-media".into();
+        monitor.filter_connections(&data);
+        assert_eq!(monitor.connections, [1]);
         monitor.connection_query = "not-a-host".into();
         monitor.filter_connections(&data);
         assert_eq!(monitor.connections.len(), 0);

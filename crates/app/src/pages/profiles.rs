@@ -8,11 +8,12 @@ use crate::{
     },
     format::date,
     model::{Action, Page},
+    theme::Palette,
     typography::{body_strong, number},
     workspace::{Confirm, Strip, Task},
 };
 use gpui::{Div, div, prelude::*, px};
-use mihomo_backend::SourceKind;
+use mihomo_backend::{SourceKind, SubscriptionError as Failure, SubscriptionRefreshIssue as Issue};
 pub(super) fn quota(ui: &Ui<'_, '_>, used: u64, total: u64, expire: u64) -> Div {
     let fraction = u128::from(used.min(total)) * 10000 / u128::from(total.max(1));
     let (amount, limit) = crate::format::quota(used, total);
@@ -41,6 +42,47 @@ pub(super) fn quota(ui: &Ui<'_, '_>, used: u64, total: u64, expire: u64) -> Div 
             ))
         })
 }
+fn refresh_status(
+    issue: Option<Issue>,
+    updated: Option<u64>,
+    colors: &Palette,
+) -> (String, gpui::Rgba) {
+    let Some(issue) = issue else {
+        let status = updated.map_or_else(
+            || "尚未刷新".into(),
+            |ms| format!("更新于 {}", date(ms / 1000)),
+        );
+        return (status, colors.secondary);
+    };
+    let message = match issue {
+        Issue::Download(Failure::InvalidUrl) => "刷新失败 · 链接无效",
+        Issue::Download(Failure::InvalidHeader) => "刷新失败 · HTTP 头无效",
+        Issue::Download(Failure::InvalidTimeout) => "刷新失败 · 超时设置无效",
+        Issue::Download(Failure::InvalidProxy) => "刷新失败 · 代理不可用",
+        Issue::Download(Failure::Transport) => "刷新失败 · 网络传输异常",
+        Issue::Download(Failure::HttpStatus(code)) => {
+            return (format!("刷新失败 · HTTP {code}"), colors.critical);
+        }
+        Issue::Download(Failure::InvalidRedirect) => "刷新失败 · 重定向无效",
+        Issue::Download(Failure::RedirectLimit) => "刷新失败 · 重定向次数过多",
+        Issue::Download(Failure::TooLarge) => "刷新失败 · 内容超过 8 MiB",
+        Issue::Download(Failure::InvalidEncoding) => "刷新失败 · 编码异常",
+        Issue::Download(Failure::HtmlResponse) => "刷新失败 · 返回了网页",
+        Issue::Download(Failure::EmptyNodes) => "刷新失败 · 无可用节点",
+        Issue::Download(Failure::InvalidProfile) => "刷新失败 · 配置未通过检查",
+        Issue::Busy => "刷新未完成 · 系统正忙",
+        Issue::Stale => "刷新未完成 · 配置已更改",
+        Issue::NoSubscription => "刷新未完成 · 订阅不存在",
+        Issue::MissingProfile => "刷新未完成 · 配置不存在",
+        Issue::StorageOrSession => "刷新未完成 · 存储或会话异常",
+        Issue::ReloadUnconfirmed => return ("已更新 · 生效待确认".into(), colors.caution),
+        Issue::Unknown
+        | Issue::Download(
+            Failure::SubscriptionUrl | Failure::YamlInput | Failure::InvalidDisplayName,
+        ) => "上次刷新未完成 · 请重试",
+    };
+    (message.into(), colors.critical)
+}
 fn details(ui: &Ui<'_, '_>, r: &Remote) -> Div {
     let schedule = if r.auto {
         r.effective
@@ -48,14 +90,7 @@ fn details(ui: &Ui<'_, '_>, r: &Remote) -> Div {
     } else {
         "手动更新".into()
     };
-    let status = if r.failed {
-        "上次刷新未完成 · 请重试".into()
-    } else {
-        r.updated.map_or_else(
-            || "尚未刷新".into(),
-            |ms| format!("更新于 {}", date(ms / 1000)),
-        )
-    };
+    let (status, color) = refresh_status(r.issue, r.updated, ui.colors);
     column()
         .gap(px(10.))
         .child(
@@ -75,17 +110,18 @@ fn details(ui: &Ui<'_, '_>, r: &Remote) -> Div {
         })
         .child(
             row()
-                .justify_between()
+                .min_w_0()
+                .gap(px(12.))
                 .text_size(px(12.))
                 .text_color(ui.colors.secondary)
-                .child(number(schedule, 12.))
+                .child(number(schedule, 12.).flex_none().whitespace_nowrap())
                 .child(
                     div()
-                        .text_color(if r.failed {
-                            ui.colors.critical
-                        } else {
-                            ui.colors.secondary
-                        })
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_color(color)
                         .child(status),
                 ),
         )
@@ -345,6 +381,61 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
 mod tests {
     use super::*;
     use mihomo_backend::lifecycle::CoreFailure;
+
+    #[test]
+    fn card_diagnostics_are_specific_and_distinguish_a_saved_update() {
+        let fallback = "上次刷新未完成 · 请重试";
+        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+            let colors = Palette::for_appearance(appearance);
+            let status = |issue| refresh_status(Some(issue), Some(1_797_120_000_000), colors);
+            for (error, text) in [
+                (Failure::InvalidUrl, "刷新失败 · 链接无效"),
+                (Failure::InvalidHeader, "刷新失败 · HTTP 头无效"),
+                (Failure::InvalidTimeout, "刷新失败 · 超时设置无效"),
+                (Failure::InvalidProxy, "刷新失败 · 代理不可用"),
+                (Failure::Transport, "刷新失败 · 网络传输异常"),
+                (Failure::HttpStatus(206), "刷新失败 · HTTP 206"),
+                (Failure::HttpStatus(u16::MAX), "刷新失败 · HTTP 65535"),
+                (Failure::InvalidRedirect, "刷新失败 · 重定向无效"),
+                (Failure::RedirectLimit, "刷新失败 · 重定向次数过多"),
+                (Failure::TooLarge, "刷新失败 · 内容超过 8 MiB"),
+                (Failure::InvalidEncoding, "刷新失败 · 编码异常"),
+                (Failure::HtmlResponse, "刷新失败 · 返回了网页"),
+                (Failure::EmptyNodes, "刷新失败 · 无可用节点"),
+                (Failure::InvalidProfile, "刷新失败 · 配置未通过检查"),
+                (Failure::SubscriptionUrl, fallback),
+                (Failure::YamlInput, fallback),
+                (Failure::InvalidDisplayName, fallback),
+            ] {
+                assert_eq!(
+                    status(Issue::Download(error)),
+                    (text.into(), colors.critical)
+                );
+            }
+            for (issue, text) in [
+                (Issue::Busy, "刷新未完成 · 系统正忙"),
+                (Issue::Stale, "刷新未完成 · 配置已更改"),
+                (Issue::NoSubscription, "刷新未完成 · 订阅不存在"),
+                (Issue::MissingProfile, "刷新未完成 · 配置不存在"),
+                (Issue::StorageOrSession, "刷新未完成 · 存储或会话异常"),
+                (Issue::Unknown, fallback),
+            ] {
+                assert_eq!(status(issue), (text.into(), colors.critical));
+            }
+            assert_eq!(
+                status(Issue::ReloadUnconfirmed),
+                ("已更新 · 生效待确认".into(), colors.caution)
+            );
+            assert_eq!(
+                refresh_status(None, None, colors),
+                ("尚未刷新".into(), colors.secondary)
+            );
+            assert_eq!(
+                refresh_status(None, Some(1000), colors),
+                (format!("更新于 {}", date(1)), colors.secondary)
+            );
+        }
+    }
 
     #[test]
     fn recovery_actions_agree_across_pages() {

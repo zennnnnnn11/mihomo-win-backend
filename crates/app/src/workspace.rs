@@ -80,6 +80,11 @@ pub(crate) enum Confirm {
     ClearYaml,
     CloseAll,
 }
+pub(crate) struct EditTarget {
+    pub(crate) name: ConfigName,
+    pub(crate) remote: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Desk {
     pub(crate) monitor: Monitor,
@@ -97,7 +102,7 @@ pub(crate) struct Desk {
     pub(crate) mode: ProfileMode,
     pub(crate) automatic: bool,
     pub(crate) insecure: bool,
-    pub(crate) edit: Option<ConfigName>,
+    pub(crate) edit: Option<EditTarget>,
     pub(crate) confirm: Confirm,
     pub(crate) error: Option<&'static str>,
 }

@@ -215,11 +215,91 @@ fn review_links(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
     capture(handle, "ImportLinksInvalid", cx)
 }
 
+fn review_profile_failures(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    use mihomo_backend::{SubscriptionError, SubscriptionRefreshIssue as Issue};
+    let original = handle.update(cx, |view, _, cx| {
+        let profiles = view.scroll.profiles.handle();
+        profiles.scroll_to_bottom();
+        cx.notify();
+        view.model.snapshot.library.clone()
+    })?;
+    capture(handle, "ProfileFailures", cx)?;
+    for (name, issue) in [
+        (
+            "ProfileContentError",
+            Issue::Download(SubscriptionError::HtmlResponse),
+        ),
+        ("ProfileStorageError", Issue::StorageOrSession),
+        ("ProfileReloadWarning", Issue::ReloadUnconfirmed),
+    ] {
+        handle.update(cx, |view, _, cx| {
+            let remote = view
+                .model
+                .snapshot
+                .library
+                .last_mut()
+                .and_then(|p| p.remote.as_mut());
+            if let Some(r) = remote {
+                r.issue = Some(issue);
+                r.effective = Some(u64::MAX);
+            } else {
+                return Err("missing remote card");
+            }
+            view.scroll.profiles.handle().scroll_to_bottom();
+            cx.notify();
+            Ok(())
+        })??;
+        capture(handle, name, cx)?;
+    }
+    handle.update(cx, |view, _, cx| {
+        view.model.snapshot.library = original;
+        view.scroll.profiles.reset();
+        cx.notify();
+    })?;
+    Ok(())
+}
+
+fn review_edit_url(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    handle.update(cx, |view, w, cx| {
+        let input = &view.fields.edit_url;
+        assert!(input.read(cx).text().is_empty() && input.read(cx).is_secret());
+        input.update(cx, |e, cx| {
+            e.reset("https://example.org/sub?fixture".into(), cx);
+        });
+        input.read(cx).focus.clone().focus(w, cx);
+    })?;
+    capture(handle, "EditUrlFilled", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.fields
+            .edit_url
+            .update(cx, |e, cx| e.reset("ftp://example.org".into(), cx));
+        view.activate(Action::Desk(Task::Submit), w, cx);
+        assert!(view.model.pending.is_none() && view.model.desk.error.is_some());
+    })?;
+    capture(handle, "EditUrlInvalid", cx)?;
+    handle.update(cx, |view, w, cx| {
+        let form = view.scroll.form.handle();
+        if w.viewport_size().height < px(640.) {
+            assert!(form.max_offset().y > px(0.));
+        }
+        form.scroll_to_bottom();
+        cx.notify();
+    })?;
+    capture(handle, "EditScrolled", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Drawer(false), w, cx);
+        view.activate(Action::Desk(Task::Edit(0)), w, cx);
+        assert_eq!(view.fields.edit_url.read(cx).text().len(), 0);
+    })?;
+    Ok(())
+}
+
 pub(super) fn review_profiles(
     handle: WindowHandle<Meridian>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let raw = AnyWindowHandle::from(handle);
+    review_profile_failures(handle, cx)?;
     handle.update(cx, |view, w, cx| {
         view.activate(Action::Desk(Task::Import), w, cx);
         assert!(view.model.drawer());
@@ -249,6 +329,7 @@ pub(super) fn review_profiles(
         view.activate(Action::Desk(Task::Edit(0)), w, cx);
     })?;
     capture(handle, "EditSheet", cx)?;
+    review_edit_url(handle, cx)?;
     handle.update(cx, |view, w, cx| {
         view.activate(Action::Desk(Task::Strip(Strip::Compilation, 1)), w, cx);
         assert_eq!(
