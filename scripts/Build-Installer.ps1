@@ -169,11 +169,26 @@ try {
     $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
     $version = ($metadata.packages | Where-Object name -eq 'mihomo-app').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'MSI requires a three-part release version' }
-    cargo build --release --locked -p mihomo-app -p mihomo-service -p mihomo-ctl -p mihomo-provision
+    # GPUI loads icon group 1 from the executable, including on direct Burn launches.
+    $rc = Get-ChildItem "$programs\Windows Kits\10\bin\*\x64\rc.exe" |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (!$rc) { throw 'Windows SDK resource compiler required' }
+    # Include the icon digest in the linker argument so Cargo relinks after artwork edits.
+    $resource = "Meridian-$((Get-FileHash -LiteralPath "$stage\Meridian.ico").Hash).res"
+    Push-Location $stage
+    try {
+        '1 ICON "Meridian.ico"' | Set-Content -LiteralPath Meridian.rc -Encoding ascii
+        & $rc /nologo /fo $resource Meridian.rc
+    } finally { Pop-Location }
+    cargo build --release --locked -p mihomo-service -p mihomo-ctl -p mihomo-provision
+    cargo rustc --release --locked -p mihomo-app --bin mihomo-app -- -C "link-arg=$stage\$resource"
     foreach ($name in 'mihomo-app.exe','mihomo-service.exe','mihomo-ctl.exe','mihomo-provision.exe') {
         Copy-Item -LiteralPath "$($metadata.target_directory)\release\$name" -Destination $stage
         Set-ReleaseBinary "$stage\$name"
     }
+    $icon = [System.Drawing.Icon]::ExtractIcon("$stage\mihomo-app.exe", -1, 32)
+    if (!$icon) { throw 'Missing Meridian window icon (resource ID 1) in mihomo-app.exe' }
+    $icon.Dispose()
     foreach ($feature in 'msi','burn') {
         cargo rustc --release --locked -p mihomo-platform --features $feature --crate-type cdylib
         $dll = if ($feature -eq 'msi') { 'mihomo_platform.dll' } else { 'Meridian.BAFunctions.dll' }
