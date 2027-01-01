@@ -104,7 +104,7 @@ fn scope_tracks_page_visibility_and_confirmed_lifecycle() {
             ] {
                 tx.scope(visible);
                 c.metrics
-                    .wait_for(|v| v.rates.len() == 48 && v.memory.is_some())
+                    .wait_for(|v| v.rates.len() == 61 && v.memory.is_some())
                     .await
                     .unwrap();
                 tx.scope(off);
@@ -114,7 +114,7 @@ fn scope_tracks_page_visibility_and_confirmed_lifecycle() {
                     .unwrap();
             }
             tx.scope(visible);
-            c.metrics.wait_for(|v| v.rates.len() == 48).await.unwrap();
+            c.metrics.wait_for(|v| v.rates.len() == 61).await.unwrap();
             tx.send(Command::StopCore);
             let (s, r) = reply(&mut c).await;
             assert!(r.is_ok() && s.port.is_none());
@@ -123,7 +123,7 @@ fn scope_tracks_page_visibility_and_confirmed_lifecycle() {
             assert!(reply(&mut c).await.1.is_err());
             tx.send(Command::StartCore);
             assert!(reply(&mut c).await.1.is_ok());
-            c.metrics.wait_for(|v| v.rates.len() == 48).await.unwrap();
+            c.metrics.wait_for(|v| v.rates.len() == 61).await.unwrap();
 
             let scope = tx.scope.subscribe();
             tx.scope(visible);

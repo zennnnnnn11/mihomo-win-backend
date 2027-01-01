@@ -1033,45 +1033,51 @@ fn static_overview_requests_no_frames_on_any_material() -> Check {
 }
 
 #[test]
-fn overview_chart_paints_guides_and_one_latest_download_marker() -> Check {
+fn overview_rate_lanes_have_separate_baselines_and_latest_markers() -> Check {
     overview_fixture(|handle, cx| {
-        resize(cx, 920., 710.);
-        let card = bounds(cx, "overview-speeds")?;
         let material = handle.update(cx, |view, _, _| view.material)?;
-        for samples in [0, 1, 48] {
+        for (width, height, samples) in [(920., 710., 0), (760., 550., 1), (1080., 710., 61)] {
+            resize(cx, width, height);
             handle.update(cx, |view, _, cx| {
                 let mut metrics = Metrics::preview();
                 metrics.rates.truncate(samples);
+                if let Some(last) = metrics.rates.back_mut() {
+                    last.down = 999_900_000;
+                    last.up = 0;
+                }
                 view.model.metrics = metrics;
                 cx.notify();
             })?;
             draw_after(cx, 0);
+            let card = bounds(cx, "overview-speeds")?;
+            let down = bounds(cx, "download-plot")?;
+            let up = bounds(cx, "upload-plot")?;
+            assert!(
+                down.top() > card.top() && down.bottom() < up.top() && up.bottom() < card.bottom()
+            );
+            assert_eq!(down.left(), up.left());
+            assert_eq!(down.right(), up.right());
+            assert!(down.size.width > px(200.) && down.size.height >= px(32.));
             cx.update(|w, cx| {
                 let p = Palette::for_window(w, cx).with_material(material);
                 let scale = w.scale_factor();
                 let quads = w.painted_quads();
-                let width = (card.size.width - px(48.)).scale(scale);
-                for (color, count) in [(p.divider.opacity(0.55), 2), (p.divider, 1)] {
-                    assert_eq!(
-                        quads
-                            .iter()
-                            .filter(|q| q.bounds.size.width == width
-                                && q.bounds.size.height == px(1.).scale(scale)
-                                && q.background.as_solid() == Some(color.into()))
-                            .count(),
-                        count
-                    );
-                }
-                // GPUI splits rounded quads into a center and four masked strips.
-                // Count the painted center once for each concentric circle.
-                for (side, color) in [(6., p.accent), (8., p.base.blend(p.layer).blend(p.card))] {
+                for (lane, color, y) in [
+                    (down, p.accent, down.top() + px(4.)),
+                    (up, p.upload, up.bottom() - px(4.)),
+                ] {
+                    let plot = lane.inset(px(4.));
+                    assert!(quads.iter().any(|q| {
+                        q.bounds.size == size(plot.size.width, px(1.)).scale(scale)
+                            && q.bounds.top() == w.pixel_snap(plot.bottom()).scale(scale)
+                            && q.background.as_solid() == Some(p.divider.into())
+                    }));
+                    // Count the center of the rounded marker, not its masked strips.
                     let markers = quads.iter().filter(|q| {
                         q.content_mask.bounds.contains(&q.bounds.center())
                             && q.background.as_solid() == Some(color.into())
-                            && q.bounds.center().x == (card.right() - px(24.)).scale(scale)
-                            && q.bounds.size == size(px(side), px(side)).scale(scale)
-                            && q.bounds.center().y > card.top().scale(scale)
-                            && q.bounds.center().y < card.bottom().scale(scale)
+                            && q.bounds.center() == point(plot.right(), y).scale(scale)
+                            && q.bounds.size == size(px(6.), px(6.)).scale(scale)
                     });
                     assert_eq!(markers.count(), usize::from(samples > 0));
                 }

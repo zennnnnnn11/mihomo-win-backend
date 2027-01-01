@@ -3,9 +3,9 @@ mod tiles;
 
 use super::CoreButtons;
 use crate::{
-    bridge::{ConfigSync, State},
+    bridge::{ConfigSync, Metrics, State},
     components::{ActionButton, Card, InfoBar, Ui, column, row},
-    format::{bytes, rate},
+    format::bytes,
     model::{Action, Group, Key, route_label},
     surface::CONTROL,
     typography::{body_strong, caption, label, number, semibold, subtitle},
@@ -205,33 +205,31 @@ fn memory(ui: &Ui<'_, '_>, small: bool) -> Div {
         )
 }
 
-fn speeds(ui: &Ui<'_, '_>) -> Div {
-    let data = &ui.model.metrics;
-    let latest = data.rates.back();
-    let reading = |name, value: Option<u64>, color| {
-        row()
-            .gap(px(4.))
-            .text_color(color)
-            .child(caption(name))
-            .child(number(value.map_or_else(|| "—".into(), rate), 13.).whitespace_nowrap())
+fn speeds(ui: &Ui<'_, '_>, small: bool) -> Div {
+    let metrics = &ui.model.metrics;
+    let period = if metrics.failed {
+        "数据已中断".to_owned()
+    } else if metrics.rates.is_empty() {
+        "暂无数据".to_owned()
+    } else {
+        format!("过去 {} 秒", Metrics::RATE_SECONDS)
     };
     Card::panel(ui)
         .debug_selector(|| "overview-speeds".into())
         .h_full()
-        .p(px(Card::ROW_INSET))
-        .gap(px(16.))
+        .px(px(Card::ROW_INSET))
+        .pt(px(if small { 12. } else { 16. }))
+        .pb(px(8.))
         .child(
             row()
                 .justify_between()
+                .mb(px(4.))
                 .child(body_strong("实时速率"))
-                .child(
-                    row()
-                        .gap(px(16.))
-                        .child(reading("↓ 下载", latest.map(|v| v.down), ui.colors.accent))
-                        .child(reading("↑ 上传", latest.map(|v| v.up), ui.colors.secondary)),
-                ),
+                .child(caption(&period).text_color(ui.colors.secondary)),
         )
-        .child(spark::chart(ui.colors, data))
+        .child(spark::lane(ui, spark::Direction::Download, small))
+        .child(div().h(px(1.)).flex_none().bg(ui.colors.divider))
+        .child(spark::lane(ui, spark::Direction::Upload, small))
 }
 
 fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
@@ -341,12 +339,12 @@ pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
     if small {
         page.child(column().h(px(144.)).flex_none().child(hero))
             .children(banner)
-            .child(column().h(px(184.)).flex_none().child(speeds(ui)))
+            .child(column().h(px(184.)).flex_none().child(speeds(ui, true)))
             .child(pair(memory(ui, true), routing(ui, true), 204., false))
     } else {
         page.child(pair(hero, memory(ui, false), 184., true))
             .children(banner)
-            .child(pair(speeds(ui), routing(ui, false), 248., true))
+            .child(pair(speeds(ui, false), routing(ui, false), 248., true))
     }
     .child(tiles)
 }

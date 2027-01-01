@@ -593,7 +593,22 @@ async fn review(
                 drawers::viewer(handle, cx).await?;
                 review_profiles(handle, cx)?;
             }
-            Page::Overview => review_wheel(handle, page, compact, cx)?,
+            Page::Overview => {
+                // A large upload must leave the much smaller downloads legible.
+                handle.update(cx, |view, _, cx| {
+                    for (i, sample) in view.model.metrics.rates.iter_mut().enumerate() {
+                        sample.down /= 1000;
+                        sample.up = match i {
+                            8 => 960_000,
+                            60 => 65_500,
+                            _ => sample.up / 100,
+                        };
+                    }
+                    cx.notify();
+                })?;
+                capture(handle, "OverviewUploadSpike", cx)?;
+                review_wheel(handle, page, compact, cx)?;
+            }
             Page::Preferences => review_preferences(handle, compact, cx).await?,
         }
     }

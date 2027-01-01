@@ -41,6 +41,7 @@ impl TelemetryScope {
 pub(crate) type Logs = VecDeque<Arc<LogEntry>>;
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Rate {
+    pub(crate) elapsed: Duration,
     pub(crate) down: u64,
     pub(crate) up: u64,
 }
@@ -65,6 +66,8 @@ pub(crate) struct Metrics {
     pub(crate) memory: Option<u64>,
 }
 impl Metrics {
+    pub(crate) const RATE_SECONDS: u16 = 60;
+
     pub(crate) fn push_log(&mut self, entry: LogEntry) {
         self.log_sequence = self.log_sequence.wrapping_add(1);
         let logs = Arc::make_mut(&mut self.logs);
@@ -115,7 +118,7 @@ impl Metrics {
             self.preview_base.get_or_insert(47_200_000);
             match stream {
                 Stream::Overview => {
-                    for i in 0..48 {
+                    for i in 0..=u64::from(Self::RATE_SECONDS) {
                         self.sample(i);
                     }
                 }
@@ -137,7 +140,17 @@ impl Metrics {
         }
     }
     fn push(&mut self, rate: Rate) {
-        if self.rates.len() == 48 {
+        // /traffic normally ticks every second. Bound both elapsed time and
+        // sample count, including both endpoints of the visible minute.
+        let window = Duration::from_secs(u64::from(Self::RATE_SECONDS));
+        while self
+            .rates
+            .front()
+            .is_some_and(|first| rate.elapsed.saturating_sub(first.elapsed) > window)
+        {
+            self.rates.pop_front();
+        }
+        if self.rates.len() > usize::from(Self::RATE_SECONDS) {
             self.rates.pop_front();
         }
         self.rates.push_back(rate);
@@ -145,6 +158,7 @@ impl Metrics {
     fn sample(&mut self, i: u64) {
         let wave = |period: u64| (i % period).abs_diff(period / 2);
         self.push(Rate {
+            elapsed: Duration::from_secs(i),
             down: 2_100_000
                 + wave(24) * 745_000
                 + wave(10) * 431_000
@@ -155,11 +169,7 @@ impl Metrics {
     }
     #[cfg(test)]
     pub(crate) fn preview() -> Self {
-        let mut data = Self::default();
-        for i in 0..48 {
-            data.sample(i);
-        }
-        data
+        Self::fixture(Stream::Overview)
     }
 }
 
@@ -231,7 +241,7 @@ impl Feed {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 samples.send_modify(|data| match stream {
-                    Stream::Overview => data.sample(48 + tick),
+                    Stream::Overview => data.sample(u64::from(Metrics::RATE_SECONDS) + 1 + tick),
                     Stream::Connections => data.preview_tick(),
                     Stream::Logs(level) => {
                         let entry = samples::log(data.preview_log);
@@ -271,6 +281,7 @@ impl Feed {
         }
     }
     async fn overview(backend: &Backend, samples: &watch::Sender<Metrics>) {
+        let start = Instant::now();
         let mut traffic = backend.subscribe_traffic();
         let mut memory = backend.subscribe_memory();
         loop {
@@ -278,6 +289,7 @@ impl Feed {
                 rate = traffic.recv() => {
                     let Ok(v) = rate else { break };
                     samples.send_modify(|data| data.push(Rate {
+                        elapsed: start.elapsed(),
                         down: v.download_bytes_per_second,
                         up: v.upload_bytes_per_second,
                     }));
@@ -397,12 +409,21 @@ mod tests {
     fn history_is_bounded_and_advances_one_sample_at_a_time() {
         let mut m = Metrics::preview();
         let second = m.rates[1].down;
-        m.sample(48);
-        assert_eq!(m.rates.len(), 48);
+        m.sample(61);
+        assert_eq!(m.rates.len(), 61);
         assert_eq!(m.rates[0].down, second);
-        for i in 49..500 {
+        for i in 62..500 {
             m.sample(i);
         }
-        assert_eq!(m.rates.len(), 48);
+        assert_eq!(m.rates.len(), 61);
+        m.sample(560);
+        assert_eq!(m.rates.len(), 1);
+        for elapsed in 1..100 {
+            m.push(Rate {
+                elapsed: Duration::from_secs(560) + Duration::from_millis(elapsed),
+                ..Rate::default()
+            });
+        }
+        assert_eq!(m.rates.len(), 61);
     }
 }

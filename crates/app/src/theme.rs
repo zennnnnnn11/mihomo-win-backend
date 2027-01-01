@@ -57,6 +57,7 @@ pub(crate) struct Palette {
     pub(crate) subtle_hover: Rgba,
     pub(crate) subtle_pressed: Rgba,
     pub(crate) accent: Rgba,
+    pub(crate) upload: Rgba,
     pub(crate) on_accent: Rgba,
     pub(crate) success: Rgba,
     pub(crate) caution: Rgba,
@@ -101,6 +102,7 @@ impl Palette {
             subtle_hover: brush(0x0900_0000, 0x0fff_ffff),
             subtle_pressed: brush(0x0600_0000, 0x0aff_ffff),
             accent: solid(0x00_5fb8, 0x60_cdff),
+            upload: solid(0x78_53b7, 0xc8_a9ff),
             on_accent: solid(0xff_ffff, 0x00_0000),
             success: solid(0x0f_7b0f, 0x6c_cb5f),
             caution: solid(0x9d_5d00, 0xfc_e100),
@@ -127,6 +129,7 @@ impl Palette {
             material: EffectiveMaterial::Contrast,
             primary: ink,
             secondary: ink,
+            upload: ink,
             tertiary: ink,
             // surface::control composites the elevated bevel over this stroke.
             stroke: ink.alpha(0.85),

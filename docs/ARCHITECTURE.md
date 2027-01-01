@@ -67,10 +67,12 @@ Both probe settings buttons open the same [drawer](../crates/app/src/pages/provi
 
 | Visible page or tab | Live receivers | Retained state |
 | --- | --- | --- |
-| Overview | Traffic and memory | 48 rate pairs and the latest memory reading |
+| Overview | Traffic and memory | Last 60 seconds of rate pairs (at most 61 samples) and the latest memory reading |
 | Activity, connections | Connections at 1,000 ms | Latest snapshot with totals and connection UUIDs |
 | Activity, logs | Logs at the selected threshold | Latest 500 entries, newest first in local desktop time |
 | Other pages, hidden or minimized window, paused tab | None | Activity data remains available until stop or disconnect |
+
+The [Overview sparklines](../crates/app/src/pages/overview/spark.rs) share a monotonic time axis ending at the latest traffic sample. Each direction has its own zero baseline and peak. Gaps longer than three seconds break the line. The existing telemetry feed drives repaints without an animation timer.
 
 [Rules](../crates/app/src/pages/rules.rs) reads the ordered controller table on entry, explicit refresh and core or profile reload. Navigation reads publish catalogue changes without completing a pending user command. A switch sends the original rule index and desired disabled state. Bulk actions project only changed positions from the complete filtered view into one request. Both paths carry the originating shared table so a queued write cannot reuse indexes after a catalog replacement. The worker patches its shared table only after backend success. Ordinary status snapshots reuse the table.
 
