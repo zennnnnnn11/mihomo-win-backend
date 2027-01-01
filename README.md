@@ -16,7 +16,9 @@ cargo run -p mihomo-app -- --preview
 
 Preview uses in-memory fixtures. It skips service discovery, live profile storage, network requests, tray registration and single-instance election. Explore core controls and traffic, proxy groups and providers, profiles and YAML overrides, rules, connections and logs, and Windows preferences. DNS and subscription actions use offline examples.
 
-Meridian keeps local and downloaded YAML byte for byte. Profiles default to **Preserve**. Choose **Extract nodes** in the subscription drawer or edit any profile to use its inline proxies with the [desktop base](crates/config/src/desktop.yaml). Switching modes reuses the stored source. Meridian checks which profile the service is running before reloading it. Share links generate a YAML source once per download.
+In Profiles, choose **从链接导入**. Use **远程订阅** for a subscription URL or **节点链接** to paste one proxy link per line or a Base64-encoded list. Pasted links are visible in the editor. Meridian generates a local YAML profile without fetching a URL or scheduling updates. Leave the display name blank to use the first node’s name.
+
+New desktop and CLI imports default to **Extract nodes**, which uses inline proxies with the [desktop base](crates/config/src/desktop.yaml). The desktop file picker retries in **Preserve** mode if there are no usable inline proxies. Older index entries without a mode also use **Preserve**. Meridian keeps local and downloaded YAML byte for byte. Switching modes reuses the stored source. Meridian checks which profile the service is running before reloading it.
 
 The compiler applies global YAML over the chosen base, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
 
@@ -114,7 +116,7 @@ Run as the enrolled console user from the directory containing `mihomo-ctl.exe` 
 .\mihomo-ctl.exe core stop
 ```
 
-Both `profile import` and `profile import-url` accept `--mode preserve` or `--mode extract-nodes`. The desktop file picker starts in Preserve. Use `profile list` to inspect saved modes. Treat the output of `profile show` and `profile compile` as sensitive.
+Both `profile import` and `profile import-url` default to `--mode extract-nodes`. Use `--mode preserve` to keep the source configuration’s groups and rules. Use `profile list` to inspect saved modes. Treat the output of `profile show` and `profile compile` as sensitive.
 
 ```powershell
 .\mihomo-ctl.exe profile set-mode work.yaml extract-nodes

@@ -94,7 +94,7 @@ pub enum ProfileMode {
     ExtractNodes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileMetadata {
     pub config: ConfigName,
@@ -106,6 +106,17 @@ pub struct ProfileMetadata {
     pub proxy_fragment: bool,
     pub modified_at_unix_ms: u64,
     pub sha256: Sha256Digest,
+}
+
+// A title can originate from an untrusted node name or provider filename.
+impl fmt::Debug for ProfileMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileMetadata")
+            .field("config", &self.config)
+            .field("mode", &self.mode)
+            .field("proxy_fragment", &self.proxy_fragment)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

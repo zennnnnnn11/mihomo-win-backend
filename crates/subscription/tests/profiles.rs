@@ -4,7 +4,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::{TestResult, settings};
 use mihomo_config::{compile, parse_mapping};
 use mihomo_subscription::{
-    MAX_CONFIG_BYTES, SourceKind, SubscriptionError as Error, decode_subscription,
+    MAX_CONFIG_BYTES, SourceKind, SubscriptionError as Error, decode_share_links,
+    decode_subscription,
 };
 use serde_json::{Value, json};
 
@@ -257,5 +258,97 @@ fn provider_only_yaml_is_a_complete_preserved_profile() -> TestResult {
     let profile = decode_subscription(raw, &settings()?)?;
     assert_eq!(profile.kind, SourceKind::ClashYaml);
     assert_eq!(profile.yaml, raw);
+    Ok(())
+}
+
+#[test]
+fn local_links_keep_generated_routing_and_use_safe_normalized_titles() -> TestResult {
+    let settings = settings()?;
+    let name = "local.yaml".parse()?;
+    let links = "\u{feff}trojan://hidden@one.example:443#DIRECT\r\nunreadable\r\nmieru://host?port=1&port=2";
+    let decoded = decode_share_links(links.as_bytes(), &settings)?;
+    check_routing(&decoded.yaml, &["DIRECT-1", "mieru-2", "mieru-3"])?;
+    assert_eq!(decoded.display_name(Some(" "), &name)?, "DIRECT-1");
+    assert_eq!(decoded.display_name(Some(" Work "), &name)?, "Work");
+    assert_eq!(
+        decoded.display_name(Some("ss://hidden"), &name),
+        Err(Error::InvalidDisplayName)
+    );
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(links);
+    let wrapped = format!(" \u{feff} {} \n\t{} ", &encoded[..5], &encoded[5..]);
+    assert_eq!(
+        decode_share_links(wrapped.as_bytes(), &settings)?.yaml,
+        decoded.yaml
+    );
+    let embedded = decode_share_links(
+        b"trojan://hidden@one.example:443#https%3A%2F%2Fprivate-name",
+        &settings,
+    )?;
+    assert_eq!(embedded.display_name(None, &name)?, "local");
+    let debug = format!("{embedded:?}");
+    assert!(!debug.contains("hidden") && !debug.contains("private-name"));
+    Ok(())
+}
+
+#[test]
+fn local_links_distinguish_http_proxies_from_subscription_addresses() -> TestResult {
+    let settings = settings()?;
+    for url in [
+        "https://sub.example.com/api/v1/subscribe?token=private",
+        "https://sub.example.com:8443/api/v1/subscribe?token=private",
+        "\u{feff} HTTP://example.org/",
+        "https://[::1]/?port=8080",
+        "http://user:pass@example.org#proxy",
+    ] {
+        for text in [url.to_owned(), STANDARD.encode(url)] {
+            let error = decode_share_links(text.as_bytes(), &settings).unwrap_err();
+            assert_eq!(error, Error::SubscriptionUrl);
+            assert!(!format!("{error:?} {error}").contains("private"));
+        }
+    }
+    for link in [
+        "http://user:pass@proxy.example.com:8080#代理",
+        "https://proxy.example.com:8443#代理",
+        "https://[::1]:443/#代理",
+    ] {
+        let profile = decode_share_links(link.as_bytes(), &settings)?;
+        assert_eq!(profile.display_name(None, &"local.yaml".parse()?)?, "代理");
+    }
+    Ok(())
+}
+
+#[test]
+fn local_links_reject_documents_invalid_input_and_information_only_nodes() -> TestResult {
+    let settings = settings()?;
+    for (text, error) in [
+        ("  \r\n", Error::EmptyNodes),
+        ("bogus", Error::EmptyNodes),
+        ("unknown://host", Error::EmptyNodes),
+        (
+            "<HTML>\nhttps://proxy.example:443\n</html>",
+            Error::HtmlResponse,
+        ),
+        ("proxies: [\nhttps://proxy.example:443", Error::YamlInput),
+        ("proxies: [{type: socks5, name: One}]", Error::YamlInput),
+        (
+            "trojan://hidden@one.example:443#剩余流量",
+            Error::EmptyNodes,
+        ),
+    ] {
+        for payload in [text.to_owned(), STANDARD.encode(text)] {
+            assert_eq!(
+                decode_share_links(payload.as_bytes(), &settings).unwrap_err(),
+                error
+            );
+        }
+    }
+    assert_eq!(
+        decode_share_links(&[0xff], &settings).unwrap_err(),
+        Error::InvalidEncoding
+    );
+    assert_eq!(
+        decode_share_links(&vec![b' '; MAX_CONFIG_BYTES + 1], &settings).unwrap_err(),
+        Error::TooLarge
+    );
     Ok(())
 }

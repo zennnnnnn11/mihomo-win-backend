@@ -439,6 +439,12 @@ impl SegmentedControl {
             .children(titles.iter().enumerate().map(|(i, &title)| {
                 let selected = i == current;
                 ui.button(title, title, action(i))
+                    // GPUI focuses buttons on mouse-down, before the shell can
+                    // ignore a click on the already selected import source.
+                    .when(
+                        selected && key == Key::Strip(crate::workspace::Strip::ImportSource),
+                        |el| el.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default()),
+                    )
                     .role(Role::RadioButton)
                     .aria_toggled(selected.into())
                     .font(medium())

@@ -19,6 +19,9 @@ pub(crate) struct Fields {
     pub(crate) filter: Entity<TextField>,
     pub(crate) yaml: Entity<TextField>,
     pub(crate) url: Entity<TextField>,
+    pub(crate) links: Entity<TextField>,
+    pub(crate) links_display: Entity<TextField>,
+    pub(crate) links_slug: Entity<TextField>,
     pub(crate) display: Entity<TextField>,
     pub(crate) slug: Entity<TextField>,
     pub(crate) interval: Entity<TextField>,
@@ -66,6 +69,8 @@ impl Fields {
         .detach();
         let yaml = cx.new(|cx| TextField::yaml(w, cx));
         cx.observe(&yaml, |_, _, cx| cx.notify()).detach();
+        let links = cx.new(|cx| TextField::share_links(w, cx));
+        cx.observe(&links, |_, _, cx| cx.notify()).detach();
         let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
         cx.observe(&filter, |view, e, cx| {
             let text = e.read(cx).text();
@@ -107,6 +112,9 @@ impl Fields {
             yaml,
             filter,
             url,
+            links,
+            links_display: field("留空使用首个节点名称"),
+            links_slug: field("配置标识 · 留空自动生成"),
             probe_url: field("留空使用服务默认地址"),
             timeout: field("500 – 30,000 ms"),
             mrs: field("MRS 规则集 · 输入目录 Key"),
@@ -119,6 +127,19 @@ impl Fields {
             primary: field("首选 DNS"),
             additional: field("备用 DNS，以逗号分隔"),
             search,
+        }
+    }
+    pub(crate) fn clear_import(&self, cx: &mut App) {
+        for field in [
+            &self.url,
+            &self.display,
+            &self.slug,
+            &self.interval,
+            &self.links,
+            &self.links_display,
+            &self.links_slug,
+        ] {
+            field.update(cx, |f, cx| f.reset(String::new(), cx));
         }
     }
     fn domain(w: &mut Window, cx: &mut Context<Meridian>) -> Entity<TextField> {

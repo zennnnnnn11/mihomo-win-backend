@@ -259,6 +259,14 @@ impl Meridian {
 
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         use crate::diagnostics::Operation;
+        use crate::workspace::Strip;
+        if let Action::Desk(Desk::Strip(Strip::ImportSource, i)) = action
+            && (!matches!(self.model.overlay, crate::model::Overlay::Profile)
+                || self.model.desk.edit.is_some()
+                || self.model.desk.selected(Strip::ImportSource) == i)
+        {
+            return;
+        }
         let replaces_drawer = matches!(
             action,
             Action::Navigate(_)
@@ -291,10 +299,7 @@ impl Meridian {
                 self.model.advanced = !self.model.advanced;
                 window.blur(cx);
             }
-            Action::Drawer(false) => {
-                self.close_sheet(window, cx);
-                window.blur(cx);
-            }
+            Action::Drawer(false) => self.close_sheet(window, cx),
             Action::Endpoint if let Some(address) = self.model.snapshot.endpoint() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(address));
                 self.report("已复制", cx);

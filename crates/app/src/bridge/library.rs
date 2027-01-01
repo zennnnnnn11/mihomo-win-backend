@@ -242,6 +242,19 @@ impl Catalog {
                 b.import_subscription(&name, &url, Some(&display), options)
                     .await?;
             }
+            ProfileOp::ShareLinks {
+                name,
+                display,
+                text,
+            } => {
+                available(b, &name)?;
+                b.import_share_links(&name, display.as_deref(), text.as_bytes())
+                    .map_err(|e| match e {
+                        Error::Subscription(error) => super::catalog::link_error(error).into(),
+                        other => super::CommandError::from(other),
+                    })?;
+                return Ok("节点已导入");
+            }
             ProfileOp::Local(path) => return self.import_local(b, &path).map_err(Into::into),
             ProfileOp::Activate(name) => {
                 b.activate_profile(&name).await?;

@@ -17,6 +17,7 @@ pub(crate) enum Strip {
     Tab,
     Strategy,
     Compilation,
+    ImportSource,
 }
 impl Strip {
     pub(crate) fn options(self) -> (&'static [&'static str], f32) {
@@ -28,6 +29,7 @@ impl Strip {
             Self::Sort => (&["默认", "延迟"], 46.),
             Self::Tab => (&["配置文件", "全局覆写"], 92.),
             Self::Compilation => (&["保留原配置", "仅提取节点"], 98.),
+            Self::ImportSource => (&["远程订阅", "节点链接"], 92.),
             Self::Strategy => (&["Auto", "Direct", "Local", "System"], 68.),
         }
     }
@@ -59,6 +61,12 @@ pub(crate) enum Task {
     ConfirmClear,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum ImportSource {
+    #[default]
+    Remote,
+    Links,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum Sort {
     #[default]
     Default,
@@ -84,6 +92,7 @@ pub(crate) struct Desk {
     pub(crate) filter: String,
     pub(crate) rule_view: usize,
     pub(crate) tab: usize,
+    pub(crate) import_source: ImportSource,
     pub(crate) strategy: usize,
     pub(crate) mode: ProfileMode,
     pub(crate) automatic: bool,
@@ -93,6 +102,10 @@ pub(crate) struct Desk {
     pub(crate) error: Option<&'static str>,
 }
 impl Desk {
+    pub(crate) fn creation_source(&self) -> Option<ImportSource> {
+        self.edit.is_none().then_some(self.import_source)
+    }
+
     pub(crate) fn filter_apps(&mut self, snapshot: &crate::bridge::Snapshot) {
         let mut query = crate::search::Search::new(&self.app_query);
         self.apps.clear();
@@ -117,6 +130,7 @@ impl Desk {
                 .position(|level| *level == self.monitor.level)
                 .unwrap_or_default(),
             Strip::Tab => self.tab,
+            Strip::ImportSource => usize::from(self.import_source == ImportSource::Links),
             Strip::Sort => usize::from(self.sort == Sort::Latency),
             Strip::Compilation => usize::from(self.mode == ProfileMode::ExtractNodes),
             Strip::Strategy => self.strategy,
@@ -167,6 +181,14 @@ impl AppModel {
                 } else {
                     ProfileMode::Preserve
                 }
+            }
+            Strip::ImportSource => {
+                self.desk.import_source = if i == 1 {
+                    ImportSource::Links
+                } else {
+                    ImportSource::Remote
+                };
+                self.desk.error = None;
             }
             Strip::Strategy => self.desk.strategy = i,
         }

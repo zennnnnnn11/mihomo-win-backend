@@ -427,12 +427,13 @@ impl AppModel {
         self.clear_feedback();
     }
     pub(crate) fn reset_options(&mut self) {
+        use crate::workspace::{ImportSource, Strip};
+        self.desk.import_source = ImportSource::Remote;
         self.tracks.retain(|k, _| {
             !matches!(
                 k,
-                Key::Strip(
-                    crate::workspace::Strip::Strategy | crate::workspace::Strip::Compilation
-                ) | Key::Auto
+                Key::Strip(Strip::Strategy | Strip::Compilation | Strip::ImportSource)
+                    | Key::Auto
                     | Key::Insecure
             )
         });

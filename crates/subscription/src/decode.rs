@@ -1,7 +1,12 @@
 use std::fmt;
 
 use granit_parser::{Event, Parser};
-use mihomo_config::{ConfigError, ProfileMode, compile_profile, parse_mapping, synthesize_profile};
+use mihomo_config::{
+    ConfigError, ConfigName, ProfileMode, compile_profile, parse_mapping, synthesize_profile,
+};
+use mihomo_outbound::{
+    OutboundNode, decode_base64_subscription, parse_subscription, to_proxies_yaml,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{MAX_CONFIG_BYTES, Result, RuntimeSettings, SubscriptionError as Error};
@@ -59,6 +64,94 @@ fn is_html(text: &str) -> bool {
     })
 }
 
+fn synthesize_links(nodes: &[OutboundNode]) -> Result<Vec<u8>> {
+    if nodes.is_empty() {
+        return Err(Error::EmptyNodes);
+    }
+    let proxies = to_proxies_yaml(nodes).map_err(|_| Error::InvalidProfile)?;
+    Ok(synthesize_profile(proxies.as_bytes())?.into_bytes())
+}
+
+/// Complete, unlayered YAML generated from a local paste. Contains credentials.
+pub struct DecodedShareLinks {
+    pub yaml: Vec<u8>,
+}
+
+impl fmt::Debug for DecodedShareLinks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedShareLinks").finish_non_exhaustive()
+    }
+}
+
+impl DecodedShareLinks {
+    /// Use the first normalized node title when no name was supplied. Never
+    /// promote an embedded link from a decoded fragment into the profile index.
+    /// # Errors
+    /// Rejects a link as an explicit title or a malformed generated profile.
+    pub fn display_name(&self, requested: Option<&str>, name: &ConfigName) -> Result<String> {
+        if let Some(title) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+            if title.contains("://") || title.contains(char::is_control) {
+                return Err(Error::InvalidDisplayName);
+            }
+            return Ok(title.to_owned());
+        }
+        let root = parse_mapping(&self.yaml)?;
+        let first = root
+            .get("proxies")
+            .and_then(|nodes| nodes.get(0))
+            .and_then(|node| node.get("name"))
+            .and_then(|title| title.as_str())
+            .ok_or(Error::EmptyNodes)?;
+        if first.contains("://") || first.chars().count() > 128 {
+            return Ok(name.as_str().trim_end_matches(".yaml").to_owned());
+        }
+        Ok(first.to_owned())
+    }
+}
+
+/// Parse a local plain or Base64 link list without fetching any URLs.
+/// # Errors
+/// Rejects oversized input, documents, subscription addresses and unusable nodes.
+pub fn decode_share_links(bytes: &[u8], settings: &RuntimeSettings) -> Result<DecodedShareLinks> {
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidEncoding)?;
+    // A colon cannot occur in a Base64 envelope. Inspect decoded documents
+    // before the tolerant line scanner can pick up embedded URLs.
+    let decoded = if raw.contains("://") {
+        None
+    } else {
+        decode_base64_subscription(raw)
+    };
+    let text = decoded
+        .as_deref()
+        .unwrap_or(raw)
+        .trim_start()
+        .trim_start_matches('\u{feff}')
+        .trim();
+    if is_html(text) {
+        return Err(Error::HtmlResponse);
+    }
+    if is_mapping(text) {
+        return Err(Error::YamlInput);
+    }
+    if !text.contains("://") {
+        return Err(Error::EmptyNodes);
+    }
+    let nodes = parse_subscription(text);
+    if !text.contains(['\r', '\n'])
+        && let [OutboundNode::Http(node)] = nodes.as_slice()
+        && (node.port.is_none()
+            || url::Url::parse(text).is_ok_and(|url| !matches!(url.path(), "" | "/")))
+    {
+        return Err(Error::SubscriptionUrl);
+    }
+    let yaml = synthesize_links(&nodes)?;
+    compile_profile(&yaml, ProfileMode::ExtractNodes, false, settings, None)?;
+    Ok(DecodedShareLinks { yaml })
+}
+
 /// Decode a bounded, decompressed body. Preserve every byte of YAML input,
 /// including the BOM. Only share links need a generated YAML source.
 /// Compilation validates the candidate without baking settings into storage.
@@ -111,12 +204,9 @@ pub(super) fn decode(
         };
         (kind, bytes.to_owned())
     } else {
-        let nodes = mihomo_outbound::parse_subscription(text);
-        let proxies =
-            mihomo_outbound::to_proxies_yaml(&nodes).map_err(|_| Error::InvalidProfile)?;
         (
             SourceKind::ShareLinks,
-            synthesize_profile(proxies.as_bytes())?.into_bytes(),
+            synthesize_links(&parse_subscription(text))?,
         )
     };
     compile_profile(

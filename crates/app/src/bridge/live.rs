@@ -36,6 +36,7 @@ pub(super) fn message(e: &Error) -> &'static str {
     match e {
         Error::InvalidBypass => INVALID_BYPASS,
         Error::NoProfile => "请先导入配置，再启动内核",
+        Error::ProfileExists => "配置标识已存在，请更换标识",
         Error::CoreStopped => "内核已停止，请先启动内核",
         Error::CoreFailed => "内核异常，请在「概览」查看原因并重试",
         Error::PublicationPending(_) => "更改尚未全部保存，请检查文件权限后刷新",

@@ -1,6 +1,6 @@
 use super::{
     Outcome, Snapshot, State,
-    catalog::{Nodes, Profile, ProfileOp, Remote, slug},
+    catalog::{Nodes, Profile, ProfileOp, Remote, link_error, slug},
     live::message,
 };
 use mihomo_backend::{
@@ -131,6 +131,27 @@ sniffer:
         });
     }
 }
+fn import_links(
+    s: &mut Snapshot,
+    name: mihomo_backend::ConfigName,
+    display: Option<&str>,
+    text: &str,
+) -> Outcome {
+    if s.library.iter().any(|p| p.name == name) {
+        return Err(message(&mihomo_backend::Error::ProfileExists));
+    }
+    let links = mihomo_subscription::decode_share_links(text.as_bytes(), &s.settings.runtime)
+        .map_err(link_error)?;
+    let display = links.display_name(display, &name).map_err(link_error)?;
+    s.library.push(Profile {
+        name,
+        display,
+        mode: mihomo_backend::ProfileMode::ExtractNodes,
+        remote: None,
+    });
+    Ok("节点已导入")
+}
+
 pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
     match op {
         ProfileOp::Import {
@@ -152,6 +173,11 @@ pub(super) fn apply(s: &mut Snapshot, op: ProfileOp) -> Outcome {
                 remote: Some(remote(masked, &options)),
             });
         }
+        ProfileOp::ShareLinks {
+            name,
+            display,
+            text,
+        } => return import_links(s, name, display.as_deref(), &text),
         ProfileOp::Local(_) => {
             let name = slug("", "Local", &s.library)?;
             s.library.push(Profile {

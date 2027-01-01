@@ -6,7 +6,7 @@ use crate::{
     },
     model::{Action, Key, Overlay},
     motion::Pace,
-    workspace::{Confirm, Desk, Task},
+    workspace::{Confirm, Desk, ImportSource, Strip, Task},
 };
 use gpui::{Context, PathPromptOptions, Window};
 use mihomo_backend::{SubscriptionImportOptions, SubscriptionOptionsPatch};
@@ -29,15 +29,18 @@ impl Meridian {
             .search
             .update(cx, |field, cx| field.reset(String::new(), cx));
         self.model.desk.error = None;
-        self.fields
-            .url
-            .update(cx, |e, cx| e.reset(String::new(), cx));
+        self.model.reset_options();
+        self.fields.clear_import(cx);
         w.blur(cx);
     }
     fn open_sheet(&mut self, idx: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.scroll.form.reset();
         self.model.reset_options();
         let p = idx.and_then(|i| self.model.snapshot.library.get(i));
+        if idx.is_some() && p.is_none() {
+            self.report("配置已变化，请重新打开", cx);
+            return;
+        }
         let r = p.and_then(|p| p.remote.as_ref());
         let d = &mut self.model.desk;
         d.mode = p.map_or(mihomo_backend::ProfileMode::ExtractNodes, |p| p.mode);
@@ -49,18 +52,17 @@ impl Meridian {
             .unwrap_or_default();
         d.error = None;
         d.confirm = Confirm::None;
-        self.fields.display.update(cx, |e, cx| {
-            e.reset(p.map_or_default(|p| p.display.clone()), cx);
-        });
-        self.fields.interval.update(cx, |e, cx| {
-            e.reset(
-                r.and_then(|r| r.interval).map_or_default(|v| v.to_string()),
-                cx,
-            );
-        });
-        self.fields
-            .slug
-            .update(cx, |e, cx| e.reset(String::new(), cx));
+        self.fields.clear_import(cx);
+        if let Some(profile) = p {
+            self.fields
+                .display
+                .update(cx, |e, cx| e.reset(profile.display.clone(), cx));
+        }
+        if let Some(interval) = r.and_then(|r| r.interval) {
+            self.fields
+                .interval
+                .update(cx, |e, cx| e.reset(interval.to_string(), cx));
+        }
         self.model.overlay = Overlay::Profile;
         let focus = if p.is_some() {
             &self.fields.display
@@ -69,9 +71,37 @@ impl Meridian {
         };
         focus.read(cx).focus.clone().focus(w, cx);
     }
+    fn submit_links(&self, cx: &Context<Self>) -> Result<ProfileOp, &'static str> {
+        let f = &self.fields;
+        let links = f.links.read(cx);
+        if let Some(msg) = links.limit_error() {
+            return Err(msg);
+        }
+        let text = links.text();
+        if text.trim().is_empty() {
+            return Err("请粘贴节点链接或 Base64 编码的节点列表");
+        }
+        let display = f.links_display.read(cx).text().trim();
+        if display.contains("://") {
+            return Err("请使用名称，不要在此输入链接");
+        }
+        let name = slug(
+            f.links_slug.read(cx).text(),
+            display,
+            &self.model.snapshot.library,
+        )?;
+        Ok(ProfileOp::ShareLinks {
+            name,
+            display: (!display.is_empty()).then(|| display.to_owned()),
+            text: text.to_owned(),
+        })
+    }
     fn submit(&self, cx: &Context<Self>) -> Result<ProfileOp, &'static str> {
         let f = &self.fields;
         let d = &self.model.desk;
+        if d.creation_source() == Some(ImportSource::Links) {
+            return self.submit_links(cx);
+        }
         let display = f.display.read(cx).text().trim().to_owned();
         if display.contains("://") {
             return Err("请使用名称，不要在此输入链接");
@@ -215,6 +245,28 @@ impl Meridian {
             _ => return None,
         })
     }
+    fn select_strip(&mut self, strip: Strip, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if strip == Strip::ImportSource
+            && self.model.desk.error.is_some()
+            && self.model.notice == self.model.desk.error
+        {
+            self.model.notice = None;
+            self.notice_timer = None;
+        }
+        self.model.strip(strip, i);
+        if strip == Strip::ImportSource {
+            self.scroll.form.reset();
+            let field = match self.model.desk.import_source {
+                ImportSource::Remote => &self.fields.url,
+                ImportSource::Links => &self.fields.links,
+            };
+            field.read(cx).focus.clone().focus(w, cx);
+        } else if !self.model.drawer() {
+            // Escape bubbles through the focused drawer control.
+            w.blur(cx);
+        }
+    }
+
     pub(super) fn desk(&mut self, task: Task, w: &mut Window, cx: &mut Context<Self>) {
         let action = Action::Desk(task);
         if let Some(probe) = self.probe(task) {
@@ -230,11 +282,7 @@ impl Meridian {
                 return;
             }
             Task::Strip(s, i) => {
-                self.model.strip(s, i);
-                // Escape bubbles through the focused drawer control.
-                if !self.model.drawer() {
-                    w.blur(cx);
-                }
+                self.select_strip(s, i, w, cx);
                 return;
             }
             Task::Import | Task::Edit(_) => {

@@ -183,6 +183,38 @@ pub(super) fn review_assets(
     Ok(())
 }
 
+fn review_links(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Desk(Task::Strip(Strip::ImportSource, 1)), w, cx);
+        assert!(view.fields.links.read(cx).focus.is_focused(w));
+        assert_eq!(view.scroll.form.handle().offset().y, px(0.));
+    })?;
+    capture(handle, "ImportLinks", cx)?;
+    handle.update(cx, |view, _, cx| {
+        for (field, text) in [
+            (
+                &view.fields.links,
+                "https://east.example:8443#东区\nhttp://west.example:8080#西区",
+            ),
+            (&view.fields.links_display, "示例节点"),
+            (&view.fields.links_slug, "sample"),
+        ] {
+            field.update(cx, |e, cx| e.reset(text.into(), cx));
+        }
+    })?;
+    capture(handle, "ImportLinksFilled", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.fields
+            .links_slug
+            .update(cx, |e, cx| e.reset("studio".into(), cx));
+        view.activate(Action::Desk(Task::Submit), w, cx);
+        assert!(view.model.pending.is_none());
+        assert_eq!(view.model.desk.error, Some("该标识已存在，请更换标识"));
+        view.scroll.form.handle().scroll_to_bottom();
+    })?;
+    capture(handle, "ImportLinksInvalid", cx)
+}
+
 pub(super) fn review_profiles(
     handle: WindowHandle<Meridian>,
     cx: &mut AsyncApp,
@@ -209,6 +241,7 @@ pub(super) fn review_profiles(
         click(w, cx, f32::from(w.viewport_size().width) - 120., 92.);
     })?;
     handle.update(cx, |view, _, _| assert!(view.model.drawer()))?;
+    review_links(handle, cx)?;
     raw.update(cx, |_, w, cx| click(w, cx, 90., 180.))?;
     handle.update(cx, |view, w, cx| {
         assert!(!view.model.drawer());

@@ -97,6 +97,8 @@ Both probe settings buttons open the same [drawer](../crates/app/src/pages/provi
 
 Run `cargo test -p mihomo-app --features visual-tests visible_unfocused_window_keeps_telemetry` to exercise focus loss, visibility changes, pause, navigation and close in GPUI's in-memory test window. This test uses the preview bridge and skips drawing, so it runs without D3D11.
 
+Run `cargo test --locked -p mihomo-app --features visual-tests import_drawer_isolates_share_links` to exercise the import drawer with GPUI’s in-memory window and clipboard. It renders the focus and accessibility trees without D3D11.
+
 `cargo test --workspace --locked` covers model, bridge, fonts, motion and geometry without opening a desktop window. On an interactive Windows desktop, run `cargo test -p mihomo-app --features visual-tests preview_frames` for the optional [D3D11 test](../crates/app/src/visual_tests.rs). It dispatches GPUI events in a hidden preview window at 1080 × 710 and 760 × 550 logical pixels and checks scene readback, expanded and scrolled settings, UWP keyboard input and frame scheduling. The suite checks the selection indicator on all six pages in both palettes. Every page, drawer and state is captured in light and dark mode regardless of Windows appearance. Dark frames carry the `Dark` suffix. The suite also captures proxy groups, profile cards, import, YAML editing, all and disabled rules, connections, paused close confirmation and debug-level logs. Set `MERIDIAN_FRAME_DIR` to an absolute output path to keep the PNGs. The test creates the directory if needed. `Kinetic.png` and `KineticDark.png` compare all six resting poses and eight phase samples per loop in both palettes. `OverviewMica` captures the translucent surface before DWM composition. Other frames use the opaque background. The opt-in feature keeps GPUI test support out of ordinary builds.
 
 In the VM, use preview first. Check title dragging, resize borders, maximize hover, restore, minimize and close. Compare Mica with opaque on a colored desktop, toggle motion, and check keyboard navigation. Check Microsoft Pinyin composition, candidate position and commit in UWP search. Then check live startup with the service absent and present, recovery, confirmed listener display and shutdown. Reopen with the same data directory to verify saved appearance. D3D readback excludes desktop composition and native non-client behavior.
@@ -347,6 +349,10 @@ Stop and drain the job before backing up an existing destination. Sync the backu
 
 `to_json` emits one node. `to_proxies_json` and `to_proxies_yaml` emit deterministic proxy lists. They omit `None`, preserve explicit zeroes, false and empty values, and reject non-finite numbers. Treat serialized output as sensitive because it includes credentials even though `Debug` redacts them. Parsing preserves incomplete nodes for the kernel to validate.
 
+The [import drawer](../crates/app/src/pages/import.rs) opens on **远程订阅**. **节点链接** accepts one link per line or a Base64-encoded list. The two drafts are independent and only the selected source is validated. Editing an existing profile hides the source selector.
+
+For a local paste, [`decode_share_links`](../crates/subscription/src/decode.rs) treats a single HTTP(S) link with no explicit port or a non-root path as a subscription address. It validates the generated YAML in `ExtractNodes` mode. [`Backend::import_share_links`](../crates/backend/src/facade.rs) requires an unused identifier and defaults the title to the first normalized node name, falling back to the identifier for an unsafe or oversized name. It creates a local profile without a network request, refresh schedule or activation.
+
 ### Remote subscriptions
 
 [`mihomo-subscription`](../crates/subscription) belongs exclusively to the unprivileged user session. Never add it to the service dependency tree. The caller supplies proxy endpoints, runtime settings and the refresh clock. The library neither discovers system settings nor writes profiles.
@@ -377,7 +383,9 @@ The profile and override share an expansion budget of 200,000 nodes and 8 MiB of
 
 ### Profile compilation
 
-The profile index stores `mode` (`preserve` or `extract_nodes`) and `proxy_fragment`. Missing fields mean Preserve and a complete document. Existing generated profiles remain complete. The flag distinguishes a downloaded fragment needing in-memory routing from a local file that intentionally omits groups or rules. A read takes metadata and verified bytes under one index lock. The [mode setter](../crates/backend/src/facade.rs) validates the proposed candidate, changes only metadata and reloads if the session and running core agree on the active name. A reload failure leaves the saved mode visible and returns `ProfileReload`. Switching never downloads a subscription.
+New GUI and CLI imports default to `ExtractNodes`. The [desktop file picker](../crates/app/src/bridge/library.rs) retries in `Preserve` mode only on `ConfigError::NoProxies`. The profile index stores `mode` (`preserve` or `extract_nodes`) and `proxy_fragment`. Legacy entries without these fields use `Preserve` and a complete document. The flag distinguishes a downloaded fragment needing in-memory routing from a local file that intentionally omits groups or rules.
+
+A read takes metadata and verified bytes under one index lock. The [mode setter](../crates/backend/src/facade.rs) validates the proposed candidate, changes only metadata and reloads if the session and running core agree on the active name. A reload failure leaves the saved mode visible and returns `ProfileReload`. Switching never downloads a subscription.
 
 [Preview and staging](../crates/config/src/compiler.rs) share the same pipeline. Maps merge recursively across layers. Sequences and scalars replace earlier values.
 

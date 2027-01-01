@@ -11,6 +11,20 @@ use gpui::{
 };
 use std::ops::Range;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum EditorKind {
+    #[default]
+    SingleLine,
+    Yaml,
+    ShareLinks,
+}
+
+impl EditorKind {
+    fn multiline(self) -> bool {
+        self != Self::SingleLine
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visibility {
     Plain,
@@ -51,7 +65,7 @@ impl TextField {
             this.dragging = false;
             this.glide = crate::scroll::Glide::default();
             this.buffer.unmark();
-            if !this.buffer.multiline {
+            if !this.buffer.kind.multiline() {
                 this.scroll = Point::default();
             }
             cx.notify();
@@ -75,9 +89,20 @@ impl TextField {
     }
     pub(crate) fn yaml(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut f = Self::new("# 在此输入全局 YAML 覆写", w, cx);
-        f.buffer.multiline = true;
+        f.buffer.kind = EditorKind::Yaml;
         f.buffer.reindex();
         f
+    }
+    pub(crate) fn share_links(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut f = Self::new("每行粘贴一个节点链接，或粘贴 Base64 编码的链接列表", w, cx);
+        f.buffer.kind = EditorKind::ShareLinks;
+        f.buffer.reindex();
+        f
+    }
+    pub(crate) fn limit_error(&self) -> Option<&'static str> {
+        self.buffer
+            .oversized
+            .then_some("节点链接内容不能超过 8 MiB")
     }
     pub(crate) fn secret(&mut self) {
         self.visibility = Visibility::Secret;
@@ -86,10 +111,12 @@ impl TextField {
         self.visibility == Visibility::Secret
     }
     pub(crate) fn reset(&mut self, value: String, cx: &mut Context<Self>) {
-        self.buffer = Buffer::new(value, self.buffer.multiline);
+        self.buffer.reset(value);
         self.layout.clear();
         self.glide = crate::scroll::Glide::default();
         self.scroll = Point::default();
+        self.limit = Point::default();
+        self.dragging = false;
         self.follow = true;
         cx.notify();
     }
@@ -125,7 +152,13 @@ impl TextField {
         cx.notify();
     }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.buffer.mark.is_some() || event.keystroke.modifiers.alt {
+        if self.buffer.mark.is_some() {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if event.keystroke.modifiers.alt {
             return;
         }
         let k = &event.keystroke;
@@ -151,14 +184,14 @@ impl TextField {
                     b.replace(None, &text, false, None);
                 }
             }
-            "enter" if b.multiline => {
+            "enter" if b.kind.multiline() => {
                 b.newline();
             }
-            "tab" if b.multiline => {
+            "tab" if b.kind == EditorKind::Yaml => {
                 b.indent(extend);
             }
-            "up" | "down" if b.multiline => b.vertical(k.key == "down", extend),
-            "z" | "y" if ctrl && b.multiline => {
+            "up" | "down" if b.kind.multiline() => b.vertical(k.key == "down", extend),
+            "z" | "y" if ctrl && b.kind.multiline() => {
                 b.undo(k.key == "y" || extend);
             }
             "home" if !ctrl => b.select(b.span(b.line(b.head)).start, extend),
@@ -185,7 +218,7 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.follow || self.dragging {
             self.glide = crate::scroll::Glide::default();
-        } else if self.buffer.multiline {
+        } else if self.buffer.kind.multiline() {
             let mut frame = crate::motion::Frame::new(cx.reduce_motion() || !window.is_visible());
             self.glide.advance(&mut self.scroll, self.limit, &mut frame);
             frame.schedule(window);
@@ -201,10 +234,14 @@ impl Render for TextField {
         }
         div()
             .id("editor")
-            .key_context(if self.buffer.multiline {
-                "Yaml"
+            .key_context(if self.buffer.mark.is_some() {
+                "Composing"
             } else {
-                "Input"
+                match self.buffer.kind {
+                    EditorKind::SingleLine => "Input",
+                    EditorKind::Yaml => "Yaml",
+                    EditorKind::ShareLinks => "ShareLinks",
+                }
             })
             .relative()
             .track_focus(&focus)
@@ -214,7 +251,7 @@ impl Render for TextField {
             .items_center()
             .w_full()
             .when_else(
-                self.buffer.multiline,
+                self.buffer.kind.multiline(),
                 |el| el.h_full().py(px(12.)).on_scroll(cx.listener(Self::wheel)),
                 |el| el.h(px(32.)),
             )
@@ -271,9 +308,11 @@ impl Render for TextField {
                     },
                 )
                 .w_full()
-                .when_else(self.buffer.multiline, gpui::Styled::h_full, |el| {
-                    el.h(px(20.))
-                }),
+                .when_else(
+                    self.buffer.kind.multiline(),
+                    gpui::Styled::h_full,
+                    |el| el.h(px(20.)),
+                ),
             )
     }
 }

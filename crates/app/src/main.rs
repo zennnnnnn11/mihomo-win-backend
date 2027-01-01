@@ -55,7 +55,10 @@ fn keyboard(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke;
         if key.key == "tab"
-            && !event.context_stack.iter().any(|ctx| ctx.contains("Yaml"))
+            && !event
+                .context_stack
+                .iter()
+                .any(|ctx| ctx.contains("Yaml") || ctx.contains("Composing"))
             && !key.modifiers.control
             && !key.modifiers.alt
             && !key.modifiers.platform

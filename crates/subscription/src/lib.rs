@@ -12,7 +12,9 @@ mod headers;
 mod schedule;
 mod url;
 
-pub use decode::{DecodedSubscription, SourceKind, decode_subscription};
+pub use decode::{
+    DecodedShareLinks, DecodedSubscription, SourceKind, decode_share_links, decode_subscription,
+};
 pub use fetch::{
     FetchOptions, FetchedSubscription, ProxyEndpoints, ProxyStrategy, ReqwestTransport, Transport,
     TransportRequest, TransportResponse, TransportRoute, fetch_with_fallback,
@@ -47,6 +49,12 @@ pub enum SubscriptionError {
     InvalidEncoding,
     #[error("received HTML instead of a subscription")]
     HtmlResponse,
+    #[error("expected proxy links, received a subscription URL")]
+    SubscriptionUrl,
+    #[error("expected proxy links, received a YAML profile")]
+    YamlInput,
+    #[error("invalid profile display name")]
+    InvalidDisplayName,
     #[error("subscription has no usable nodes")]
     EmptyNodes,
     #[error("invalid or prohibited subscription profile")]

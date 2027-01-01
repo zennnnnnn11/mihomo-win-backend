@@ -7,12 +7,12 @@ use crate::{
     desktop::Desktop,
     model::{Action, Page, Setting},
     shell::Meridian,
-    workspace::{Strip, Task},
+    workspace::{ImportSource, Strip, Task},
 };
 use drawers::{review_assets, review_profiles, search_input};
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, MouseDownEvent, MouseUpEvent, PlatformInput, Window,
-    WindowHandle, point, px, size,
+    AnyWindowHandle, App, AsyncApp, MouseDownEvent, MouseUpEvent, PlatformInput, VisualTestContext,
+    Window, WindowHandle, point, px, size,
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
@@ -23,7 +23,7 @@ impl gpui::Global for Appearance {}
 #[test]
 fn visible_unfocused_window_keeps_telemetry() -> Result<(), Box<dyn std::error::Error>> {
     use crate::bridge::{Stream, TelemetryScope};
-    use gpui::{TestAppContext, VisualTestContext, WindowVisibility};
+    use gpui::{TestAppContext, WindowVisibility};
 
     let (bridge, connection) = BackendBridge::start(crate::Options {
         preview: true,
@@ -67,6 +67,254 @@ fn visible_unfocused_window_keeps_telemetry() -> Result<(), Box<dyn std::error::
     })?;
     cx.update(|window, _| window.remove_window());
     assert_eq!(client.current_scope(), TelemetryScope::default());
+    app.quit();
+    bridge.shutdown()?;
+    Ok(())
+}
+
+fn check_import_sources(
+    cx: &mut VisualTestContext,
+    visible: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tree = cx
+        .update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json()
+        })
+        .ok_or("missing drawer accessibility tree")?;
+    let tree: serde_json::Value = serde_json::from_str(&tree)?;
+    let nodes = tree["nodes"].as_object().ok_or("missing drawer controls")?;
+    for &label in Strip::ImportSource.options().0 {
+        let present = nodes
+            .values()
+            .any(|node| node["aria"]["role"] == "RadioButton" && node["aria"]["label"] == label);
+        assert_eq!(present, visible, "{label}");
+    }
+    Ok(())
+}
+
+fn check_import_drafts(
+    handle: WindowHandle<Meridian>,
+    cx: &mut VisualTestContext,
+) -> Result<(), Box<dyn std::error::Error>> {
+    handle.update(cx, |view, w, cx| {
+        let f = &view.fields;
+        assert_eq!(
+            view.model.desk.creation_source(),
+            Some(ImportSource::Remote)
+        );
+        assert!(f.url.read(cx).focus.is_focused(w));
+        for (field, text) in [
+            (&f.url, "https://sub.example/feed"),
+            (&f.display, "Remote"),
+            (&f.slug, "remote"),
+            (&f.interval, "1"),
+        ] {
+            field.update(cx, |e, cx| e.reset(text.into(), cx));
+        }
+        let form = view.scroll.form.handle();
+        assert!(form.max_offset().y > px(0.));
+        form.set_offset(point(px(0.), px(-40.)));
+    })?;
+    // Center of the second source segment in the compact test window.
+    cx.update(|w, cx| click(w, cx, 424., 136.));
+    handle.update(cx, |view, w, cx| {
+        let form = view.scroll.form.handle();
+        assert_eq!(form.offset().y, px(0.));
+        assert_eq!(view.model.desk.creation_source(), Some(ImportSource::Links));
+        assert!(view.fields.links.read(cx).focus.is_focused(w));
+        for (field, text) in [
+            (&view.fields.links, "https://west.example:8443#West"),
+            (&view.fields.links_display, "Local"),
+            (&view.fields.links_slug, "local"),
+        ] {
+            field.update(cx, |e, cx| e.reset(text.into(), cx));
+        }
+        view.activate(Action::Desk(Task::Strip(Strip::ImportSource, 0)), w, cx);
+        let f = &view.fields;
+        assert!(f.url.read(cx).focus.is_focused(w));
+        assert_eq!(f.url.read(cx).text(), "https://sub.example/feed");
+        assert_eq!(f.display.read(cx).text(), "Remote");
+        assert_eq!(f.slug.read(cx).text(), "remote");
+        assert_eq!(f.interval.read(cx).text(), "1");
+        view.activate(Action::Desk(Task::Submit), w, cx);
+        assert!(view.model.desk.error.is_some_and(|e| e.contains("15")));
+        assert!(view.model.pending.is_none());
+        view.activate(Action::Desk(Task::Strip(Strip::ImportSource, 1)), w, cx);
+        let f = &view.fields;
+        assert!(view.model.desk.error.is_none());
+        assert!(f.links.read(cx).focus.is_focused(w));
+        assert_eq!(f.links.read(cx).text(), "https://west.example:8443#West");
+        assert_eq!(f.links_display.read(cx).text(), "Local");
+        assert_eq!(f.links_slug.read(cx).text(), "local");
+        f.links_display
+            .update(cx, |e, cx| e.reset(String::new(), cx));
+    })?;
+    Ok(())
+}
+
+fn submit_paste(
+    handle: WindowHandle<Meridian>,
+    cx: &mut VisualTestContext,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::bridge::Event>,
+    text: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::bridge::Event;
+    cx.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+    });
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
+    handle.update(cx, |view, w, cx| {
+        assert_eq!(view.fields.links.read(cx).text(), text);
+        view.activate(Action::Desk(Task::Submit), w, cx);
+        assert_eq!(view.model.pending, Some(Action::Desk(Task::Submit)));
+    })?;
+    let snapshot = events.blocking_recv().ok_or("missing preview snapshot")?;
+    assert!(matches!(snapshot, Event::Snapshot(_)));
+    let done = events.blocking_recv().ok_or("missing import result")?;
+    assert!(matches!(done, Event::Done(_)));
+    handle.update(cx, |view, w, cx| {
+        view.event(snapshot, w, cx);
+        view.event(done, w, cx);
+        assert!(view.model.pending.is_none());
+    })?;
+    Ok(())
+}
+
+fn check_profile_edits(
+    handle: WindowHandle<Meridian>,
+    cx: &mut VisualTestContext,
+    local: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (index, remote) in [(0, true), (local, false)] {
+        handle.update(cx, |view, w, cx| {
+            // Seed dormant fields without closing another drawer first.
+            assert!(!view.model.drawer());
+            let f = &view.fields;
+            for field in [&f.slug, &f.links, &f.links_display, &f.links_slug] {
+                field.update(cx, |e, cx| e.reset("stale".into(), cx));
+            }
+            view.activate(Action::Desk(Task::Edit(index)), w, cx);
+            view.activate(Action::Desk(Task::Strip(Strip::ImportSource, 1)), w, cx);
+            let p = &view.model.snapshot.library[index];
+            assert_eq!(p.remote.is_some(), remote);
+            assert_eq!(view.model.desk.edit.as_ref(), Some(&p.name));
+            assert_eq!(view.model.desk.creation_source(), None);
+            assert_eq!(view.model.desk.import_source, ImportSource::Remote);
+            let f = &view.fields;
+            assert!(f.display.read(cx).focus.is_focused(w));
+            assert_eq!(f.display.read(cx).text(), p.display);
+            for field in [&f.slug, &f.links, &f.links_display, &f.links_slug] {
+                assert_eq!(field.read(cx).text(), "");
+            }
+        })?;
+        check_import_sources(cx, false)?;
+        cx.simulate_keystrokes("escape");
+    }
+    Ok(())
+}
+
+#[test]
+fn import_drawer_isolates_share_links() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{desktop::Resume, model::Key, motion::Frame};
+    let (bridge, connection) = BackendBridge::start(crate::Options {
+        preview: true,
+        ..Default::default()
+    })?;
+    let mut events = connection.events;
+    let initial = events.blocking_recv().ok_or("missing preview library")?;
+    let mut app = gpui::TestAppContext::single();
+    // Render the keyboard and accessibility trees on GPUI's in-memory platform.
+    let handle = app.open_window(size(px(760.), px(550.)), |w, cx| {
+        Meridian::new(
+            connection.client,
+            connection.metrics,
+            Resume::default(),
+            true,
+            w,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(handle.into(), &app);
+    cx.update(|w, _| w.activate_window());
+    cx.simulate_accessibility_activation();
+    let count = handle.update(&mut cx, |view, w, cx| {
+        view.event(initial, w, cx);
+        view.model.appearance.motion = false;
+        view.activate(Action::Navigate(Page::Profiles), w, cx);
+        view.activate(Action::Desk(Task::Import), w, cx);
+        view.model.snapshot.library.len()
+    })?;
+    check_import_sources(&mut cx, true)?;
+    check_import_drafts(handle, &mut cx)?;
+    let subscription = "https://sub.example:8443/api/v1/subscribe";
+    submit_paste(handle, &mut cx, &mut events, subscription)?;
+    cx.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        click(w, cx, 424., 136.);
+    });
+    handle.update(&mut cx, |view, w, cx| {
+        assert!(view.model.drawer());
+        assert_eq!(view.model.snapshot.library.len(), count);
+        assert!(
+            view.model
+                .desk
+                .error
+                .is_some_and(|e| e.contains("远程订阅"))
+        );
+        assert_eq!(view.fields.links.read(cx).text(), subscription);
+        assert!(view.fields.links.read(cx).focus.is_focused(w));
+    })?;
+    let links = Action::Desk(Task::Strip(Strip::ImportSource, 1));
+    for (text, title, index) in [
+        ("https://west.example:8443#West", "West", count),
+        // Base64 of https://east.example:8443#East
+        (
+            "aHR0cHM6Ly9lYXN0LmV4YW1wbGU6ODQ0MyNFYXN0",
+            "East",
+            count + 1,
+        ),
+    ] {
+        submit_paste(handle, &mut cx, &mut events, text)?;
+        handle.update(&mut cx, |view, w, cx| {
+            assert!(!view.model.drawer());
+            assert_eq!(view.model.snapshot.library.len(), index + 1);
+            let p = &view.model.snapshot.library[index];
+            assert_eq!(p.display, title);
+            assert_eq!(p.mode, mihomo_backend::ProfileMode::ExtractNodes);
+            assert!(p.remote.is_none());
+            let f = &view.fields;
+            for field in [
+                &f.url,
+                &f.display,
+                &f.slug,
+                &f.interval,
+                &f.links,
+                &f.links_display,
+                &f.links_slug,
+            ] {
+                assert_eq!(field.read(cx).text(), "");
+            }
+            view.activate(Action::Desk(Task::Import), w, cx);
+            view.activate(links, w, cx);
+        })?;
+    }
+    let key = Key::Strip(Strip::ImportSource);
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    handle.update(&mut cx, |view, _, _| {
+        assert!((view.model.value(key) - 1.).abs() < f32::EPSILON);
+    })?;
+    cx.simulate_keystrokes("escape");
+    handle.update(&mut cx, |view, _, _| {
+        assert!(!view.model.drawer());
+        assert_eq!(view.model.snapshot.library.len(), count + 2);
+        assert_eq!(view.model.desk.import_source, ImportSource::Remote);
+        view.model.advance(&mut Frame::new(true));
+        assert!(view.model.value(key).abs() < f32::EPSILON);
+    })?;
+    check_profile_edits(handle, &mut cx, count)?;
+    cx.update(|w, _| w.remove_window());
     app.quit();
     bridge.shutdown()?;
     Ok(())

@@ -276,6 +276,66 @@ async fn base64_links_are_stored_as_runnable_yaml_with_trimmed_or_fallback_title
 }
 
 #[tokio::test]
+async fn pasted_nodes_are_local_extractable_and_reversible_without_a_download() -> TestResult {
+    use crate::ProfileMode::{ExtractNodes, Preserve};
+    let f = Fixture::new();
+    let panel = Panel::default();
+    let b = f.open().await.with_subscription_transport(panel.clone());
+    let links = STANDARD.encode("trojan://secret@one.example:443#PrivateNode");
+    let meta = b.import_share_links(&name(), None, links.as_bytes())?;
+    assert_eq!(meta.mode, ExtractNodes);
+    assert!(!meta.proxy_fragment);
+    assert_eq!(meta.display_name, "PrivateNode");
+    assert!(!format!("{meta:?}").contains("PrivateNode"));
+    assert!(b.profile_library()?[0].1.is_none());
+    assert_eq!(b.list_subscriptions()?, []);
+    assert!(b.settings()?.active_profile.is_none());
+    let raw = b.read_profile(&name())?;
+    let root = mihomo_config::parse_mapping(&raw)?;
+    assert_eq!(root["proxy-groups"][0]["name"], "Proxy");
+    assert!(!root.contains_key("mixed-port"));
+    let effective = mihomo_config::parse_mapping(b.compile_preview(&name())?.as_bytes())?;
+    assert_eq!(effective["proxy-groups"][0]["name"], "节点选择");
+    assert_eq!(effective["proxy-groups"][1]["name"], "自动测速");
+    assert!(matches!(
+        b.import_share_links(&name(), Some("Other"), links.as_bytes()),
+        Err(Error::ProfileExists)
+    ));
+    b.set_profile_mode(&name(), Preserve).await?;
+    assert_eq!(b.read_profile(&name())?, raw);
+    assert_eq!(
+        mihomo_config::parse_mapping(b.compile_preview(&name())?.as_bytes())?["rules"][7],
+        "MATCH,Proxy"
+    );
+    assert!(panel.take_calls()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paste_cannot_replace_or_detach_a_subscription() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::provider()]));
+    let other = f.open().await;
+    import(&b).await?;
+    let before = b.profile_library()?;
+    assert!(matches!(
+        other.import_share_links(&name(), None, b"socks://host:1080"),
+        Err(Error::ProfileExists)
+    ));
+    assert!(matches!(
+        other.import_share_links(&name(), None, URL.as_bytes()),
+        Err(Error::Subscription(SubscriptionError::SubscriptionUrl))
+    ));
+    assert_eq!(b.profile_library()?, before);
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    assert_eq!(b.due_subscriptions(u64::MAX)?, [name()]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_input_cannot_contact_provider_or_commit_a_patch() -> TestResult {
     let f = Fixture::new();
     let panel = Panel::new([Reply::provider()]);

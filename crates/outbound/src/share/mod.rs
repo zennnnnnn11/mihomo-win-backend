@@ -47,6 +47,13 @@ pub fn parse_link(link: &str) -> Option<OutboundNode> {
     parse_line(strip_bom(link).trim())?.next()
 }
 
+/// Decode one Base64 envelope so callers can inspect the contents before
+/// scanning for links. The returned text may contain credentials.
+#[must_use]
+pub fn decode_base64_subscription(input: &str) -> Option<String> {
+    decode_base64(strip_bom(input))
+}
+
 /// Parse plain or Base64-encoded link subscriptions in source order.
 /// Only try whole-subscription Base64 decoding if no plain lines were readable.
 /// Each line supports [all schemes accepted by `parse_link`](parse_link).
@@ -63,7 +70,7 @@ pub fn parse_subscription(subscription: &str) -> Vec<OutboundNode> {
     let text = strip_bom(subscription);
     let nodes = scan(text);
     if nodes.is_empty()
-        && let Some(decoded) = decode_base64(text)
+        && let Some(decoded) = decode_base64_subscription(text)
     {
         return scan(strip_bom(&decoded));
     }

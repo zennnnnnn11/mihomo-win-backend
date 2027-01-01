@@ -131,27 +131,43 @@ impl<B: WinInetBackend + Clone> Data<B> {
         let plan = machine::plan_delete(std::mem::take(&mut store.index), name);
         store.execute_void(plan)
     }
+}
 
-    pub(crate) fn import_local(
-        &self,
+impl<B: WinInetBackend + Clone> Store<'_, B> {
+    pub(crate) fn create_local(
+        self,
         name: &ConfigName,
         display: &str,
         raw: &[u8],
         mode: ProfileMode,
     ) -> Result<ProfileMetadata> {
-        let mut store = self.subscriptions()?;
+        // Keep the subscription writer lock from this check through commit.
+        // A concurrent creator must never turn a paste into a replacement.
+        if self.index.records.contains_key(name.as_str())
+            || self.data.profiles.metadata(name)?.is_some()
+        {
+            return Err(Error::ProfileExists);
+        }
+        self.import_local(name, display, raw, mode)
+    }
+
+    pub(crate) fn import_local(
+        mut self,
+        name: &ConfigName,
+        display: &str,
+        raw: &[u8],
+        mode: ProfileMode,
+    ) -> Result<ProfileMetadata> {
         let plan = machine::plan_import_local(
-            std::mem::take(&mut store.index),
+            std::mem::take(&mut self.index),
             name,
             display,
             mihomo_config::digest(raw),
             mode,
         );
-        store.execute_profile(plan, Some(raw))
+        self.execute_profile(plan, Some(raw))
     }
-}
 
-impl<B: WinInetBackend + Clone> Store<'_, B> {
     pub(super) fn library(mut self) -> Result<Vec<(ProfileMetadata, Option<SubscriptionSummary>)>> {
         Ok(self
             .data

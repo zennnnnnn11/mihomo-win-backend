@@ -1,4 +1,4 @@
-use super::{Buffer, TextField};
+use super::{Buffer, EditorKind, TextField};
 use crate::{theme::Palette, typography};
 use gpui::{
     Bounds, ContentMask, Context, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill,
@@ -132,7 +132,9 @@ impl TextField {
                     if event.pressed_button == Some(gpui::MouseButton::Left) {
                         let p = event.position;
                         this.buffer.select(this.hit(p), true);
-                        if this.buffer.multiline && (p.y < bounds.top() || p.y > bounds.bottom()) {
+                        if this.buffer.kind.multiline()
+                            && (p.y < bounds.top() || p.y > bounds.bottom())
+                        {
                             this.buffer.vertical(p.y > bounds.bottom(), true);
                         }
                         this.follow = true;
@@ -159,7 +161,7 @@ impl TextField {
         }
         let focus = self.focus.is_focused(w);
         let b = &self.buffer;
-        let mono = b.multiline;
+        let numbered = b.kind == EditorKind::Yaml;
         let count = b.lines.len().max(1);
         let current = b.line(b.head);
         if focus && self.follow {
@@ -174,8 +176,9 @@ impl TextField {
         let top = bounds.top() - self.scroll.y;
         let first = usize::from(self.scroll.y / HEIGHT).min(count);
         let last = usize::from(((self.scroll.y + bounds.size.height) / HEIGHT).ceil()).min(count);
-        let gutter = if mono { px(58.) } else { px(0.) };
+        let gutter = if numbered { px(58.) } else { px(0.) };
         let empty = b.text.is_empty();
+        let mono = numbered || (b.kind == EditorKind::ShareLinks && !empty);
         let masked = self.is_secret() && !empty;
         let make_line = |i: usize| {
             let range = b.span(i);
@@ -190,7 +193,7 @@ impl TextField {
             };
             Line {
                 index: i,
-                number: mono.then(|| shape(w, self.colors, &(i + 1).to_string(), true, true)),
+                number: numbered.then(|| shape(w, self.colors, &(i + 1).to_string(), true, true)),
                 origin: Point::default(),
                 shaped: shape(w, self.colors, text, mono, empty),
                 range,
@@ -212,7 +215,7 @@ impl TextField {
             line.origin = point(bounds.left() + gutter, top + y(line.index));
             width = width.max(line.shaped.width);
         }
-        if mono {
+        if numbered {
             w.with_content_mask(Some(ContentMask { bounds }), |w| {
                 for l in &self.layout {
                     let Some(n) = &l.number else { continue };

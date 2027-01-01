@@ -105,13 +105,18 @@ pub(crate) struct Profile {
     pub(crate) mode: mihomo_backend::ProfileMode,
     pub(crate) remote: Option<Remote>,
 }
-// No Debug implementation: import URLs and overrides may contain credentials.
+// No Debug implementation: URLs, pasted nodes and overrides may contain credentials.
 pub(crate) enum ProfileOp {
     Import {
         name: ConfigName,
         display: String,
         url: String,
         options: SubscriptionImportOptions,
+    },
+    ShareLinks {
+        name: ConfigName,
+        display: Option<String>,
+        text: String,
     },
     Local(PathBuf),
     Refresh(ConfigName),
@@ -127,6 +132,29 @@ pub(crate) enum ProfileOp {
     Delete(ConfigName),
     Override(Option<String>),
 }
+
+pub(super) fn link_error(error: mihomo_backend::SubscriptionError) -> &'static str {
+    use mihomo_backend::SubscriptionError as Error;
+    match error {
+        Error::SubscriptionUrl => "这看起来是远程订阅链接，请切换到「远程订阅」导入",
+        Error::YamlInput => "请使用「导入本地 YAML」导入配置文件",
+        Error::HtmlResponse => "内容为网页，请粘贴节点链接",
+        Error::TooLarge => "节点内容或生成的配置超过 8 MiB，请减少节点数量",
+        Error::InvalidDisplayName => "请使用名称，不要在此输入链接",
+        Error::InvalidProfile => "节点配置未通过检查，请检查链接内容",
+        Error::InvalidUrl
+        | Error::InvalidHeader
+        | Error::InvalidTimeout
+        | Error::InvalidProxy
+        | Error::Transport
+        | Error::HttpStatus(_)
+        | Error::InvalidRedirect
+        | Error::RedirectLimit
+        | Error::InvalidEncoding
+        | Error::EmptyNodes => "未识别到有效节点，请检查链接或 Base64 内容",
+    }
+}
+
 pub(crate) fn slug(
     input: &str,
     display: &str,

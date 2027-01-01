@@ -2,9 +2,30 @@ use crate::{
     components::{ActionButton as Button, SegmentedControl, ToggleSwitch, Ui, column, row},
     model::{Action, Key},
     typography::label,
-    workspace::{Strip, Task},
+    workspace::{Desk, ImportSource, Strip, Task},
 };
 use gpui::{Div, Role, div, prelude::*, px};
+
+struct Presentation {
+    source: Option<ImportSource>,
+    remote: bool,
+    submit: &'static str,
+}
+
+fn presentation(desk: &Desk, editing_remote: bool) -> Presentation {
+    let source = desk.creation_source();
+    let (remote, submit) = match source {
+        Some(ImportSource::Remote) => (true, "导入订阅"),
+        Some(ImportSource::Links) => (false, "导入节点"),
+        None => (editing_remote, "保存更改"),
+    };
+    Presentation {
+        source,
+        remote,
+        submit,
+    }
+}
+
 fn switch(ui: &Ui<'_, '_>, title: &'static str, t: Task, key: Key, on: bool) -> Div {
     row()
         .justify_between()
@@ -23,7 +44,30 @@ fn switch(ui: &Ui<'_, '_>, title: &'static str, t: Task, key: Key, on: bool) -> 
                 )),
         )
 }
-fn form_body(ui: &Ui<'_, '_>, edit: bool, remote: bool) -> gpui::Stateful<Div> {
+fn links_input(ui: &Ui<'_, '_>) -> Div {
+    let f = ui.fields;
+    column()
+        .flex_none()
+        .gap(px(6.))
+        .child(
+            row().justify_between().child(label("链接内容")).child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(ui.colors.secondary)
+                    .child("明文显示 · 支持多行或 Base64"),
+            ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex_none()
+                .min_w_0()
+                .h(ui.fit(186., 106.))
+                .child(f.links.clone()),
+        )
+}
+
+fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
     let d = &ui.model.desk;
     let f = ui.fields;
     let mut body = column()
@@ -39,11 +83,17 @@ fn form_body(ui: &Ui<'_, '_>, edit: bool, remote: bool) -> gpui::Stateful<Div> {
             .child(label(title))
             .child(field.clone())
     };
-    if !edit {
+    if form.source == Some(ImportSource::Links) {
+        return body
+            .child(links_input(ui))
+            .child(input("显示名称", &f.links_display))
+            .child(input("配置标识", &f.links_slug));
+    }
+    if form.source.is_some() {
         body = body.child(input("订阅链接", &f.url));
     }
     body = body.child(input("显示名称", &f.display));
-    if !edit {
+    if form.source.is_some() {
         body = body.child(input("配置标识", &f.slug));
     }
     body = body.child(crate::components::divider(ui)).child(
@@ -70,7 +120,7 @@ fn form_body(ui: &Ui<'_, '_>, edit: bool, remote: bool) -> gpui::Stateful<Div> {
                     }),
             ),
     );
-    if remote {
+    if form.remote {
         body = body
             .child(crate::components::divider(ui))
             .child(
@@ -115,30 +165,43 @@ fn form_body(ui: &Ui<'_, '_>, edit: bool, remote: bool) -> gpui::Stateful<Div> {
 }
 pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let d = &ui.model.desk;
-    let edit = d.edit.is_some();
-    let remote = !edit
-        || ui
-            .model
+    let editing_remote = d.edit.as_ref().is_some_and(|name| {
+        ui.model
             .snapshot
             .library
             .iter()
-            .any(|p| Some(&p.name) == d.edit.as_ref() && p.remote.is_some());
-    let body = form_body(ui, edit, remote);
+            .any(|p| &p.name == name && p.remote.is_some())
+    });
+    let form = presentation(d, editing_remote);
+    let error = if form.source == Some(ImportSource::Links) {
+        ui.fields.links.read(ui.cx).limit_error().or(d.error)
+    } else {
+        d.error
+    };
     super::panel(
         ui,
         478.,
-        if edit {
+        if form.source.is_none() {
             "编辑配置"
         } else {
             "从链接导入"
         },
     )
-    .child(body)
-    .when_some(d.error, |el, msg| {
+    .when(form.source.is_some(), |el| {
+        el.child(
+            row()
+                .flex_none()
+                .child(SegmentedControl::strip(ui, Strip::ImportSource)),
+        )
+    })
+    .child(form_body(ui, &form))
+    .when_some(error, |el, msg| {
         el.child(
             div()
+                .flex_none()
                 .text_color(ui.colors.critical)
                 .text_size(px(12.))
+                .line_height(px(16.))
                 .child(msg),
         )
     })
@@ -146,10 +209,36 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         super::footer(ui)
             .justify_end()
             .child(Button::Secondary.render(ui, "取消", Action::Drawer(false)))
-            .child(Button::Primary.render(
-                ui,
-                if edit { "保存更改" } else { "导入订阅" },
-                Action::Desk(Task::Submit),
-            )),
+            .child(Button::Primary.render(ui, form.submit, Action::Desk(Task::Submit))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_source_presentation_is_creation_only() {
+        for import_source in [ImportSource::Remote, ImportSource::Links] {
+            for editing in [false, true] {
+                for remote in [false, true] {
+                    let desk = Desk {
+                        import_source,
+                        edit: editing.then(|| "work.yaml".parse().unwrap()),
+                        ..Desk::default()
+                    };
+                    let form = presentation(&desk, remote);
+                    assert_eq!(form.source, (!editing).then_some(import_source));
+                    let expected = if editing {
+                        (remote, "保存更改")
+                    } else if import_source == ImportSource::Links {
+                        (false, "导入节点")
+                    } else {
+                        (true, "导入订阅")
+                    };
+                    assert_eq!((form.remote, form.submit), expected);
+                }
+            }
+        }
+    }
 }

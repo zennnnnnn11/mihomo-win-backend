@@ -70,6 +70,8 @@ pub enum Error {
     PublicationPending(#[source] Box<Self>),
     #[error("profile changed during preview")]
     StaleProfile,
+    #[error("profile identifier already in use")]
+    ProfileExists,
     #[error(transparent)]
     Subscription(#[from] SubscriptionError),
     #[error("subscription not found")]

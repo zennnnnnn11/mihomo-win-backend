@@ -202,7 +202,28 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         bytes: &[u8],
         mode: ProfileMode,
     ) -> Result<ProfileMetadata> {
-        self.data.import_local(name, display, bytes, mode)
+        self.data
+            .subscriptions()?
+            .import_local(name, display, bytes, mode)
+    }
+
+    /// Create a local profile from pasted links without downloading or activating it.
+    /// # Errors
+    /// Rejects invalid links, unusable nodes, occupied identifiers and storage failures.
+    pub fn import_share_links(
+        &self,
+        name: &ConfigName,
+        display_name: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ProfileMetadata> {
+        let links = mihomo_subscription::decode_share_links(bytes, &self.settings()?.runtime)?;
+        let display = links.display_name(display_name, name)?;
+        self.data.subscriptions()?.create_local(
+            name,
+            &display,
+            &links.yaml,
+            ProfileMode::ExtractNodes,
+        )
     }
 
     /// # Errors

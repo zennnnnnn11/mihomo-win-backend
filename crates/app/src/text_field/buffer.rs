@@ -1,4 +1,5 @@
 //! Byte offsets internally. GPUI's platform boundary always counts UTF-16 units.
+use super::EditorKind;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -7,7 +8,8 @@ pub(super) struct Buffer {
     pub(super) text: String,
     pub(super) anchor: usize,
     pub(super) head: usize,
-    pub(super) multiline: bool,
+    pub(super) kind: EditorKind,
+    pub(super) oversized: bool,
     pub(super) lines: Vec<usize>,
     history: History,
     preedit: Option<Change>,
@@ -54,23 +56,27 @@ fn offset(text: &str, units: usize) -> (usize, usize) {
     (text.len(), n)
 }
 impl Buffer {
-    pub(super) fn new(text: String, multiline: bool) -> Self {
+    pub(super) fn new(text: String, kind: EditorKind) -> Self {
         let mut buffer = Self {
             text,
-            multiline,
+            kind,
             ..Default::default()
         };
         buffer.reindex();
         buffer
     }
+    pub(super) fn reset(&mut self, text: String) {
+        *self = Self::new(text, self.kind);
+    }
     fn changed(&mut self) {
+        self.oversized = false;
         self.revision = self.revision.wrapping_add(1);
         self.reindex();
     }
 
     pub(super) fn reindex(&mut self) {
         self.preferred = None;
-        if self.multiline {
+        if self.kind.multiline() {
             self.lines.clear();
             self.lines.push(0);
             self.lines
@@ -105,6 +111,10 @@ impl Buffer {
         self.preferred = Some(c);
     }
     pub(super) fn newline(&mut self) {
+        if self.kind == EditorKind::ShareLinks {
+            self.replace(None, "\n", false, None);
+            return;
+        }
         let pos = self.selection().start;
         let prefix = &self.text[self.span(self.line(pos)).start..pos];
         let spaces = prefix.bytes().take_while(|v| *v == b' ').count()
@@ -215,7 +225,19 @@ impl Buffer {
             .map(|r| self.bytes(r))
             .or_else(|| self.mark.clone())
             .unwrap_or_else(|| self.selection());
-        let value = if self.multiline {
+        // Reject the whole replacement before allocating history or reindexing.
+        // An IME update replaces its mark, just as a paste replaces a selection.
+        if self.kind == EditorKind::ShareLinks {
+            let remaining =
+                mihomo_backend::MAX_CONFIG_BYTES.saturating_sub(self.text.len() - r.len());
+            self.oversized = text.len() > mihomo_backend::MAX_CONFIG_BYTES
+                || (text.len() > remaining
+                    && text.len() - text.matches("\r\n").count() > remaining);
+            if self.oversized {
+                return;
+            }
+        }
+        let value = if self.kind.multiline() {
             text.replace("\r\n", "\n").replace('\r', "\n")
         } else {
             text.replace(['\n', '\r', '\t'], " ")
@@ -230,7 +252,7 @@ impl Buffer {
             && change.old != change.new
         {
             self.dirty = true;
-            if self.multiline {
+            if self.kind.multiline() {
                 self.history.record(change);
             }
         }
@@ -374,7 +396,7 @@ mod tests {
     }
     #[test]
     fn no_ops_and_canceled_preedit_preserve_redo_and_sync() {
-        let mut b = Buffer::new("abc".into(), true);
+        let mut b = Buffer::new("abc".into(), EditorKind::Yaml);
         b.undo(false);
         b.undo(true);
         b.indent(true);
@@ -396,7 +418,7 @@ mod tests {
     }
     #[test]
     fn undo_delete_restores_a_caret_and_not_a_synthetic_selection() {
-        let mut b = Buffer::new("a😀b".into(), true);
+        let mut b = Buffer::new("a😀b".into(), EditorKind::Yaml);
         b.select(5, false);
         b.delete(false, false);
         assert_eq!(b.text, "ab");
@@ -406,7 +428,7 @@ mod tests {
     }
     #[test]
     fn unmark_commits_once_and_keeps_utf16_offsets_aligned() {
-        let mut b = Buffer::new("😀".into(), true);
+        let mut b = Buffer::new("😀".into(), EditorKind::Yaml);
         assert_eq!(b.bytes(1..2), 4..4);
         b.replace(Some(2..2), "n", true, None);
         b.replace(None, "你", true, None);
@@ -417,9 +439,48 @@ mod tests {
         assert!(b.history.undo.is_empty());
     }
     #[test]
+    fn share_links_normalize_pasted_lines_and_never_auto_indent() {
+        let mut b = Buffer::new(String::new(), EditorKind::ShareLinks);
+        b.replace(None, "  https://one.example:443#代理:", false, None);
+        b.newline();
+        assert_eq!(b.text, "  https://one.example:443#代理:\n");
+        b.replace(None, "a\r\nb\rc\nd", false, None);
+        assert_eq!(b.text, "  https://one.example:443#代理:\na\nb\nc\nd");
+        assert_eq!(b.line(b.head), 4);
+        assert_eq!(&b.text[b.span(1)], "a");
+    }
+
+    #[test]
+    fn share_links_reject_oversized_replacement_and_reset_all_history() {
+        let mut b = Buffer::new(String::new(), EditorKind::ShareLinks);
+        let draft = "https://one.example:443#代理";
+        b.replace(None, draft, false, None);
+        b.newline();
+        b.undo(false);
+        b.select(0, true);
+        let revision = b.revision;
+        let oversized = "x".repeat(mihomo_backend::MAX_CONFIG_BYTES + 1);
+        b.replace(None, &oversized, false, None);
+        assert!(b.oversized);
+        assert_eq!(b.text, draft);
+        assert_eq!(b.selection(), 0..draft.len());
+        assert_eq!(b.revision, revision);
+        assert_eq!((b.history.undo.len(), b.history.redo.len()), (1, 1));
+
+        b.reset(String::new());
+        assert!(!b.oversized && !b.dirty);
+        assert!(b.history.undo.is_empty() && b.history.redo.is_empty());
+        assert_eq!(b.history.bytes, 0);
+        assert_eq!(b.lines, [0]);
+        b.undo(false);
+        b.undo(true);
+        assert_eq!(b.text, "");
+    }
+
+    #[test]
     fn multiline_auto_indent_tab_vertical_and_undo_redo() {
         let mut b = Buffer {
-            multiline: true,
+            kind: EditorKind::Yaml,
             ..Default::default()
         };
         b.reindex();

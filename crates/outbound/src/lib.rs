@@ -45,7 +45,7 @@ mod tests;
 
 pub use models::*;
 pub use serialization::{OutboundError, to_json, to_proxies_json, to_proxies_yaml};
-pub use share::{parse_link, parse_subscription};
+pub use share::{decode_base64_subscription, parse_link, parse_subscription};
 
 impl SsNode {
     /// Set both the plugin selector and its matching options.
