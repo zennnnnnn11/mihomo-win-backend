@@ -41,7 +41,7 @@ This contract covers the Windows 11 desktop client, CLI and backend for mihomo v
 - Provide Overview, Proxies, Profiles, Rules, Activity and Preferences. Keep advanced configuration and DNS inspection in dismissible drawers. Support keyboard navigation, Windows IME input, reduced motion and system font fallback.
 - Stream telemetry only for Overview or the selected, unpaused Activity tab while the window is visible (shown and not minimized) and the core is running and connected. Keep streams open across keyboard focus changes. Bound retained history and virtualize large lists. Label Kernel Logs with the time offset used for the newest matching entry.
 - Stop requesting animation frames at rest. Poll active asset progress only while Preferences is visible.
-- With a working tray, release the window and graphics session on close. Keep the backend monitor and session recovery alive. Explicit tray exit leaves the service-managed core running. Preview must bypass live backend discovery, persisted settings, election and tray registration.
+- With a working tray, release the window and graphics session on close. Keep the backend monitor and session recovery alive. Offer **仅退出应用** to leave the core running and **停止内核并退出** to exit only after a confirmed core stop. On stop failure, show the error and allow retry. Both actions leave the Windows service running. Preview must bypass live backend discovery, persisted settings, election and tray registration.
 
 ## Engineering and verification
 

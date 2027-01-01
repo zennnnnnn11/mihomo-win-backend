@@ -403,10 +403,19 @@ pub(crate) enum Event {
     Saved(Outcome),
     Warning(&'static str),
 }
+
+// Exit is ordered behind accepted writes. A stop has its own acknowledgement:
+// an earlier foreground command's Done event must never authorize exit.
+enum Request {
+    Run(Command),
+    Exit,
+    StopAndExit(tokio::sync::oneshot::Sender<Result<(), &'static str>>),
+}
+
 struct Session {
     inspect: watch::Receiver<bool>,
     events: mpsc::UnboundedSender<Event>,
-    requests: mpsc::UnboundedReceiver<Option<Command>>,
+    requests: mpsc::UnboundedReceiver<Request>,
     running: watch::Sender<bool>,
     samples: watch::Sender<Metrics>,
 }
@@ -463,7 +472,7 @@ pub(super) fn revised_rules(
 #[derive(Clone)]
 pub(crate) struct Client {
     accepting: watch::Sender<bool>,
-    requests: mpsc::UnboundedSender<Option<Command>>,
+    requests: mpsc::UnboundedSender<Request>,
     scope: watch::Sender<TelemetryScope>,
     inspect: watch::Sender<bool>,
     samples: watch::Sender<Metrics>,
@@ -489,14 +498,28 @@ impl Client {
         self.samples.send_modify(|data| data.logs = Arc::default());
     }
     pub(crate) fn send(&self, command: Command) -> bool {
-        *self.accepting.borrow() && self.requests.send(Some(command)).is_ok()
+        *self.accepting.borrow() && self.requests.send(Request::Run(command)).is_ok()
+    }
+    pub(crate) async fn stop_and_exit(&self) -> Result<(), &'static str> {
+        if !self.accepting.send_replace(false) {
+            return Err("正在退出应用");
+        }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.requests
+            .send(Request::StopAndExit(reply))
+            .map_err(|_| "后台连接已关闭，无法确认内核停止")?;
+        let outcome = result.await.map_err(|_| "未能确认内核停止")?;
+        if outcome.is_err() {
+            self.accepting.send_replace(true);
+        }
+        outcome
     }
     pub(crate) fn close(&self) {
         // All producers run on the GPUI foreground thread. The marker follows
         // every accepted command and survives retained views and file dialogs.
         if self.accepting.send_replace(false) {
             self.suspend();
-            let _ = self.requests.send(None);
+            let _ = self.requests.send(Request::Exit);
         }
     }
     pub(crate) fn scope(&self, scope: TelemetryScope) {

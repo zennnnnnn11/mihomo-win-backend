@@ -1,7 +1,8 @@
 //! The request loop owns both deadlines. Neither clock has a producer task
 //! that can queue stale work while a foreground command is in progress.
 use super::{
-    Background, Command, CommandError, CommandResult, Event, Session, Snapshot, UpdateProgress,
+    Background, Command, CommandError, CommandResult, Event, Request, Session, Snapshot,
+    UpdateProgress,
 };
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -160,10 +161,21 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
         });
         let (command, poll) = tokio::select! {
             biased;
-            request = session.requests.recv() => {
-                let Some(Some(command)) = request else { break };
-                (command, false)
-            }
+            request = session.requests.recv() => match request {
+                Some(Request::Run(command)) => (command, false),
+                Some(Request::Exit) | None => break,
+                Some(Request::StopAndExit(reply)) => {
+                    session.running(false);
+                    tokio::task::yield_now().await;
+                    let result = service.execute(Command::StopCore).await
+                        .map(|_| ()).map_err(CommandError::message);
+                    if reply.send(result).is_err() || result.is_ok() {
+                        break;
+                    }
+                    updates = Updates::publish(service, session).await;
+                    continue;
+                }
+            },
             change = session.inspect.changed() => {
                 if change.is_err() { break; }
                 continue;

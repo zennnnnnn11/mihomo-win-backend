@@ -13,6 +13,7 @@ use tokio::time::advance;
 // the production request loop, without GPUI, filesystem, network or Win32.
 struct Fixture {
     preview: Preview,
+    stops: std::collections::VecDeque<CommandResult>,
     due: Option<u64>,
     refreshed: bool,
     waiting: bool,
@@ -41,6 +42,7 @@ impl Service for Fixture {
     }
     async fn execute(&mut self, command: Command) -> CommandResult {
         match command {
+            Command::StopCore => self.stops.pop_front().unwrap(),
             Command::RefreshDue if !self.waiting => {
                 self.waiting = true;
                 Ok("fetching")
@@ -71,14 +73,16 @@ impl Service for Fixture {
 }
 
 struct Harness {
-    tx: mpsc::UnboundedSender<Option<Command>>,
+    client: Client,
     events: mpsc::UnboundedReceiver<Event>,
-    visible: watch::Sender<bool>,
     release: Option<tokio::sync::oneshot::Sender<()>>,
     worker: JoinHandle<()>,
 }
 impl Harness {
     async fn new() -> Self {
+        Self::with_stops([]).await
+    }
+    async fn with_stops<const N: usize>(stops: [CommandResult; N]) -> Self {
         let (tx, requests) = mpsc::unbounded_channel();
         let (output, mut events) = mpsc::unbounded_channel();
         let (visible, inspect) = watch::channel(false);
@@ -89,22 +93,30 @@ impl Harness {
             running: watch::channel(false).0,
             samples: watch::channel(Metrics::default()).0,
         };
+        let client = Client {
+            accepting: watch::channel(true).0,
+            requests: tx,
+            scope: watch::channel(TelemetryScope::default()).0,
+            inspect: visible,
+            samples: session.samples.clone(),
+        };
         let (release, download) = tokio::sync::oneshot::channel();
         let worker = tokio::spawn(async move {
             let mut fixture = Fixture {
                 preview: Preview::new(),
+                stops: stops.into(),
                 due: None,
                 refreshed: false,
                 waiting: false,
                 download,
             };
             serve(&mut fixture, &mut session).await;
+            assert!(fixture.stops.is_empty());
         });
         assert!(matches!(events.recv().await, Some(Event::Snapshot(_))));
         Self {
-            tx,
+            client,
             events,
-            visible,
             release: Some(release),
             worker,
         }
@@ -125,7 +137,7 @@ impl Harness {
             .unwrap()
     }
     async fn stop(self) {
-        self.tx.send(None).unwrap();
+        self.client.close();
         self.worker.await.unwrap();
     }
 }
@@ -133,14 +145,14 @@ impl Harness {
 #[tokio::test(start_paused = true)]
 async fn controller_changes_only_publish_affected_state() {
     let mut h = Harness::new().await;
-    h.tx.send(Some(Command::RefreshRules)).unwrap();
+    assert!(h.client.send(Command::RefreshRules));
     assert!(matches!(h.next().await, Event::Catalogues(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
 
-    h.tx.send(Some(Command::CloseAllConnections)).unwrap();
+    assert!(h.client.send(Command::CloseAllConnections));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
 
-    h.tx.send(Some(Command::Refresh)).unwrap();
+    assert!(h.client.send(Command::Refresh));
     assert!(matches!(h.next().await, Event::Snapshot(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
     h.stop().await;
@@ -252,7 +264,7 @@ fn batch_marks_and_clears_only_the_affected_sources() {
 async fn tray_sleeps_until_replanned_and_due_never_acknowledges_a_manual_action() {
     let mut h = Harness::new().await;
     h.quiet().await;
-    h.tx.send(Some(Command::ReloadCore)).unwrap();
+    assert!(h.client.send(Command::ReloadCore));
     assert!(matches!(h.next().await, Event::Snapshot(_)));
     assert!(matches!(h.next().await, Event::Done(Ok("replanned"))));
     assert!(matches!(
@@ -261,7 +273,7 @@ async fn tray_sleeps_until_replanned_and_due_never_acknowledges_a_manual_action(
     ));
     // A slow network response must not block a foreground command, start
     // the same batch twice or clear the user's pending state.
-    h.tx.send(Some(Command::RefreshRules)).unwrap();
+    assert!(h.client.send(Command::RefreshRules));
     assert!(matches!(h.next().await, Event::Catalogues(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
     h.quiet().await;
@@ -282,14 +294,13 @@ async fn preview_mrs_only_advances_in_visible_preferences_or_by_manual_refresh()
     let asset = Asset::Mrs {
         key: "geo_CN-4".parse().unwrap(),
     };
-    h.tx.send(Some(Command::TriggerUpdate(asset.clone())))
-        .unwrap();
+    assert!(h.client.send(Command::TriggerUpdate(asset.clone())));
     assert!(
         matches!(h.next().await, Event::Snapshot(s) if s.update.as_ref().is_some_and(|p| p.asset == asset))
     );
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
     h.quiet().await;
-    h.visible.send_replace(true);
+    h.client.inspect_updates(true);
     assert!(matches!(
         h.next().await,
         Event::Progress(Some(UpdateProgress {
@@ -300,9 +311,9 @@ async fn preview_mrs_only_advances_in_visible_preferences_or_by_manual_refresh()
             ..
         }))
     ));
-    h.visible.send_replace(false);
+    h.client.inspect_updates(false);
     h.quiet().await;
-    h.tx.send(Some(Command::RefreshUpdateStatus)).unwrap();
+    assert!(h.client.send(Command::RefreshUpdateStatus));
     assert!(matches!(
         h.next().await,
         Event::Progress(Some(UpdateProgress {
@@ -314,7 +325,7 @@ async fn preview_mrs_only_advances_in_visible_preferences_or_by_manual_refresh()
         }))
     ));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
-    h.visible.send_replace(true);
+    h.client.inspect_updates(true);
     for index in 0..5 {
         let Event::Progress(Some(progress)) = h.next().await else {
             panic!("unexpected reply")
@@ -341,15 +352,17 @@ fn failed_and_missing_assets_have_no_timer() {
 #[tokio::test(start_paused = true)]
 async fn shutdown_accepts_queued_commands_then_drops_an_unfinished_download() {
     let mut h = Harness::new().await;
-    h.tx.send(Some(Command::ReloadCore)).unwrap();
+    assert!(h.client.send(Command::ReloadCore));
     assert!(matches!(h.next().await, Event::Snapshot(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
     assert!(matches!(
         h.next().await,
         Event::Background(Background::RefreshDue)
     ));
-    h.tx.send(Some(Command::RefreshRules)).unwrap();
-    h.tx.send(None).unwrap();
+    assert!(h.client.send(Command::RefreshRules));
+    h.client.close();
+    assert!(!h.client.send(Command::StartCore));
+    assert!(h.client.stop_and_exit().await.is_err());
     assert!(matches!(h.next().await, Event::Catalogues(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
     timeout(Duration::from_secs(1), h.worker)
@@ -357,4 +370,29 @@ async fn shutdown_accepts_queued_commands_then_drops_an_unfinished_download() {
         .unwrap()
         .unwrap();
     assert!(h.release.unwrap().is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_and_exit_waits_for_its_own_reply_and_allows_retry_on_failure() {
+    let mut h = Harness::with_stops([Err("busy".into()), Ok("stopped")]).await;
+    assert!(h.client.send(Command::RefreshRules));
+    let (result, ()) = tokio::join!(
+        biased;
+        h.client.stop_and_exit(),
+        async {
+            assert!(!h.client.send(Command::StartCore));
+            assert!(h.client.stop_and_exit().await.is_err());
+        }
+    );
+    assert_eq!(result, Err("busy"));
+    assert!(matches!(h.next().await, Event::Catalogues(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    assert!(matches!(h.next().await, Event::Snapshot(_)));
+    assert!(h.client.send(Command::Refresh));
+    assert_eq!(h.client.stop_and_exit().await, Ok(()));
+    assert!(!h.client.send(Command::StartCore));
+    assert!(matches!(h.next().await, Event::Snapshot(_)));
+    assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    h.worker.await.unwrap();
+    assert!(h.events.recv().await.is_none());
 }

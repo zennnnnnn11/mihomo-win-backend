@@ -14,7 +14,7 @@ use windows::{
     core::PCWSTR,
 };
 
-const ITEMS: [&str; 10] = [
+const ITEMS: [&str; 11] = [
     "打开 Meridian",
     "",
     "系统代理",
@@ -24,7 +24,8 @@ const ITEMS: [&str; 10] = [
     "直连模式",
     "应用更改",
     "",
-    "退出 Meridian",
+    "仅退出应用",
+    "停止内核并退出",
 ];
 const FIRST: u32 = 5;
 const LAST: u32 = 7;
@@ -46,6 +47,7 @@ fn action(id: i32, state: &Summary) -> Option<Action> {
         7 => Action::Route(RoutingMode::Direct),
         8 if state.pending => Action::Apply,
         10 => Action::Exit,
+        11 => Action::StopAndExit,
         _ => return None,
     })
 }
@@ -129,6 +131,13 @@ mod tests {
                     assert_eq!(items(&state).any(|item| item == (8, "应用更改")), pending);
                     assert_eq!(action(4, &state), Some(Action::Tun(!tun)));
                     assert_eq!(action(8, &state), pending.then_some(Action::Apply));
+                    assert!(items(&state).filter(|(id, _)| *id >= 9).eq([
+                        (9, ""),
+                        (10, "仅退出应用"),
+                        (11, "停止内核并退出"),
+                    ]));
+                    assert_eq!(action(10, &state), Some(Action::Exit));
+                    assert_eq!(action(11, &state), Some(Action::StopAndExit));
                 }
             }
         }
@@ -149,7 +158,7 @@ mod tests {
             );
         }
         assert_eq!(action(0, &state), None);
-        assert_eq!(action(10, &state), Some(Action::Exit));
+        assert_eq!(action(9, &state), None);
         assert_eq!(action(8, &state), None);
         let pending = Summary {
             tun: TunItem {

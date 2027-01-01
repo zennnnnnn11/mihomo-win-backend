@@ -41,7 +41,9 @@ pub enum Action {
     Tun(bool),
     Route(RoutingMode),
     Apply,
+    /// Close the desktop only. Installer maintenance also uses this path.
     Exit,
+    StopAndExit,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

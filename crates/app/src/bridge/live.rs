@@ -2,7 +2,7 @@ mod catalogues;
 mod close;
 use super::{
     AppId, Appearance, Command, CommandError, CommandResult, Edit, Event, INVALID_BYPASS, Outcome,
-    Service, Session, Snapshot, State, Uwp, telemetry::Feed,
+    Request, Service, Session, Snapshot, State, Uwp, telemetry::Feed,
 };
 use crate::Options;
 use mihomo_backend::{
@@ -306,7 +306,9 @@ impl Service for Live<'_> {
             }
             Command::StartCore => start_core(b).await?,
             Command::StopCore => {
-                b.stop_core().await?;
+                if !matches!(b.stop_core().await?.core, Some(CoreState::Stopped)) {
+                    return Err("未能确认内核停止，请刷新状态后重试".into());
+                }
             }
             Command::RestartCore => {
                 b.restart_core().await?;
@@ -519,20 +521,28 @@ pub(super) async fn run(
                 session.send(Event::Warning(message(&e)));
                 loop {
                     match session.requests.recv().await {
-                        Some(Some(Command::Observe | Command::Inspect(_))) => {}
-                        Some(Some(Command::Refresh)) => {
+                        Some(Request::Run(Command::Observe | Command::Inspect(_))) => {}
+                        Some(Request::Run(Command::Refresh)) => {
                             session.send(Event::Done(Ok("正在重新连接")));
                             break;
                         }
-                        Some(Some(Command::Save(p))) => session.send(Event::Saved(
+                        Some(Request::Run(Command::Save(p))) => session.send(Event::Saved(
                             config(&o)
                                 .map_err(|e| message(&e))
                                 .and_then(|c| save(p, &c.data_dir)),
                         )),
-                        Some(Some(_)) => {
+                        Some(Request::Run(_)) => {
                             session.send(Event::Done(Err("服务未连接，请先重新连接".into())));
                         }
-                        _ => return Ok(()),
+                        Some(Request::StopAndExit(reply)) => {
+                            if reply
+                                .send(Err("服务未连接，无法确认内核停止，请重新连接"))
+                                .is_err()
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Some(Request::Exit) | None => return Ok(()),
                     }
                 }
             }

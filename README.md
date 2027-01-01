@@ -101,7 +101,12 @@ In the isolated guest, follow [service provisioning](docs/ARCHITECTURE.md#servic
 .\mihomo-app.exe --silent    # Start in the tray or leave an existing instance alone
 ```
 
-`--silent` and `--preview` are mutually exclusive. With a registered tray, closing the window suspends graphics and telemetry. Monitoring and scheduled subscription refresh continue. Tray exit restores the owned proxy and leaves the supervised core running. User data defaults to `%LOCALAPPDATA%\Mihomo` or an existing `data\` directory beside the client.
+`--silent` and `--preview` are mutually exclusive. With a registered tray, closing the window suspends graphics and telemetry. Monitoring and scheduled subscription refresh continue. User data defaults to `%LOCALAPPDATA%\Mihomo` or an existing `data\` directory beside the client.
+
+The tray offers two ways to exit. Both restore the system proxy if Meridian owns it and leave the Windows service running.
+
+- **仅退出应用** closes Meridian and leaves the core running. An active TUN interface stays up.
+- **停止内核并退出** stops the core, including TUN, then closes Meridian once the service confirms the stop. If the stop fails or cannot be confirmed, Meridian shows the error and stays open for a retry.
 
 For the automated backend run, follow the [guest prerequisites and harness build](docs/ARCHITECTURE.md#milestone-5-guest-verification) first. In elevated Hyper-V PowerShell on the host, run [`.\scripts\Invoke-M5Vm.ps1 -Release -Credential (Get-Credential)`](scripts/Invoke-M5Vm.ps1). The script stages the service, CLI and test harness and runs the full-stack test in the running `mihomo` guest (`DESKTOP-1RDAL33`). Only the guest sets `MIHOMO_VM_OS_TESTS=1`. [Desktop checks](docs/ARCHITECTURE.md#verification) and [subscription kernel checks](docs/ARCHITECTURE.md#subscription-layer-2-guest-verification) run separately.
 

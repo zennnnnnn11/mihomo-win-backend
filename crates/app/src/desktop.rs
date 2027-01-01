@@ -81,7 +81,10 @@ pub(crate) fn tray_command(action: TrayAction) -> Option<Command> {
         TrayAction::Tun(enabled) => Command::Update(Edit::Tun(enabled)),
         TrayAction::Route(mode) => Command::SetRoutingMode(mode),
         TrayAction::Apply => Command::ReloadCore,
-        TrayAction::Show | TrayAction::Exit | TrayAction::Registered(_) => return None,
+        TrayAction::Show
+        | TrayAction::Exit
+        | TrayAction::StopAndExit
+        | TrayAction::Registered(_) => return None,
     })
 }
 
@@ -384,6 +387,23 @@ impl Desktop {
                 }
                 action = actions.recv(), if self.updater.is_some() => match action {
                     Some(TrayAction::Exit) => break,
+                    Some(TrayAction::StopAndExit) => {
+                        // Seal the queue before waiting so a late click cannot
+                        // restart the core behind the stop request.
+                        let Err(message) = self.connection.client.stop_and_exit().await else {
+                            break;
+                        };
+                        // Finish older replies before displaying the failure,
+                        // including when the desktop was suspended in the tray.
+                        while let Ok(event) = self.connection.events.try_recv() {
+                            self.receive(event, cx);
+                        }
+                        if self.closed.try_recv().is_ok() {
+                            self.suspend(cx).await?;
+                        }
+                        self.show(cx, false).await?;
+                        self.receive(Event::Warning(message), cx);
+                    }
                     Some(TrayAction::Registered(true)) => resident = true,
                     Some(TrayAction::Registered(false)) | None => {
                         // Never strand an invisible instance without a working icon.
@@ -400,10 +420,13 @@ impl Desktop {
                 event = self.connection.events.recv() => {
                     let event = event.ok_or("backend event channel closed")?;
                     self.receive(event, cx);
-                    if !self.resume.busy.get() && let Some(change) = deferred.pop_front() {
-                        self.apply(change, cx);
-                    }
                 }
+            }
+            // A failed stop may also have consumed the pending command's reply.
+            if !self.resume.busy.get()
+                && let Some(change) = deferred.pop_front()
+            {
+                self.apply(change, cx);
             }
         }
         Ok(())
@@ -464,6 +487,13 @@ mod tests {
                 .preview
         );
         assert!(Options::try_parse_from(["app", "--preview", "--silent"]).is_err());
+    }
+
+    #[test]
+    fn tray_exit_actions_bypass_ordinary_command_dispatch() {
+        for action in [TrayAction::Exit, TrayAction::StopAndExit] {
+            assert!(tray_command(action).is_none());
+        }
     }
 
     #[test]
