@@ -2,10 +2,11 @@ use crate::{
     bridge::{
         AppId, Appearance, Command, CommandError, CommandResult, Edit, Metrics, Snapshot, State,
     },
-    motion::{Frame, Pace, Track},
+    motion::{Countdown, Frame, Pace, Presence, Track},
 };
 use mihomo_backend::{
     config::{FindProcessMode, LogLevel, RoutingMode, TunStack},
+    controller::ConnectionId,
     update::Asset,
     windows::ProxyOwnership,
 };
@@ -174,6 +175,22 @@ pub(crate) enum Action {
     UpdateAsn,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct NodeId {
+    pub(crate) catalogue: u64,
+    pub(crate) group: usize,
+    member: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RowTarget {
+    Node(NodeId),
+    Delay(NodeId),
+    Details(ConnectionId),
+    Disconnect(ConnectionId),
+    Log(u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
     Source,
     Rule,
@@ -188,7 +205,27 @@ pub(crate) enum Key {
     Switch(Setting),
     Hover(&'static str, usize),
     Press(&'static str, usize),
+    RowHover(RowTarget),
+    RowPress(RowTarget),
 }
+
+impl Key {
+    fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::Hover(..) | Self::Press(..) | Self::RowHover(_) | Self::RowPress(_)
+        )
+    }
+}
+
+/// A virtual list may measure more rows than it paints. Only prepainted
+/// controls can retain feedback or ask for another animation frame.
+#[derive(Default)]
+struct FeedbackSweep {
+    unseen: HashMap<Key, bool>,
+    moving: bool,
+}
+
 pub(crate) enum Overlay {
     Connection(Box<crate::monitor::ConnectionDetail>),
     Viewer(crate::diagnostics::Viewer),
@@ -199,6 +236,44 @@ pub(crate) enum Overlay {
     Loopback,
     Profile,
 }
+/// Only the frame survives dismissal. Never retain an overlay, document or draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitFace {
+    Connection,
+    Viewer,
+    Dns,
+    Providers,
+    Probe,
+    Loopback,
+    Profile { editing: bool },
+}
+
+#[derive(Default)]
+pub(crate) struct DrawerMotion {
+    pub(crate) presence: Presence,
+    pub(crate) outgoing: Option<ExitFace>,
+    pub(crate) generation: u64,
+    width: Option<Track>,
+    pub(crate) pixels: f32,
+}
+
+impl DrawerMotion {
+    fn advance(&mut self, live: Option<ExitFace>, frame: &mut Frame) {
+        self.presence.advance(live.is_some(), Pace::Page, frame);
+        if self.presence.gone() {
+            self.outgoing = None;
+            self.width = None;
+        } else if let Some(face) = live.or(self.outgoing) {
+            let target = face.width();
+            let width = self
+                .width
+                .get_or_insert_with(|| Track::new(Pace::Control, target));
+            width.to(target, frame.now);
+            self.pixels = width.read(frame);
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DraftChange {
     Accept(Form),
@@ -220,8 +295,13 @@ pub(crate) struct AppModel {
     pub(crate) pending: Option<Action>,
     pub(crate) advanced: bool,
     pub(crate) overlay: Overlay,
+    pub(crate) drawer_motion: DrawerMotion,
+    pub(crate) copy: Countdown,
     pub(crate) background: crate::bridge::Background,
     pub(crate) mark: crate::kinetic::Mark,
+    catalogue_generation: u64,
+    pub(crate) interaction_generation: u64,
+    sweep: FeedbackSweep,
     tracks: HashMap<Key, Track>,
     values: HashMap<Key, f32>,
 }
@@ -241,8 +321,13 @@ impl AppModel {
             metrics: Metrics::default(),
             advanced: false,
             overlay: Overlay::Closed,
+            drawer_motion: DrawerMotion::default(),
+            copy: Countdown::Off,
             background: crate::bridge::Background::Idle,
             mark: crate::kinetic::Mark::default(),
+            catalogue_generation: 0,
+            interaction_generation: 0,
+            sweep: FeedbackSweep::default(),
             tracks: HashMap::new(),
             values: HashMap::new(),
         }
@@ -272,6 +357,32 @@ impl AppModel {
     pub(crate) fn drawer(&self) -> bool {
         !matches!(self.overlay, Overlay::Closed)
     }
+    pub(crate) fn blocks_page(&self) -> bool {
+        self.drawer() || self.drawer_motion.outgoing.is_some()
+    }
+
+    pub(crate) fn face(&self) -> Option<ExitFace> {
+        Some(match self.overlay {
+            Overlay::Closed => return None,
+            Overlay::Connection(_) => ExitFace::Connection,
+            Overlay::Viewer(_) => ExitFace::Viewer,
+            Overlay::Dns(_) => ExitFace::Dns,
+            Overlay::Providers => ExitFace::Providers,
+            Overlay::Probe => ExitFace::Probe,
+            Overlay::Loopback => ExitFace::Loopback,
+            Overlay::Profile => ExitFace::Profile {
+                editing: self.desk.edit.is_some(),
+            },
+        })
+    }
+
+    pub(crate) fn open_overlay(&mut self, overlay: Overlay) {
+        self.clear_feedback();
+        self.drawer_motion.generation = self.drawer_motion.generation.wrapping_add(1);
+        self.drawer_motion.outgoing = None;
+        self.overlay = overlay;
+    }
+
     pub(crate) fn reduced(&self) -> bool {
         !self.system_motion || !self.appearance.motion
     }
@@ -281,6 +392,9 @@ impl AppModel {
         rules: &std::sync::Arc<Vec<mihomo_backend::controller::Rule>>,
     ) -> bool {
         let changed = !std::sync::Arc::ptr_eq(&self.snapshot.nodes, nodes);
+        if changed {
+            self.catalogue_generation = self.catalogue_generation.wrapping_add(1);
+        }
         if changed
             && let Some(name) = self
                 .snapshot
@@ -306,8 +420,11 @@ impl AppModel {
         }
     }
     pub(crate) fn receive(&mut self, snapshot: Snapshot) {
-        if self.snapshot.port != snapshot.port && self.notice == Some("已复制") {
-            self.notice = None;
+        if self.snapshot.port != snapshot.port {
+            self.copy = Countdown::Off;
+            if self.notice == Some("已复制") {
+                self.notice = None;
+            }
         }
         self.glide(Key::Quota, Pace::Ambient, 0., snapshot.fraction());
         for g in [Group::Route, Group::Stack, Group::Process, Group::Log] {
@@ -370,22 +487,93 @@ impl AppModel {
             .to(target, Instant::now());
     }
 
-    pub(crate) fn feedback(&mut self, key: Key, on: bool) {
-        self.glide(key, Pace::Micro, 0., f32::from(on));
+    pub(crate) fn toast(&self) -> Option<&'static str> {
+        self.notice.filter(|v| *v != "已复制")
+    }
+
+    pub(crate) fn node_id(&self, member: usize) -> NodeId {
+        NodeId {
+            catalogue: self.catalogue_generation,
+            group: self.desk.group,
+            member,
+        }
+    }
+
+    pub(crate) fn current_target(&self, key: Key) -> bool {
+        if let Key::RowHover(RowTarget::Node(id) | RowTarget::Delay(id))
+        | Key::RowPress(RowTarget::Node(id) | RowTarget::Delay(id)) = key
+        {
+            self.node_id(id.member) == id
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn feedback(&mut self, key: Key, on: bool, now: Instant) -> bool {
+        let goal = f32::from(on);
+        let track = if on {
+            self.tracks
+                .entry(key)
+                .or_insert_with(|| Track::new(Pace::Micro, 0.))
+        } else if let Some(track) = self.tracks.get_mut(&key) {
+            track
+        } else {
+            return false;
+        };
+        if track.targets(goal) {
+            return false;
+        }
+        track.to(goal, now);
+        true
     }
 
     pub(crate) fn clear_feedback(&mut self) {
-        self.tracks
-            .retain(|k, _| !matches!(k, Key::Hover(_, _) | Key::Press(_, _)));
+        self.interaction_generation = self.interaction_generation.wrapping_add(1);
+        self.tracks.retain(|k, _| !k.transient());
+        self.values.retain(|k, _| !k.transient());
+    }
+
+    pub(crate) fn has_feedback(&self, key: Key) -> bool {
+        self.tracks.contains_key(&key)
+    }
+
+    pub(crate) fn mark_feedback(&mut self, keys: [Key; 2]) {
+        for key in keys {
+            if let Some(moving) = self.sweep.unseen.remove(&key) {
+                self.sweep.moving |= moving;
+            }
+        }
+    }
+
+    pub(crate) fn finish_feedback(&mut self) -> bool {
+        for (key, _) in self.sweep.unseen.drain() {
+            self.tracks.remove(&key);
+            self.values.remove(&key);
+        }
+        self.sweep.moving
     }
 
     pub(crate) fn advance(&mut self, frame: &mut Frame) {
+        self.drawer_motion.advance(self.face(), frame);
         let symbol = crate::kinetic::Symbol::for_model(self);
         self.mark.advance(symbol, frame);
         self.values.clear();
+        self.sweep.unseen.clear();
+        self.sweep.moving = false;
         self.tracks.retain(|&key, track| {
-            self.values.insert(key, track.read(frame));
-            !matches!(key, Key::Hover(..) | Key::Press(..)) || !track.at_rest_off()
+            let value = if key.transient() {
+                let mut sample = Frame::at(frame.now, frame.reduced);
+                let value = track.read(&mut sample);
+                if track.at_rest_off() {
+                    return false;
+                }
+                self.sweep.unseen.insert(key, sample.active);
+                value
+            } else {
+                track.read(frame)
+            };
+            self.values.insert(key, value);
+            true
         });
         if self.value(Key::Page) >= 1. {
             self.outgoing = None;
@@ -423,6 +611,13 @@ impl AppModel {
         self.glide(Key::Delay, Pace::Control, 0., 1.);
     }
     pub(crate) fn reset_overlay(&mut self) {
+        if !self.drawer() {
+            return;
+        }
+        self.drawer_motion.generation = self.drawer_motion.generation.wrapping_add(1);
+        if !self.reduced() && !self.drawer_motion.presence.gone() {
+            self.drawer_motion.outgoing = self.face();
+        }
         self.overlay = Overlay::Closed;
         self.tracks.remove(&Key::Source);
         self.clear_feedback();
@@ -547,6 +742,66 @@ pub(crate) fn index(i: usize) -> f32 {
 mod tests {
     use super::*;
     #[test]
+    fn feedback_only_retains_visible_targets_and_collects_resting_tracks() {
+        use std::time::Duration;
+        let mut model = AppModel::new(true, true);
+        let start = Instant::now();
+        for seq in 0..10_000 {
+            let key = Key::RowPress(RowTarget::Log(seq));
+            assert!(!model.feedback(key, false, start));
+        }
+        assert_eq!(model.tracks.capacity(), 0);
+
+        for seq in 0..10_000 {
+            let id = RowTarget::Log(seq);
+            let keys = [Key::RowHover(id), Key::RowPress(id)];
+            for key in keys {
+                assert!(model.feedback(key, true, start));
+                assert!(!model.feedback(key, true, start));
+            }
+            model.advance(&mut Frame::at(start, false));
+            model.mark_feedback(keys);
+            assert!(model.finish_feedback());
+            assert_eq!(model.tracks.len(), 2);
+            assert_eq!(model.values.len(), 2);
+        }
+        let now = start + Duration::from_secs(1);
+        let last = RowTarget::Log(9999);
+        let keys = [Key::RowHover(last), Key::RowPress(last)];
+        model.advance(&mut Frame::at(now, false));
+        model.mark_feedback(keys);
+        assert!(!model.finish_feedback());
+        for key in keys {
+            assert!(model.feedback(key, false, now));
+            assert!(!model.feedback(key, false, now));
+        }
+        model.advance(&mut Frame::at(now + Duration::from_secs(1), false));
+        assert!(model.tracks.is_empty() && model.values.is_empty());
+        assert!(!model.finish_feedback());
+    }
+
+    #[test]
+    fn catalogue_replacement_invalidates_node_and_latency_targets() {
+        let mut model = AppModel::new(true, true);
+        let id = model.node_id(0);
+        let keys = [
+            Key::RowHover(RowTarget::Node(id)),
+            Key::RowPress(RowTarget::Delay(id)),
+        ];
+        for key in keys {
+            assert!(model.current_target(key));
+            assert!(model.feedback(key, true, Instant::now()));
+        }
+        model.receive(Snapshot::empty(State::Running));
+        model.advance(&mut Frame::new(false));
+        assert!(!model.finish_feedback());
+        for key in keys {
+            assert!(!model.current_target(key));
+            assert!(!model.has_feedback(key));
+        }
+    }
+
+    #[test]
     fn every_page_settles_with_os_animation_disabled() {
         let mut model = AppModel::new(true, false);
         for page in Page::ALL {
@@ -557,6 +812,33 @@ mod tests {
             assert!((model.value(Key::Navigation) - f32::from(page as u8)).abs() < 1e-6);
         }
     }
+    #[test]
+    fn replacement_keeps_one_frame_and_releases_the_old_overlay() {
+        let start = Instant::now();
+        let mut m = AppModel::new(true, true);
+        m.appearance.motion = true;
+        m.open_overlay(Overlay::Providers);
+        m.advance(&mut Frame::at(start, true));
+        let width = m.drawer_motion.pixels;
+        m.reset_overlay();
+        m.advance(&mut Frame::at(start, false));
+        assert!(m.blocks_page() && !m.drawer());
+        let pivot = start + Pace::Control.duration() / 8;
+        m.advance(&mut Frame::at(pivot, false));
+        let q = m.drawer_motion.presence.value;
+        assert!((q - 0.5).abs() < 1e-6);
+        m.open_overlay(Overlay::Dns(crate::diagnostics::Lookup::default()));
+        m.advance(&mut Frame::at(pivot, false));
+        assert!(m.drawer_motion.outgoing.is_none());
+        assert!((m.drawer_motion.presence.value - q).abs() < 1e-6);
+        assert!((m.drawer_motion.pixels - width).abs() < 1e-6);
+        m.advance(&mut Frame::at(pivot + Pace::Control.duration(), false));
+        assert!((m.drawer_motion.pixels - ExitFace::Dns.width()).abs() < 1e-6);
+        m.reset_overlay();
+        m.advance(&mut Frame::at(pivot + Pace::Page.duration(), true));
+        assert!(!m.blocks_page() && m.drawer_motion.presence.gone());
+    }
+
     #[test]
     fn commands_wait_for_confirmed_state() {
         let mut m = AppModel::new(false, true);

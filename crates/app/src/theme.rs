@@ -15,6 +15,8 @@ pub(crate) struct Palette {
     pub(crate) secondary: Rgba,
     pub(crate) tertiary: Rgba,
     pub(crate) disabled: Rgba,
+    pub(crate) segment_track: Rgba,
+    pub(crate) segment_pill: Rgba,
     pub(crate) control: Rgba,
     pub(crate) control_hover: Rgba,
     pub(crate) control_pressed: Rgba,
@@ -55,6 +57,8 @@ impl Palette {
             secondary: brush(0x9e00_0000, 0xc5ff_ffff),
             tertiary: brush(0x7200_0000, 0x87ff_ffff),
             disabled: brush(0x5c00_0000, 0x5dff_ffff),
+            segment_track: brush(0x0900_0000, 0x2400_0000),
+            segment_pill: solid(0xff_ffff, 0x40_4040),
             control: brush(0xb3ff_ffff, 0x0fff_ffff),
             control_hover: brush(0x80f9_f9f9, 0x15ff_ffff),
             control_pressed: brush(0x4df9_f9f9, 0x08ff_ffff),
@@ -128,6 +132,24 @@ mod tests {
         let a = luminance(bg);
         let b = luminance(bg.blend(fg));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn segment_labels_keep_contrast_on_layer_card_and_flyout() {
+        for dark in [false, true] {
+            let p = Palette::new(dark);
+            let layer = p.base.blend(p.layer);
+            let selected = contrast(p.segment_pill, p.primary);
+            assert!(selected >= 7.);
+            assert!(contrast(p.segment_pill.blend(p.subtle_pressed), p.primary) >= 7.);
+            for bg in [layer, layer.blend(p.card), p.flyout] {
+                let trough = bg.blend(p.segment_track);
+                let idle = contrast(trough, p.secondary);
+                let hover = contrast(trough.blend(p.subtle_hover), p.secondary);
+                assert!(idle >= 4.5 && hover >= 4.5);
+                assert!(luminance(p.segment_pill) > luminance(trough));
+            }
+        }
     }
 
     #[test]

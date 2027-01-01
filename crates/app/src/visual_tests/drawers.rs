@@ -459,3 +459,420 @@ pub(super) fn providers(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Ch
     })?;
     Ok(())
 }
+
+// Use GPUI's controllable clock and in-memory window. The preview bridge never
+// dispatches to the service and completions are delivered explicitly.
+fn with_fixture(
+    check: impl FnOnce(WindowHandle<Meridian>, &mut VisualTestContext) -> Check,
+) -> Check {
+    with_app(gpui::TestAppContext::single(), None, check)
+}
+
+pub(super) fn with_app(
+    mut app: gpui::TestAppContext,
+    metrics: Option<tokio::sync::watch::Receiver<crate::bridge::Metrics>>,
+    check: impl FnOnce(WindowHandle<Meridian>, &mut VisualTestContext) -> Check,
+) -> Check {
+    let (bridge, connection) = BackendBridge::start(crate::Options {
+        preview: true,
+        ..Default::default()
+    })?;
+    let mut events = connection.events;
+    let initial = events.blocking_recv().ok_or("missing preview state")?;
+    app.update(crate::keyboard);
+    let handle = app.open_window(size(px(760.), px(550.)), |w, cx| {
+        Meridian::new(
+            connection.client,
+            metrics.unwrap_or(connection.metrics),
+            crate::desktop::Resume::default(),
+            true,
+            w,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(handle.into(), &app);
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    handle.update(&mut cx, |view, w, cx| {
+        view.event(initial, w, cx);
+        view.model.system_motion = true;
+        view.model.appearance.motion = true;
+    })?;
+    let result = check(handle, &mut cx);
+    cx.update(|w, _| w.remove_window());
+    app.quit();
+    bridge.shutdown()?;
+    result
+}
+
+pub(super) fn draw_after(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked();
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+#[test]
+fn providers_escape_and_replacement_are_interruptible() -> Check {
+    with_fixture(|handle, cx| {
+        handle.update(cx, |view, w, cx| view.activate(Action::Providers, w, cx))?;
+        draw_after(cx, 0);
+        draw_after(cx, 32);
+        let opening = cx
+            .debug_bounds("drawer-panel")
+            .ok_or("missing opening panel")?;
+        assert_eq!(opening.size, size(px(480.), px(478.)));
+        assert_eq!(opening.top(), px(60.));
+        assert!(opening.right() > px(736.) && opening.right() < px(760.));
+        cx.simulate_keystrokes("escape");
+        handle.update(cx, |view, w, _| {
+            assert!(!view.model.drawer() && view.model.blocks_page());
+            assert!(!view.fields.viewer_focus.is_focused(w));
+        })?;
+        draw_after(cx, 0);
+        assert_eq!(cx.debug_bounds("drawer-panel"), Some(opening));
+        cx.update(|w, cx| click(w, cx, 85., 114.));
+        handle.update(cx, |view, w, cx| {
+            assert_eq!(view.model.page, Page::Overview);
+            view.activate(Action::Providers, w, cx);
+        })?;
+        draw_after(cx, 0);
+        assert_eq!(cx.debug_bounds("drawer-panel"), Some(opening));
+        draw_after(cx, 250);
+        cx.update(|w, cx| click(w, cx, 80., 180.));
+        draw_after(cx, 0);
+        draw_after(cx, 24);
+        let closing = cx
+            .debug_bounds("drawer-panel")
+            .ok_or("missing closing panel")?;
+        handle.update(cx, |view, w, cx| {
+            assert!(!view.model.drawer());
+            view.activate(Action::Inspect(Op::Dns), w, cx);
+        })?;
+        draw_after(cx, 0);
+        assert_eq!(cx.debug_bounds("drawer-panel"), Some(closing));
+        draw_after(cx, 250);
+        let dns = cx
+            .debug_bounds("drawer-panel")
+            .ok_or("missing replacement")?;
+        assert_eq!(dns.size.width, px(520.));
+        assert_eq!(dns.right(), px(736.));
+        handle.update(cx, |view, w, cx| {
+            view.activate(Action::Drawer(false), w, cx);
+        })?;
+        // A click on the old editor before repaint must not reacquire focus.
+        cx.update(|w, cx| click(w, cx, 340., 136.));
+        handle.update(cx, |view, w, cx| {
+            assert!(!view.fields.domain.read(cx).focus.is_focused(w));
+        })?;
+        draw_after(cx, 0);
+        draw_after(cx, 167);
+        assert!(cx.debug_bounds("drawer-panel").is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn notice_hover_pauses_and_replacement_owns_its_deadline() -> Check {
+    use crate::bridge::Event;
+    with_fixture(|handle, cx| {
+        // Isolate the 8px notice rise from the separate drawer clearance glide.
+        handle.update(cx, |view, w, cx| view.activate(Action::Probe, w, cx))?;
+        draw_after(cx, 0);
+        draw_after(cx, 250);
+        handle.update(cx, |view, w, cx| {
+            view.event(Event::Warning("first"), w, cx);
+        })?;
+        draw_after(cx, 0);
+        assert_eq!(
+            cx.debug_bounds("notice").ok_or("missing enter")?.bottom(),
+            px(462.)
+        );
+        draw_after(cx, 167);
+        let bubble = cx.debug_bounds("notice").ok_or("missing notice")?;
+        assert_eq!(bubble.bottom(), px(454.));
+        assert_eq!(bubble.right(), px(736.));
+        draw_after(cx, 600);
+        cx.update(|w, cx| w.simulate_mouse_move(bubble.center(), cx));
+        draw_after(cx, 10_000);
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.notice, Some("first"));
+        })?;
+        cx.update(|w, cx| w.simulate_mouse_move(point(px(30.), px(30.)), cx));
+        draw_after(cx, 999);
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.notice, Some("first"));
+        })?;
+        draw_after(cx, 1);
+        handle.update(cx, |view, _, _| assert!(view.model.notice.is_none()))?;
+        assert!(cx.debug_bounds("notice").is_some());
+        draw_after(cx, 167);
+        assert!(cx.debug_bounds("notice").is_none());
+        handle.update(cx, |view, w, cx| {
+            view.model.appearance.motion = false;
+            view.event(Event::Warning("replacement"), w, cx);
+        })?;
+        draw_after(cx, 0);
+        draw_after(cx, 1200);
+        handle.update(cx, |view, w, cx| {
+            view.event(Event::Warning("replacement"), w, cx);
+        })?;
+        draw_after(cx, 600);
+        cx.deactivate_window();
+        draw_after(cx, 5000);
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.notice, Some("replacement"));
+        })?;
+        cx.update(|w, _| w.activate_window());
+        draw_after(cx, 0);
+        draw_after(cx, 999);
+        assert!(cx.debug_bounds("notice").is_some());
+        draw_after(cx, 1);
+        assert!(cx.debug_bounds("notice").is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn endpoint_copy_is_independent_of_progress_and_does_not_float() -> Check {
+    use crate::motion::Countdown;
+    with_fixture(|handle, cx| {
+        handle.update(cx, |view, w, cx| {
+            view.model.appearance.motion = false;
+            view.model.snapshot.port = Some(7890);
+            view.activate(Action::Endpoint, w, cx);
+            assert!(view.model.notice.is_none());
+            assert_ne!(view.model.copy, Countdown::Off);
+        })?;
+        draw_after(cx, 0);
+        assert!(cx.debug_bounds("notice").is_none());
+        let progress = handle
+            .update(cx, |view, w, cx| {
+                view.activate(Action::Hero, w, cx);
+                assert!(view.model.pending.is_some());
+                let progress = view.model.notice;
+                view.activate(Action::Endpoint, w, cx);
+                assert_eq!(view.model.notice, progress);
+                progress
+            })?
+            .ok_or("missing progress")?;
+        draw_after(cx, 0);
+        assert_eq!(
+            cx.debug_bounds("notice")
+                .ok_or("missing progress toast")?
+                .bottom(),
+            px(526.)
+        );
+        draw_after(cx, 5000);
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.copy, Countdown::Off);
+            assert_eq!(view.model.notice, Some(progress));
+        })?;
+        Ok(())
+    })
+}
+
+#[test]
+fn segment_cjk_weights_share_a_directwrite_baseline() -> Check {
+    use gpui::{FontWeight, TextRun, TextSystem, WindowTextSystem};
+    use std::{borrow::Cow, sync::Arc};
+
+    // Use just the native shaper. No app window, renderer, global font
+    // registration or change to the font cache of other test contexts.
+    let platform = gpui_platform::current_platform(false);
+    let system = Arc::new(TextSystem::new(platform.text_system()));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fonts");
+    let paths = ["MiSans-Medium.ttf", "MiSans-Semibold.ttf"].map(|file| dir.join(file));
+    let mut families = vec![
+        (
+            "Segoe UI Variable Text",
+            FontWeight::NORMAL,
+            FontWeight::SEMIBOLD,
+        ),
+        (
+            "Microsoft YaHei UI",
+            FontWeight::NORMAL,
+            FontWeight::SEMIBOLD,
+        ),
+    ];
+    if paths.iter().all(|p| p.is_file()) {
+        let [medium, strong] = paths;
+        system.add_fonts(vec![
+            Cow::Owned(std::fs::read(medium)?),
+            Cow::Owned(std::fs::read(strong)?),
+        ])?;
+        families.push(("MiSans", FontWeight(380.), FontWeight(520.)));
+    }
+    let text_system = WindowTextSystem::new(system);
+    for (family, medium, strong) in families {
+        for &text in Strip::ImportSource
+            .options()
+            .0
+            .iter()
+            .chain(Strip::ConnectionView.options().0)
+        {
+            let baseline = |weight| {
+                let mut font = gpui::font(family);
+                font.weight = weight;
+                let run = TextRun {
+                    len: text.len(),
+                    font,
+                    color: gpui::black(),
+                    underline: None,
+                    background_color: None,
+                    strikethrough: None,
+                };
+                let line = text_system.shape_line(text.into(), px(14.), &[run], None);
+                assert!(!line.runs.is_empty());
+                // GPUI centers the 20px line inside 32px, then distributes leading.
+                px(6.) + (px(20.) - line.ascent - line.descent) / 2. + line.ascent
+            };
+            let (a, b) = (baseline(medium), baseline(strong));
+            assert_eq!(a, b, "{family} {text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reduced_segments_and_scrim_paint_at_rest_without_callbacks() -> Check {
+    use crate::theme::{Palette, SMOKE};
+    use gpui::WindowAppearance;
+    with_fixture(|handle, cx| {
+        handle.update(cx, |view, w, cx| {
+            view.model.appearance.motion = false;
+            cx.set_reduce_motion(true);
+            // Flush callbacks queued by the fixture's animated initial snapshot
+            // before opening the first drawer, just like the hidden fixture.
+            w.simulate_next_frame(cx);
+            view.activate(Action::Desk(Task::Import), w, cx);
+        })?;
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            cx.update(|_, cx| cx.set_global(Appearance(appearance)));
+            let palette = Palette::for_appearance(appearance);
+            for index in 0..2 {
+                handle.update(cx, |view, w, cx| {
+                    view.activate(Action::Desk(Task::Strip(Strip::ImportSource, index)), w, cx);
+                })?;
+                draw_after(cx, 0);
+                cx.update(|w, cx| -> Check {
+                    let scale = w.scale_factor();
+                    let quads = w.painted_quads();
+                    let track = quads
+                        .iter()
+                        .find(|q| {
+                            q.bounds.size == size(px(184.), px(32.)).scale(scale)
+                                && q.corner_radii.top_left == px(6.).scale(scale)
+                                && q.background.as_solid() == Some(palette.segment_track.into())
+                        })
+                        .ok_or("missing segment track")?;
+                    // GPUI paints fill and outline separately, and may split
+                    // a rounded quad into several masked edge strips.
+                    assert!(quads.iter().any(|q| q.bounds == track.bounds
+                        && q.border_widths.top == px(1.).scale(scale)
+                        && q.border_color == palette.stroke.into()));
+                    let pill = quads
+                        .iter()
+                        .find(|q| {
+                            q.bounds.size == size(px(88.), px(28.)).scale(scale)
+                                && q.corner_radii.top_left == px(4.).scale(scale)
+                                && q.background.as_solid() == Some(palette.segment_pill.into())
+                        })
+                        .ok_or("missing selected segment")?;
+                    let offset = if index == 0 { 2. } else { 94. };
+                    assert_eq!(
+                        pill.bounds.origin - track.bounds.origin,
+                        point(px(offset), px(2.)).scale(scale)
+                    );
+                    assert_eq!(
+                        quads
+                            .iter()
+                            .filter(|q| {
+                                q.bounds.size == w.viewport_size().scale(scale)
+                                    && q.background.as_solid() == Some(gpui::rgba(SMOKE).into())
+                            })
+                            .count(),
+                        1
+                    );
+                    assert_eq!(w.simulate_next_frame(cx), 0);
+                    Ok(())
+                })?;
+            }
+        }
+        handle.update(cx, |view, w, cx| {
+            view.activate(Action::Drawer(false), w, cx);
+            assert!(!view.model.blocks_page());
+        })?;
+        draw_after(cx, 0);
+        assert!(cx.debug_bounds("drawer-panel").is_none());
+        cx.update(|w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+        Ok(())
+    })
+}
+
+#[test]
+fn toast_clearance_tracks_drawer_presence_in_both_directions() -> Check {
+    with_fixture(|handle, cx| {
+        handle.update(cx, |view, w, cx| {
+            view.activate(Action::Probe, w, cx);
+            view.event(crate::bridge::Event::Warning("message"), w, cx);
+        })?;
+        draw_after(cx, 0);
+        assert_eq!(
+            cx.debug_bounds("notice").ok_or("missing enter")?.bottom(),
+            px(534.)
+        );
+        draw_after(cx, 250);
+        assert_eq!(
+            cx.debug_bounds("notice").ok_or("missing notice")?.bottom(),
+            px(454.)
+        );
+        handle.update(cx, |view, w, cx| {
+            view.activate(Action::Drawer(false), w, cx);
+        })?;
+        let mut last = px(453.);
+        for ms in [0, 21, 40, 106] {
+            draw_after(cx, ms);
+            let t = handle.update(cx, |view, _, _| view.model.drawer_motion.presence.value)?;
+            let bottom = cx.debug_bounds("notice").ok_or("notice vanished")?.bottom();
+            assert!((bottom - px(526. - 72. * t)).abs() <= px(0.5));
+            assert!(bottom > last);
+            last = bottom;
+        }
+        assert_eq!(last, px(526.));
+        Ok(())
+    })
+}
+
+#[test]
+fn remote_edit_form_fits_without_clipping_cert_hint_at_710() -> Check {
+    with_fixture(|handle, cx| {
+        cx.simulate_resize(size(px(1080.), px(710.)));
+        handle.update(cx, |view, w, cx| {
+            let remote = view
+                .model
+                .snapshot
+                .library
+                .iter()
+                .position(|profile| profile.remote.is_some())
+                .ok_or("missing remote fixture profile")?;
+            view.activate(Action::Desk(Task::Edit(remote)), w, cx);
+            Ok::<_, &'static str>(())
+        })??;
+        draw_after(cx, 250);
+        let viewport = cx
+            .debug_bounds("import-form-viewport")
+            .ok_or("missing import-form-viewport")?;
+        let hint = cx
+            .debug_bounds("edit-cert-hint")
+            .ok_or("missing edit-cert-hint")?;
+        assert!(
+            hint.bottom() <= viewport.bottom(),
+            "cert hint bottom {:?} overflows viewport bottom {:?}",
+            hint.bottom(),
+            viewport.bottom()
+        );
+        Ok(())
+    })
+}

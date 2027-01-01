@@ -8,7 +8,7 @@ use crate::{
     components::{Ui, column, row},
     fields::Fields,
     model::{Action, AppModel, DraftChange, Key, Page, Setting},
-    motion::{Frame, NOTICE_LIFETIME},
+    motion::{Countdown, Frame, NOTICE_LIFETIME, Pace, Presence},
     pages, surface,
     theme::Palette,
     typography::ui,
@@ -16,9 +16,49 @@ use crate::{
 pub(crate) use chrome::TITLE_HEIGHT;
 use chrome::{sidebar, titlebar};
 use gpui::{
-    ClipboardItem, Context, Div, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*,
-    px,
+    ClipboardItem, Context, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*, px,
 };
+use std::time::Instant;
+
+#[derive(Default)]
+struct Notices {
+    presence: Presence,
+    displayed: Option<&'static str>,
+    toast: Countdown,
+    hovered: bool,
+    available: bool,
+    generation: u64,
+}
+
+impl Notices {
+    fn reset_hover(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.hovered = false;
+    }
+
+    fn deadline(&mut self, copy: &mut Countdown, now: Instant) -> Option<Instant> {
+        // The copy acknowledgement is inline. Reading a toast never pauses it.
+        let toast = self.toast.deadline(
+            self.available && self.presence.shown() && !self.hovered,
+            now,
+        );
+        let copy = copy.deadline(self.available, now);
+        toast.into_iter().chain(copy).min()
+    }
+
+    fn advance(&mut self, message: Option<&'static str>, frame: &mut Frame) {
+        if let Some(text) = message {
+            self.displayed = Some(text);
+        } else {
+            self.toast = Countdown::Off;
+        }
+        self.presence
+            .advance(message.is_some(), Pace::Control, frame);
+        if self.presence.gone() {
+            self.displayed = None;
+        }
+    }
+}
 
 pub(crate) struct Meridian {
     pub(crate) model: AppModel,
@@ -28,7 +68,8 @@ pub(crate) struct Meridian {
     pub(crate) scroll: crate::scroll::Scrolls,
     _metrics: Task<()>,
     resume: crate::desktop::Resume,
-    notice_timer: Option<Task<()>>,
+    notices: Notices,
+    notice_timer: Option<(Instant, Task<()>)>,
     local_file: Option<std::path::PathBuf>,
     pub(crate) read_task: Option<Task<()>>,
 }
@@ -48,8 +89,10 @@ impl Meridian {
             while metrics.changed().await.is_ok() {
                 let data = metrics.borrow_and_update().clone();
                 if this
-                    .update(cx, |view, cx| {
-                        view.model.samples(data);
+                    .update_in(cx, |view, window, cx| {
+                        if view.model.samples(data) {
+                            view.release_sheet(window, cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -60,13 +103,20 @@ impl Meridian {
         });
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
-        cx.observe_window_visibility(window, |this, visibility, _, cx| {
+        cx.observe_window_visibility(window, |this, visibility, window, cx| {
             this.visible = visibility.is_visible();
+            this.notice_availability(window, cx);
+            if !this.visible {
+                // A minimized window may not draw again until it is restored.
+                this.model.clear_feedback();
+                this.advance_motion(cx);
+            }
             this.scope();
             cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            this.notice_availability(window, cx);
             if window.is_window_active() {
                 this.model.system_motion = mihomo_platform::client_animations_enabled();
                 if this.model.preview {
@@ -92,6 +142,10 @@ impl Meridian {
             _metrics: metric_task,
             client,
             resume,
+            notices: Notices {
+                available: window.is_visible() && window.is_window_active(),
+                ..Notices::default()
+            },
             notice_timer: None,
             local_file: None,
             read_task: None,
@@ -160,6 +214,7 @@ impl Meridian {
                 }
                 self.reload_providers(&s);
                 self.model.receive(*s);
+                self.schedule_notice(cx);
                 if load && self.model.pending.is_none() {
                     self.dispatch(
                         Action::Desk(Desk::Load),
@@ -187,9 +242,7 @@ impl Meridian {
                         .update(cx, |field, cx| field.reset(String::new(), cx)),
                     None => {}
                 }
-                if self.model.notice.is_some() {
-                    self.dismiss_later(cx);
-                }
+                self.notice_changed(cx);
                 if let Some(path) = self.local_file.take() {
                     self.import_local(path, cx);
                 }
@@ -201,11 +254,10 @@ impl Meridian {
     }
     fn report(&mut self, msg: &'static str, cx: &Context<Self>) {
         self.model.notice = Some(msg);
-        self.dismiss_later(cx);
+        self.notice_changed(cx);
     }
     pub(crate) fn dispatch(&mut self, action: Action, command: Command, cx: &Context<Self>) {
         if self.client.send(command) {
-            self.notice_timer = None;
             self.resume.busy.set(true);
             self.model.pending = Some(action);
             self.model.notice = Some(match action {
@@ -222,20 +274,85 @@ impl Meridian {
                 Action::Drawer(true) => "正在读取应用列表…",
                 _ => "正在应用更改…",
             });
+            self.notice_changed(cx);
         } else {
             self.report("后台连接已关闭", cx);
         }
     }
 
-    fn dismiss_later(&mut self, cx: &Context<Self>) {
-        self.notice_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(NOTICE_LIFETIME).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.model.notice.take().is_some() {
-                    cx.notify();
+    fn advance_motion(&mut self, cx: &Context<Self>) -> Frame {
+        let mut frame = Frame::at(
+            cx.background_executor().now(),
+            self.model.reduced() || !self.visible,
+        );
+        let message = self.model.toast();
+        let shown = self.notices.presence.shown();
+        self.notices.advance(message, &mut frame);
+        if shown != self.notices.presence.shown() {
+            self.schedule_notice(cx);
+        }
+        self.model.advance(&mut frame);
+        self.scroll.advance(&mut frame);
+        frame
+    }
+
+    fn notice_changed(&mut self, cx: &Context<Self>) {
+        self.notices.reset_hover();
+        self.notices.toast = if self.model.pending.is_none() && self.model.toast().is_some() {
+            Countdown::Paused(NOTICE_LIFETIME)
+        } else {
+            Countdown::Off
+        };
+        self.schedule_notice(cx);
+    }
+
+    fn notice_availability(&mut self, window: &Window, cx: &Context<Self>) {
+        self.notices.available = self.visible && window.is_window_active();
+        self.notices.reset_hover();
+        self.schedule_notice(cx);
+    }
+
+    // One owned wakeup for both channels. Replacing or pausing the last
+    // deadline drops the task. A queued old wakeup cannot consume new state.
+    fn schedule_notice(&mut self, cx: &Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(end) = self.notices.deadline(&mut self.model.copy, now) else {
+            self.notice_timer = None;
+            return;
+        };
+        if self
+            .notice_timer
+            .as_ref()
+            .is_some_and(|(old, _)| *old == end)
+        {
+            return;
+        }
+        let timer = cx
+            .background_executor()
+            .timer(end.saturating_duration_since(now));
+        self.notice_timer = Some((
+            end,
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                if let Some(view) = this.upgrade() {
+                    view.update(cx, |this, cx| this.expire_notice(end, cx));
                 }
-            });
-        }));
+            }),
+        ));
+    }
+
+    fn expire_notice(&mut self, end: Instant, cx: &mut Context<Self>) {
+        if self.notice_timer.as_ref().map(|(deadline, _)| *deadline) != Some(end) {
+            return;
+        }
+        self.notice_timer = None;
+        let now = cx.background_executor().now();
+        if self.notices.toast.expired(now) && self.model.pending.is_none() {
+            self.model.notice = None;
+        }
+        self.model.copy.expired(now);
+        self.schedule_notice(cx);
+        cx.notify();
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -314,7 +431,8 @@ impl Meridian {
             Action::Drawer(false) => self.close_sheet(window, cx),
             Action::Endpoint if let Some(address) = self.model.snapshot.endpoint() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(address));
-                self.report("已复制", cx);
+                self.model.copy = Countdown::Paused(NOTICE_LIFETIME);
+                self.schedule_notice(cx);
             }
             Action::Toggle(Setting::Mica | Setting::Motion) => {
                 if let Some(command) = self.model.command(action) {
@@ -343,7 +461,7 @@ impl Meridian {
                 self.scope();
             }
             _ if self.model.pending.is_some() => {
-                self.model.notice = Some("请稍候，上一项操作仍在进行");
+                self.report("请稍候，上一项操作仍在进行", cx);
             }
             Action::Hero => {
                 self.model.mark.pulse();
@@ -361,7 +479,7 @@ impl Meridian {
             _ => {
                 if action == Action::Drawer(true) {
                     self.scroll.uwp.reset();
-                    self.model.overlay = crate::model::Overlay::Loopback;
+                    self.model.open_overlay(crate::model::Overlay::Loopback);
                     self.fields.search.read(cx).focus.clone().focus(window, cx);
                 }
                 if let Some(command) = self.model.command(action) {
@@ -373,15 +491,47 @@ impl Meridian {
     }
 }
 
+// GPUI dispatches against the last painted frame. A close/replacement may
+// precede redraw, so intercept stale pointer events before editor focus or
+// click handlers run. The title strip must remain usable throughout.
+fn guard_drawer_input(ui: &Ui<'_, '_>) -> impl IntoElement {
+    fn capture<E: gpui::MouseEvent>(
+        window: &mut Window,
+        view: gpui::WeakEntity<Meridian>,
+        generation: u64,
+    ) {
+        window.on_mouse_event(move |_: &E, phase, w, cx| {
+            if phase.capture()
+                && w.mouse_position().y >= px(TITLE_HEIGHT)
+                && let Some(view) = view.upgrade()
+                && view.read(cx).model.drawer_motion.generation != generation
+            {
+                w.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+    }
+    let view = ui.cx.weak_entity();
+    let generation = ui.model.drawer_motion.generation;
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            capture::<gpui::MouseDownEvent>(window, view.clone(), generation);
+            capture::<gpui::MouseUpEvent>(window, view.clone(), generation);
+            capture::<gpui::ScrollEvent>(window, view, generation);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl Render for Meridian {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut frame = Frame::new(self.model.reduced() || !self.visible);
-        self.model.advance(&mut frame);
-        self.scroll.advance(&mut frame);
-        frame.schedule(window);
+        let frame = self.advance_motion(cx);
         let small = window.viewport_size().width < px(920.);
         let short = window.viewport_size().height < px(640.);
         let model = &self.model;
+        let generation = model.drawer_motion.generation;
         let colors = Palette::for_window(window, cx);
         let view = Ui {
             colors,
@@ -391,7 +541,7 @@ impl Render for Meridian {
             model,
             cx,
             short,
-            inert: model.drawer(),
+            inert: model.blocks_page(),
         };
         // Leave the title and navigation on Mica. Keep a neutral tint for
         // platforms where DWM cannot supply the requested backdrop.
@@ -426,6 +576,13 @@ impl Render for Meridian {
             small,
         ));
         div()
+            .on_children_prepainted(cx.processor(move |this, _, window, _| {
+                Frame {
+                    active: this.model.finish_feedback() || frame.active,
+                    ..frame
+                }
+                .schedule(window);
+            }))
             .relative()
             .size_full()
             .flex()
@@ -435,6 +592,7 @@ impl Render for Meridian {
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(colors.primary)
+            .child(guard_drawer_input(&view))
             .child(sidebar(&view, small))
             .child(
                 column()
@@ -444,7 +602,10 @@ impl Render for Meridian {
                     .child(titlebar(&view, window))
                     .child(body),
             )
-            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, w, cx| {
+            .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, w, cx| {
+                if this.model.drawer_motion.generation != generation {
+                    return;
+                }
                 if this.model.drawer() && e.keystroke.key == "escape" {
                     this.activate(Action::Drawer(false), w, cx);
                     cx.stop_propagation();
@@ -456,22 +617,42 @@ impl Render for Meridian {
                     cx.stop_propagation();
                 }
             }))
-            .when(model.drawer(), |root| {
-                root.child(pages::drawer(&Ui {
-                    inert: false,
-                    ..view
-                }))
+            .when(model.blocks_page(), |root| {
+                root.child(pages::drawer(
+                    &Ui {
+                        inert: !model.drawer(),
+                        ..view
+                    },
+                    window.viewport_size().width,
+                ))
             })
-            .when_some(model.notice.filter(|v| *v != "已复制"), |root, msg| {
-                root.child(notice(colors, msg))
+            .when_some(self.notices.displayed, |root, msg| {
+                root.child(notice(&view, &self.notices, msg))
             })
     }
 }
 
-fn notice(colors: &Palette, msg: &'static str) -> Div {
+fn notice(ui: &Ui<'_, '_>, notices: &Notices, msg: &'static str) -> impl IntoElement {
+    let colors = ui.colors;
+    let t = notices.presence.value;
+    let generation = notices.generation;
+    let bottom = 24. + 72. * ui.model.drawer_motion.presence.value;
     row()
+        .id(("notice", generation))
+        .debug_selector(|| "notice".into())
+        .opacity(t)
+        .when(ui.model.toast().is_some(), |el| {
+            el.occlude()
+                .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+                .on_hover(ui.cx.listener(move |this, over: &bool, _, cx| {
+                    if this.notices.generation == generation && this.notices.available {
+                        this.notices.hovered = *over;
+                        this.schedule_notice(cx);
+                    }
+                }))
+        })
         .absolute()
-        .bottom(px(24.))
+        .bottom(px(bottom - 8. * (1. - t)))
         .right(px(24.))
         .max_w(px(440.))
         .px(px(16.))

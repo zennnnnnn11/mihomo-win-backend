@@ -12,14 +12,14 @@ use gpui::{Div, Role, div, prelude::*, px};
 
 fn columns(ui: &Ui<'_, '_>, cells: [Div; 5]) -> Div {
     let widths = if ui.wide {
-        [73., 154., 0., 128., 53.]
+        [72., 156., 0., 128., 52.]
     } else {
-        [52., 140., 0., 77., 49.]
+        [52., 140., 0., 76., 48.]
     };
     row()
         .w_full()
         .px(px(if ui.wide { 20. } else { 12. }))
-        .gap(ui.fit(9., 6.))
+        .gap(ui.fit(8., 4.))
         .children(cells.into_iter().zip(widths).map(|(cell, width)| {
             if width == 0. {
                 cell.flex_1().min_w_0()
@@ -47,7 +47,7 @@ fn header(ui: &Ui<'_, '_>) -> Div {
 fn badge(ui: &Ui<'_, '_>, text: &str, enabled: bool, policy: bool) -> Div {
     let p = ui.colors;
     let tag = crate::components::badge(ui, text.to_owned())
-        .px(px(6.))
+        .px(px(8.))
         .flex_initial()
         .min_w_0()
         .truncate();
@@ -108,7 +108,7 @@ fn rule_row(ui: &Ui<'_, '_>, position: usize) -> Div {
                 })
                 .child(payload),
             badge(ui, &rule.target, enabled, true),
-            div().h(px(38.)).child(switch),
+            div().h(px(36.)).child(switch),
         ],
     )
     .border_b_1()
@@ -146,7 +146,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         ui,
         Page::Rules,
         "按顺序匹配流量，批量操作仅对当前筛选结果生效。",
-        row().gap(px(10.)).child(actions).child(switch),
+        row().gap(px(8.)).child(actions).child(switch),
     ));
     if model.snapshot.state != State::Running {
         return page.child(super::stopped(ui));
@@ -157,18 +157,18 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let tools = row()
         .flex_none()
         .gap(px(12.))
-        .mb(ui.fit(19., 12.))
+        .mb(ui.fit(20., 12.))
         .child(super::search(ui, &ui.fields.rules))
         .child(SegmentedControl::strip(ui, Strip::Rules))
         .child(
             ActionButton::Ghost
                 .render(ui, "刷新", Action::Monitor(Control::RefreshRules))
-                .mr(px(-10.)),
+                .map(ActionButton::trailing),
         );
     let table = Card::panel(ui)
         .flex_1()
         .min_h_0()
-        .pb(px(6.))
+        .pb(px(8.))
         .child(header(ui))
         .child(divider(ui))
         .child(super::table(
@@ -188,7 +188,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         row()
             .justify_between()
             .flex_none()
-            .mt(ui.fit(15., 10.))
+            .mt(ui.fit(16., 8.))
             .text_color(ui.colors.secondary)
             .child(number(format!("{count} / {total} 条规则"), 12.))
             .child(number(format!("已禁用  {}", monitor.disabled), 12.)),

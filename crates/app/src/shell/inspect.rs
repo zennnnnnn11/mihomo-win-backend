@@ -136,18 +136,18 @@ impl Meridian {
                 let Some(profile) = self.model.snapshot.library.get(index) else {
                     return;
                 };
-                self.model.overlay = Overlay::Viewer(Viewer {
+                self.model.open_overlay(Overlay::Viewer(Viewer {
                     name: profile.name.clone(),
                     display: profile.display.clone(),
                     source: Source::Effective,
                     data: Load::Idle,
-                });
+                }));
                 self.fields.viewer_focus.focus(window, cx);
                 self.load_config(Source::Effective, cx);
             }
             Operation::Source(source) => self.load_config(source, cx),
             Operation::Dns => {
-                self.model.overlay = Overlay::Dns(Lookup::default());
+                self.model.open_overlay(Overlay::Dns(Lookup::default()));
                 self.fields.domain.read(cx).focus.clone().focus(window, cx);
             }
             Operation::Kind(kind) => {

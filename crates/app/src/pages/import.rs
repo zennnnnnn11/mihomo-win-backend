@@ -51,11 +51,12 @@ fn links_input(ui: &Ui<'_, '_>) -> Div {
     let f = ui.fields;
     column()
         .flex_none()
-        .gap(px(6.))
+        .gap(px(4.))
         .child(
             row().justify_between().child(label("链接内容")).child(
                 div()
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .text_color(ui.colors.secondary)
                     .child("明文显示 · 支持多行或 Base64"),
             ),
@@ -65,17 +66,69 @@ fn links_input(ui: &Ui<'_, '_>) -> Div {
                 .w_full()
                 .flex_none()
                 .min_w_0()
-                .h(ui.fit(186., 106.))
+                .h(ui.fit(184., 104.))
                 .child(f.links.clone()),
         )
 }
 
 fn input(title: &'static str, field: &gpui::Entity<crate::text_field::TextField>) -> Div {
     column()
-        .gap(px(6.))
+        .gap(px(4.))
         .flex_none()
         .child(label(title))
         .child(field.clone())
+}
+
+fn remote_options(ui: &Ui<'_, '_>) -> Div {
+    let d = &ui.model.desk;
+    column()
+        .flex_none()
+        .gap(px(12.))
+        .child(crate::components::divider(ui))
+        .child(
+            row()
+                .flex_none()
+                .justify_between()
+                .child(label("下载方式"))
+                .child(SegmentedControl::strip(ui, Strip::Strategy)),
+        )
+        .child(switch(ui, "自动更新", Task::Auto, Key::Auto, d.automatic))
+        .child(
+            row()
+                .flex_none()
+                .gap(px(16.))
+                .child(label("更新间隔"))
+                .child(div().flex_1().child(ui.fields.interval.clone())),
+        )
+        .child(
+            column()
+                .flex_none()
+                .gap(px(4.))
+                .child(switch(
+                    ui,
+                    "允许无效证书",
+                    Task::Insecure,
+                    Key::Insecure,
+                    d.insecure,
+                ))
+                .child(
+                    div()
+                        .debug_selector(|| "edit-cert-hint".into())
+                        .flex_none()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(if d.insecure {
+                            ui.colors.critical
+                        } else {
+                            ui.colors.secondary
+                        })
+                        .child(if d.insecure {
+                            "证书验证已关闭，订阅内容可能被篡改。"
+                        } else {
+                            "默认验证 HTTPS 证书。订阅地址仅以脱敏形式显示。"
+                        }),
+                ),
+        )
 }
 
 fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
@@ -83,10 +136,11 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
     let f = ui.fields;
     let mut body = column()
         .id("subscription-form")
+        .debug_selector(|| "import-form-viewport".into())
         .min_h_0()
         .flex_1()
         .map(|el| ui.scroll.form.panel(ui, el, crate::scroll::Axis::Vertical))
-        .gap(ui.fit(16., 12.));
+        .gap(px(12.));
     if form.source == Some(ImportSource::Links) {
         return body
             .child(links_input(ui))
@@ -113,7 +167,7 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
     body = body.child(crate::components::divider(ui)).child(
         column()
             .flex_none()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(
                 row()
                     .justify_between()
@@ -123,6 +177,7 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
             .child(
                 div()
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .text_color(ui.colors.secondary)
                     .child(match d.mode {
                         mihomo_backend::ProfileMode::Preserve => {
@@ -135,45 +190,7 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
             ),
     );
     if form.remote {
-        body = body
-            .child(crate::components::divider(ui))
-            .child(
-                row()
-                    .flex_none()
-                    .justify_between()
-                    .child(label("下载方式"))
-                    .child(SegmentedControl::strip(ui, Strip::Strategy)),
-            )
-            .child(switch(ui, "自动更新", Task::Auto, Key::Auto, d.automatic))
-            .child(
-                row()
-                    .flex_none()
-                    .gap(px(18.))
-                    .child(label("更新间隔"))
-                    .child(div().flex_1().child(f.interval.clone())),
-            )
-            .child(switch(
-                ui,
-                "允许无效证书",
-                Task::Insecure,
-                Key::Insecure,
-                d.insecure,
-            ))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(if d.insecure {
-                        ui.colors.critical
-                    } else {
-                        ui.colors.secondary
-                    })
-                    .child(if d.insecure {
-                        "证书验证已关闭，订阅内容可能被篡改。"
-                    } else {
-                        "默认验证 HTTPS 证书。订阅地址仅以脱敏形式显示。"
-                    }),
-            );
+        body = body.child(remote_options(ui));
     }
     body
 }
@@ -185,39 +202,31 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     } else {
         d.error
     };
-    super::panel(
-        ui,
-        478.,
-        if form.source.is_none() {
-            "编辑配置"
-        } else {
-            "从链接导入"
-        },
-    )
-    .when(form.source.is_some(), |el| {
-        el.child(
-            row()
-                .flex_none()
-                .child(SegmentedControl::strip(ui, Strip::ImportSource)),
+    super::panel(ui)
+        .when(form.source.is_some(), |el| {
+            el.child(
+                row()
+                    .flex_none()
+                    .child(SegmentedControl::strip(ui, Strip::ImportSource)),
+            )
+        })
+        .child(form_body(ui, &form))
+        .when_some(error, |el, msg| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_color(ui.colors.critical)
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(msg),
+            )
+        })
+        .child(
+            super::footer(ui)
+                .justify_end()
+                .child(Button::Secondary.render(ui, "取消", Action::Drawer(false)))
+                .child(Button::Primary.render(ui, form.submit, Action::Desk(Task::Submit))),
         )
-    })
-    .child(form_body(ui, &form))
-    .when_some(error, |el, msg| {
-        el.child(
-            div()
-                .flex_none()
-                .text_color(ui.colors.critical)
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .child(msg),
-        )
-    })
-    .child(
-        super::footer(ui)
-            .justify_end()
-            .child(Button::Secondary.render(ui, "取消", Action::Drawer(false)))
-            .child(Button::Primary.render(ui, form.submit, Action::Desk(Task::Submit))),
-    )
 }
 
 #[cfg(test)]

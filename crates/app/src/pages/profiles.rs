@@ -18,7 +18,7 @@ pub(super) fn quota(ui: &Ui<'_, '_>, used: u64, total: u64, expire: u64) -> Div 
     let fraction = u128::from(used.min(total)) * 10000 / u128::from(total.max(1));
     let (amount, limit) = crate::format::quota(used, total);
     column()
-        .gap(px(7.))
+        .gap(px(8.))
         .child(
             row()
                 .justify_between()
@@ -39,6 +39,7 @@ pub(super) fn quota(ui: &Ui<'_, '_>, used: u64, total: u64, expire: u64) -> Div 
             el.child(crate::components::progress(
                 ui,
                 f32::from(u16::try_from(fraction).unwrap_or(10_000)) / 10000.,
+                ui.colors.accent,
             ))
         })
 }
@@ -92,7 +93,7 @@ fn details(ui: &Ui<'_, '_>, r: &Remote) -> Div {
     };
     let (status, color) = refresh_status(r.issue, r.updated, ui.colors);
     column()
-        .gap(px(10.))
+        .gap(px(8.))
         .child(
             div()
                 .truncate()
@@ -181,7 +182,7 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
             .child(div().text_size(px(13.)).child("删除此配置及其订阅记录？"))
             .child(
                 row()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .child(button(Button::Ghost, "取消", Task::Cancel))
                     .child(button(Button::Destructive, "确认删除", Task::ConfirmDelete)),
             )
@@ -190,15 +191,16 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
             profile_action(s, active, i).filter(|_| !(active && s.state == State::Running));
         row()
             .justify_between()
-            .mr(px(-10.))
             .child(
                 row()
                     .gap(px(4.))
-                    .when(activate.is_none(), |el| el.ml(px(-10.)))
                     .when_some(activate, |el, (label, action)| {
                         el.child(Button::Secondary.render_in(ui, i, label, action))
                     })
-                    .child(button(Button::Ghost, "检查", Task::Validate(i)))
+                    .child(
+                        button(Button::Ghost, "检查", Task::Validate(i))
+                            .when(activate.is_none(), gpui::Styled::pl_0),
+                    )
                     .when(p.remote.is_some(), |el| {
                         el.child(button(Button::Ghost, "刷新", Task::Refresh(i)))
                     }),
@@ -213,7 +215,9 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
                         Action::Inspect(crate::diagnostics::Operation::View(i)),
                     ))
                     .child(button(Button::Ghost, "编辑", Task::Edit(i)))
-                    .child(button(Button::Destructive, "删除", Task::Remove(i))),
+                    .child(
+                        button(Button::Destructive, "删除", Task::Remove(i)).map(Button::trailing),
+                    ),
             )
     };
     Card::panel(ui)
@@ -226,7 +230,7 @@ fn card(ui: &Ui<'_, '_>, p: &Profile, i: usize) -> Div {
         })
         .child(
             row()
-                .gap(px(10.))
+                .gap(px(8.))
                 .child(body_strong(p.display.clone()).min_w_0().truncate())
                 .when(active, |el| {
                     el.child(
@@ -256,18 +260,18 @@ fn profiles(ui: &Ui<'_, '_>) -> Div {
     column()
         .min_h_0()
         .flex_1()
-        .gap(ui.fit(16., 11.))
+        .gap(ui.fit(16., 12.))
         .child(
             row()
                 .flex_none()
-                .gap(px(9.))
+                .gap(px(8.))
                 .child(Button::Primary.render(ui, "从链接导入", Action::Desk(Task::Import)))
                 .child(Button::Secondary.render(ui, "导入本地 YAML", Action::Desk(Task::Local)))
                 .child(div().flex_1())
                 .child(
                     Button::Ghost
                         .render(ui, "全部刷新", Action::Desk(Task::RefreshAll))
-                        .mr(px(-10.)),
+                        .map(Button::trailing),
                 ),
         )
         .child(
@@ -287,11 +291,17 @@ fn profiles(ui: &Ui<'_, '_>) -> Div {
                     |el| el.child(super::stopped(ui)),
                 )
                 .when(s.library.is_empty(), |el| {
-                    el.child(Card::panel(ui).p(px(24.)).child(if s.profiles.is_some() {
-                        "暂无配置，请从链接或本地 YAML 导入。"
+                    let (title, detail) = if s.profiles.is_some() {
+                        ("暂无配置", "请从链接或本地 YAML 导入。")
                     } else {
-                        "无法读取配置列表，请检查文件权限后刷新。"
-                    }))
+                        ("无法读取配置列表", "请检查文件权限后刷新。")
+                    };
+                    el.child(crate::components::empty_state(
+                        ui,
+                        title,
+                        Some(detail),
+                        None,
+                    ))
                 })
                 .children(s.library.iter().enumerate().map(|(i, p)| card(ui, p, i))),
         )
@@ -351,7 +361,7 @@ fn editor(ui: &Ui<'_, '_>) -> Div {
                 el.child(
                     Button::Destructive
                         .render(ui, "清空覆写", Action::Desk(Task::Clear))
-                        .ml(px(-10.)),
+                        .pl_0(),
                 )
                 .when(edited || s.sync == ConfigSync::Current, |el| {
                     el.child(Button::Primary.render(ui, save, Action::Desk(Task::SaveYaml)))

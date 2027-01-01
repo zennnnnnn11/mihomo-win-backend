@@ -27,7 +27,7 @@ pub(super) fn actions(ui: &Ui<'_, '_>) -> Div {
             Button::Secondary
                 .render(ui, "代理集合", Action::Providers)
                 .when(n > 0, |el| {
-                    el.gap(px(7.))
+                    el.gap(px(8.))
                         .child(number(n.to_string(), 12.).text_color(ui.colors.secondary))
                 }),
         )
@@ -43,7 +43,7 @@ fn update_all(ui: &Ui<'_, '_>, kind: Kind) -> Div {
 fn tools(ui: &Ui<'_, '_>, kind: Kind, i: usize) -> Div {
     let busy = matches!(ui.model.pending,Some(Action::Maintain(job)) if job.kind()==kind && job.index().or(ui.model.provider_row)==Some(i));
     row()
-        .gap(px(6.))
+        .gap(px(4.))
         .flex_none()
         .when(busy, |el| el.child(ui.model.mark.indicator()))
         .when(kind == Kind::Proxies, |el| {
@@ -94,18 +94,18 @@ fn rule(ui: &Ui<'_, '_>, i: usize) -> Div {
         .child(
             row()
                 .flex_1()
-                .gap(px(14.))
+                .gap(px(12.))
                 .child(
                     column()
                         .min_w_0()
                         .flex_1()
-                        .gap(px(6.))
+                        .gap(px(4.))
                         .child(row().gap(px(12.)).child(title(&item.name)).child(
                             crate::components::badge(ui, format!("{} 条规则", item.rule_count)),
                         ))
                         .child(
                             row()
-                                .gap(px(18.))
+                                .gap(px(16.))
                                 .text_color(ui.colors.secondary)
                                 .child(number(info, 12.).truncate())
                                 .child(
@@ -137,7 +137,7 @@ pub(super) fn rules(ui: &Ui<'_, '_>, switch: Div) -> Div {
     page.child(super::table(
         ui,
         &ui.scroll.providers,
-        "rule-providers".into(),
+        "rule-providers",
         n,
         if ui.short { 72. } else { 80. },
         empty(list, "当前配置没有规则集"),
@@ -168,7 +168,7 @@ fn proxy(ui: &Ui<'_, '_>, i: usize) -> Div {
                     column()
                         .min_w_0()
                         .flex_1()
-                        .gap(px(6.))
+                        .gap(px(4.))
                         .child(title(&item.name))
                         .child(
                             number(
@@ -201,9 +201,14 @@ pub(super) fn proxies(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let list = &s.providers.proxies;
     let n = list.items().len();
-    let panel = super::panel(ui, 480., "代理集合");
+    let panel = super::panel(ui).track_focus(&ui.fields.viewer_focus);
     if s.state != State::Running {
-        return panel.child("启动内核后即可查看代理集合");
+        return panel.child(crate::components::empty_state(
+            ui,
+            "启动内核后即可查看代理集合",
+            None,
+            None,
+        ));
     }
     panel
         .child(
@@ -218,9 +223,9 @@ pub(super) fn proxies(ui: &Ui<'_, '_>) -> Div {
         .child(super::table(
             ui,
             &ui.scroll.form,
-            "proxy-providers".into(),
+            "proxy-providers",
             n,
-            142.,
+            144.,
             empty(list, "当前配置没有外部代理集合"),
             proxy,
         ))
@@ -253,13 +258,13 @@ pub(super) fn probe(ui: &Ui<'_, '_>) -> Div {
                     .child(msg),
             )
         });
-    super::panel(ui, 460., "测速设置").child(form).child(
+    super::panel(ui).child(form).child(
         super::footer(ui)
             .justify_between()
             .child(
                 Button::Ghost
                     .render(ui, "恢复默认", Action::ResetProbe)
-                    .ml(px(-10.)),
+                    .pl_0(),
             )
             .child(Button::Primary.enabled(ui, "保存更改", Action::SaveProbe, !disabled)),
     )

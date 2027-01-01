@@ -173,8 +173,8 @@ fn placement_hover_is_local_and_reduced_motion_settles_immediately() {
     let hero = Key::Hover("hero", usize::MAX);
     let brand = Key::Hover("brand", usize::MAX);
     for (on, off) in [(hero, brand), (brand, hero)] {
-        model.feedback(on, true);
-        model.feedback(off, false);
+        model.feedback(on, true, Instant::now());
+        model.feedback(off, false, Instant::now());
         let mut frame = Frame::at(Instant::now() + ms(200), false);
         model.advance(&mut frame);
         assert!(!frame.active);

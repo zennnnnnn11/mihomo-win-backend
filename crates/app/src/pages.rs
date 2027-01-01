@@ -11,52 +11,138 @@ mod providers;
 mod proxies;
 mod rules;
 mod uwp;
-pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
-    use crate::model::Overlay;
+
+const DRAWER_COMPACT: f32 = 480.;
+const DRAWER_STANDARD: f32 = 520.;
+const DRAWER_WIDE: f32 = 680.;
+
+impl ExitFace {
+    pub(crate) fn width(self) -> f32 {
+        match self {
+            Self::Connection | Self::Dns => DRAWER_STANDARD,
+            Self::Viewer => DRAWER_WIDE,
+            Self::Providers | Self::Probe | Self::Profile { .. } | Self::Loopback => DRAWER_COMPACT,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Connection => "连接详情",
+            Self::Viewer => "配置预览",
+            Self::Dns => "DNS 诊断",
+            Self::Providers => "代理集合",
+            Self::Probe => "测速设置",
+            Self::Loopback => "回环豁免",
+            Self::Profile { editing: true } => "编辑配置",
+            Self::Profile { editing: false } => "从链接导入",
+        }
+    }
+}
+
+fn drawer_geometry(viewport: f32, width: f32, presence: f32) -> (f32, f32) {
+    let gutter = 24_f32.min(viewport * 0.5);
+    (
+        width.min((viewport - 2. * gutter).max(0.)),
+        gutter * presence,
+    )
+}
+
+#[test]
+fn drawer_stays_within_the_viewport() {
+    for viewport in [0., 40., 400., 700., 760., 960., 1080.] {
+        for width in [DRAWER_COMPACT, DRAWER_STANDARD, DRAWER_WIDE] {
+            for q in [0., 0.5, 1.] {
+                let (w, right) = drawer_geometry(viewport, width, q);
+                assert!(right >= 0. && w >= 0. && w + right <= viewport);
+                if viewport >= 760. {
+                    assert!((w - width).abs() < f32::EPSILON);
+                    assert!((right - 24. * q).abs() < f32::EPSILON);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn drawer(ui: &Ui<'_, '_>, viewport: gpui::Pixels) -> Div {
+    let motion = &ui.model.drawer_motion;
+    let q = motion.presence.value;
+    let generation = motion.generation;
+    let (width, right) = drawer_geometry(viewport.into(), motion.pixels, q);
+    let gap = ui.fit(20., 12.);
     let card = match &ui.model.overlay {
         Overlay::Connection(detail) => connection::drawer(ui, detail),
         Overlay::Providers => providers::proxies(ui),
         Overlay::Probe => providers::probe(ui),
-        Overlay::Closed => return div(),
         Overlay::Profile => import::render(ui),
         Overlay::Loopback => uwp::drawer(ui),
         Overlay::Viewer(viewer) => inspect::viewer(ui, viewer),
         Overlay::Dns(lookup) => inspect::dns(ui, lookup),
+        Overlay::Closed => {
+            // Share the real frame and separator. No live fields, list processors,
+            // focus handles, document contents or action listeners survive.
+            let Some(face) = motion.outgoing else {
+                return div();
+            };
+            let shell = panel(ui).child(div().min_h_0().flex_1());
+            match face {
+                ExitFace::Profile { .. } | ExitFace::Probe | ExitFace::Connection => {
+                    shell.child(footer(ui).child(div().h(px(32.))))
+                }
+                ExitFace::Viewer => shell.child(footer(ui).child(div().h(px(20.)))),
+                ExitFace::Dns | ExitFace::Providers | ExitFace::Loopback => shell,
+            }
+        }
     };
-    // One continuous scrim. Reserve the title strip for native dragging and
-    // window controls. The card and dismiss target are siblings, so clicks
-    // inside the sheet (including whitespace) never bubble to the backdrop.
+    // Paint one continuous scrim. Only the area below the native title strip
+    // blocks input. The panel and dismiss target are independent siblings.
     div()
         .absolute()
         .inset_0()
-        .bg(gpui::rgba(crate::theme::SMOKE))
-        .flex()
-        .justify_end()
-        .p(ui.fit(22., 12.))
-        .pt(px(crate::shell::TITLE_HEIGHT) + ui.fit(22., 12.))
+        .bg(gpui::rgba(crate::theme::SMOKE).opacity(q))
         .child(
             div()
-                .id("dismiss-sheet")
+                .id(("dismiss-sheet", generation))
                 .absolute()
                 .inset_0()
                 .top(px(crate::shell::TITLE_HEIGHT))
                 .occlude()
-                .on_click(ui.cx.listener(|this, _, window, cx| {
-                    this.activate(Action::Drawer(false), window, cx);
-                    cx.stop_propagation();
-                })),
+                .when(!ui.inert, |el| {
+                    el.on_click(ui.cx.listener(move |this, _, window, cx| {
+                        if this.model.drawer_motion.generation == generation {
+                            this.activate(Action::Drawer(false), window, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
+                }),
         )
-        .child(card)
+        .child(
+            card.id(("drawer", generation))
+                .absolute()
+                .top(px(crate::shell::TITLE_HEIGHT) + gap)
+                .bottom(gap)
+                .right(px(right))
+                .w(px(width))
+                .opacity(q),
+        )
 }
 
-fn panel(ui: &Ui<'_, '_>, width: f32, title: impl Into<gpui::SharedString>) -> Div {
+fn panel(ui: &Ui<'_, '_>) -> Div {
+    let title = if let Overlay::Viewer(viewer) = &ui.model.overlay {
+        viewer.display.clone().into()
+    } else {
+        gpui::SharedString::from(
+            ui.model
+                .face()
+                .or(ui.model.drawer_motion.outgoing)
+                .map_or("", ExitFace::title),
+        )
+    };
     column()
-        .relative()
+        .debug_selector(|| "drawer-panel".into())
         .occlude()
-        .w(px(width))
-        .h_full()
-        .p(ui.fit(24., 16.))
-        .gap(ui.fit(16., 12.))
+        .px(ui.fit(24., 16.))
+        .py(px(16.))
+        .gap(px(12.))
         .child(crate::surface::flyout(ui.colors))
         .child(
             row()
@@ -68,20 +154,23 @@ fn panel(ui: &Ui<'_, '_>, width: f32, title: impl Into<gpui::SharedString>) -> D
                         .flex_1()
                         .truncate(),
                 )
-                .child(crate::components::close_button(
-                    ui,
-                    "drawer-close",
-                    usize::MAX,
-                    "关闭",
-                    Action::Drawer(false),
-                )),
+                .child(
+                    crate::components::close_button(
+                        ui,
+                        "drawer-close",
+                        usize::MAX,
+                        "关闭",
+                        Action::Drawer(false),
+                    )
+                    .mr(px(-8.)),
+                ),
         )
 }
 
 use crate::{
     bridge::{ConfigSync, Snapshot, State},
     components::{ActionButton, Card, InfoBar, ToggleSwitch, Ui, column, field, row},
-    model::{Action, Page, Setting},
+    model::{Action, ExitFace, Overlay, Page, Setting},
 };
 use gpui::{Div, Stateful, div, prelude::*, px};
 use mihomo_backend::{lifecycle::CoreFailure, windows::ProxyOwnership};
@@ -91,7 +180,7 @@ fn footer(ui: &Ui<'_, '_>) -> Div {
         .flex_none()
         .border_t_1()
         .border_color(ui.colors.divider)
-        .pt(ui.fit(16., 12.))
+        .pt(px(12.))
         .gap(px(8.))
 }
 
@@ -178,13 +267,13 @@ pub(crate) fn sheet(
             gpui::InteractiveElement::occlude,
         )
         .items_center()
-        .px(px(if small { 23. } else { 38. }))
+        .px(px(if small { 24. } else { 36. }))
         .when_else(
             overview,
-            |el| el.py(ui.fit(23., 14.)),
-            |el| el.pt(ui.fit(31., 16.)).pb(ui.fit(32., 15.)),
+            |el| el.py(ui.fit(24., 16.)),
+            |el| el.pt(ui.fit(32., 16.)).pb(ui.fit(32., 16.)),
         )
-        .child(content.w_full().max_w(px(990.)).when_else(
+        .child(content.w_full().max_w(px(992.)).when_else(
             fixed,
             |e| e.flex_1().min_h_0().overflow_hidden(),
             gpui::Styled::flex_none,
@@ -253,18 +342,39 @@ fn secondary_action(s: &Snapshot) -> Option<(&'static str, Action)> {
     }
 }
 
-fn core_buttons(ui: &Ui<'_, '_>) -> Div {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoreButtons {
+    Inline,
+    Hero,
+    HeroRecovery,
+}
+
+fn core_buttons(ui: &Ui<'_, '_>, placement: CoreButtons) -> Div {
     let s = &ui.model.snapshot;
     let (label, action) = core_action(s);
+    let secondary = secondary_action(s);
+    let ghost = |title, action, last| {
+        ActionButton::Ghost
+            .render(ui, title, action)
+            .when(
+                last && placement != CoreButtons::Inline,
+                ActionButton::trailing,
+            )
+            .debug_selector(|| format!("core-{title}"))
+    };
     row()
-        .gap(px(8.))
-        .child(ActionButton::Primary.render(ui, label, action))
+        .when(placement != CoreButtons::HeroRecovery, |el| {
+            el.gap(px(8.))
+                .child(ActionButton::Primary.render(ui, label, action))
+        })
         .when(action == Action::Start && s.library.len() > 1, |el| {
-            el.child(ActionButton::Ghost.render(ui, "切换配置", Action::ChooseProfile))
+            el.child(ghost(
+                "切换配置",
+                Action::ChooseProfile,
+                secondary.is_none(),
+            ))
         })
-        .when_some(secondary_action(s), |el, (text, a)| {
-            el.child(ActionButton::Ghost.render(ui, text, a))
-        })
+        .when_some(secondary, |el, (text, a)| el.child(ghost(text, a, true)))
 }
 
 fn core_hint(state: State) -> &'static str {
@@ -289,35 +399,30 @@ fn core_hint(state: State) -> &'static str {
 fn stopped(ui: &Ui<'_, '_>) -> Div {
     let state = ui.model.snapshot.state;
     Card::panel(ui)
-        .p(px(26.))
-        .gap(px(14.))
+        .p(px(24.))
+        .gap(px(12.))
         .child(crate::typography::subtitle(state.title()))
         .child(
             div()
                 .text_color(ui.colors.secondary)
                 .child(core_hint(state)),
         )
-        .child(core_buttons(ui))
+        .child(core_buttons(ui, CoreButtons::Inline))
 }
 
 fn table(
     ui: &Ui<'_, '_>,
     region: &crate::scroll::Region,
-    id: String,
+    id: impl Into<gpui::SharedString>,
     count: usize,
     height: f32,
     empty: &'static str,
     render: fn(&Ui<'_, '_>, usize) -> Div,
 ) -> Div {
-    let id = gpui::SharedString::from(id);
+    let id = id.into();
     region.identify(&id);
     if count == 0 {
-        return column()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .text_color(ui.colors.secondary)
-            .child(empty);
+        return crate::components::empty_state(ui, empty, None, None);
     }
     let colors = ui.colors;
     let (wide, short, inert) = (ui.wide, ui.short, ui.inert);

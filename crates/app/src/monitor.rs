@@ -353,7 +353,7 @@ impl Monitor {
     }
 }
 impl AppModel {
-    pub(crate) fn samples(&mut self, data: Metrics) {
+    pub(crate) fn samples(&mut self, data: Metrics) -> bool {
         if !Arc::ptr_eq(&data.logs, &self.metrics.logs) {
             self.desk.monitor.filter_logs(&data);
         }
@@ -363,9 +363,11 @@ impl AppModel {
             _ => true,
         };
         let reset = !Arc::ptr_eq(&data.session, &self.metrics.session);
+        let dismissed = reset && matches!(self.overlay, Overlay::Connection(_));
         if reset {
+            self.clear_feedback();
             self.desk.confirm.cancel_close();
-            if matches!(self.overlay, Overlay::Connection(_)) {
+            if dismissed {
                 self.reset_overlay();
             }
         }
@@ -389,6 +391,7 @@ impl AppModel {
             }
         }
         self.metrics = data;
+        dismissed
     }
     pub(crate) fn rules_changed(&mut self, rules: &Arc<Vec<Rule>>) {
         if Arc::ptr_eq(rules, &self.snapshot.rules) {

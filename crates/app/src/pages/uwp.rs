@@ -23,10 +23,13 @@ fn app_row(ui: &Ui<'_, '_>, position: usize) -> Div {
             .aria_label(app.name.clone())
             .aria_toggled(app.exempt.into())
             .w_full()
-            .h(px(51.))
+            .h_full()
             .px(px(8.))
             .rounded(px(crate::surface::CONTROL))
-            .hover(|s| s.bg(ui.colors.subtle_hover))
+            .bg(ui
+                .colors
+                .subtle_hover
+                .opacity(ui.highlight_in("uwp", index)))
             .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
             .child(ToggleSwitch::track(
                 ui,
@@ -44,7 +47,7 @@ pub(crate) fn drawer(ui: &Ui<'_, '_>) -> Div {
     } else {
         "没有可显示的应用"
     };
-    super::panel(ui, 430., "回环豁免")
+    super::panel(ui)
         .child(ui.fields.search.clone())
         .child(
             crate::typography::caption(&format!("已豁免 {} 个应用", desk.exempt))

@@ -82,6 +82,27 @@ pub(crate) fn control(p: &Palette, fill: Rgba, accent: bool, pressed: f32) -> Di
         .child(edge(extra.opacity(1. - pressed), top, 1.))
 }
 
+pub(crate) fn segment_track(p: &Palette) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(6.))
+        .bg(p.segment_track)
+        .border_1()
+        .border_color(p.stroke)
+}
+
+pub(crate) fn segment_pill(p: &Palette, x: f32, cell: f32, press: f32) -> Div {
+    let fill = p.segment_pill.blend(p.subtle_pressed.opacity(press));
+    div()
+        .absolute()
+        .top(px(2.))
+        .left(px(x + 2.))
+        .h(px(28.))
+        .w(px(cell - 4.))
+        .child(control(p, fill, false, press))
+}
+
 pub(crate) fn indicator(p: &Palette, height: f32) -> Div {
     div()
         .absolute()

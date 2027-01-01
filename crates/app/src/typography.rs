@@ -14,11 +14,7 @@ fn stack(primary: &'static str, fallbacks: &[&str]) -> Font {
     }
 }
 
-// MiSans uses non-CSS OS/2 weight classes. DirectWrite matches these exactly.
-static SANS_MISANS: LazyLock<Font> = LazyLock::new(|| Font {
-    weight: FontWeight(330.),
-    ..stack("MiSans", &["Segoe UI Variable Text", "Microsoft YaHei UI"])
-});
+// Use native Windows 11 system UI fonts with tabular numerals.
 static SANS_SYSTEM: LazyLock<Font> = LazyLock::new(|| {
     stack(
         "Segoe UI Variable Text",
@@ -26,9 +22,8 @@ static SANS_SYSTEM: LazyLock<Font> = LazyLock::new(|| {
     )
 });
 static MONO_CASCADIA: LazyLock<Font> =
-    LazyLock::new(|| stack("Cascadia Mono", &["MiSans", "Microsoft YaHei UI"]));
-static MONO_CONSOLAS: LazyLock<Font> =
-    LazyLock::new(|| stack("Consolas", &["MiSans", "Microsoft YaHei UI"]));
+    LazyLock::new(|| stack("Cascadia Mono", &["Microsoft YaHei UI"]));
+static MONO_CONSOLAS: LazyLock<Font> = LazyLock::new(|| stack("Consolas", &["Microsoft YaHei UI"]));
 
 pub(crate) fn mono() -> Font {
     if crate::fonts::families().cascadia {
@@ -38,28 +33,16 @@ pub(crate) fn mono() -> Font {
     }
 }
 pub(crate) fn ui() -> Font {
-    if crate::fonts::families().misans {
-        SANS_MISANS.clone()
-    } else {
-        SANS_SYSTEM.clone()
-    }
+    SANS_SYSTEM.clone()
 }
 
 pub(crate) fn medium() -> Font {
-    let mut font = ui();
-    if crate::fonts::families().misans {
-        font.weight = FontWeight(380.);
-    }
-    font
+    ui()
 }
 
 pub(crate) fn semibold() -> Font {
     Font {
-        weight: if crate::fonts::families().misans {
-            FontWeight(520.)
-        } else {
-            FontWeight::SEMIBOLD
-        },
+        weight: FontWeight::SEMIBOLD,
         ..ui()
     }
 }

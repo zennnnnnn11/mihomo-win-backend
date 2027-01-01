@@ -1,14 +1,13 @@
 use crate::{
-    bridge::{State, catalog::Nodes},
-    components::{ActionButton, PageHeader, SegmentedControl, Ui, column, focus_ring, row},
-    model::{Action, Key, Page},
-    shell::Meridian,
+    bridge::State,
+    components::{ActionButton, PageHeader, SegmentedControl, Ui, column, row},
+    model::{Action, Key, Page, RowTarget},
     surface::{self, CONTROL, OVERLAY},
     theme::Palette,
     typography::{body_strong, caption, number},
     workspace::{Sort, Strip, Task, delay},
 };
-use gpui::{Div, MouseButton, Role, WeakEntity, div, prelude::*, px, uniform_list};
+use gpui::{Div, div, prelude::*, px};
 use mihomo_backend::controller::{GroupKind, Proxy, ProxyGroup};
 
 fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
@@ -37,11 +36,11 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .bg(ui.colors.subtle_hover.opacity(ui.highlight_in("group", i)))
                 .relative()
                 .flex_none()
-                .w(px(if ui.wide { 166. } else { 121. }))
-                .h(ui.fit(65., 57.))
+                .w(px(if ui.wide { 168. } else { 120. }))
+                .h(ui.fit(64., 56.))
                 .justify_center()
-                .gap(px(2.))
-                .px(px(13.))
+                .gap(px(4.))
+                .px(px(12.))
                 .child(
                     surface::card(ui.colors)
                         .bg(fill)
@@ -53,7 +52,7 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                     div()
                         .truncate()
                         .text_size(px(12.))
-                        .line_height(px(17.))
+                        .line_height(px(16.))
                         .text_color(ui.colors.secondary)
                         .child(
                             g.fixed
@@ -75,7 +74,7 @@ fn toolbar(ui: &Ui<'_, '_>, g: &ProxyGroup) -> Div {
     row()
         .flex_none()
         .gap(px(8.))
-        .my(ui.fit(16., 10.))
+        .my(ui.fit(16., 8.))
         .child(
             div()
                 .flex_1()
@@ -107,112 +106,106 @@ fn latency(colors: &Palette, p: &Proxy) -> gpui::Rgba {
         colors.critical
     }
 }
-struct Grid {
-    colors: &'static Palette,
-    view: Option<WeakEntity<Meridian>>,
-    data: std::sync::Arc<Nodes>,
-    group: usize,
-    order: std::sync::Arc<Vec<usize>>,
-    columns: usize,
-    row_height: f32,
-    fade: f32,
-    busy: Option<Action>,
-    mark: crate::kinetic::Mark,
-}
-impl Grid {
-    fn card(&self, g: &ProxyGroup, i: usize) -> Div {
-        let Some(p) = g
-            .members
-            .get(i)
-            .and_then(|name| self.data.entries.get(name))
-        else {
-            return div().flex_1();
-        };
-        let active = g.fixed.as_ref().or(g.selected.as_ref()) == Some(&p.name);
-        let colors = self.colors;
-        let bg = surface::card(colors).when(active, |el| {
-            el.border_color(colors.accent).bg(colors.accent.alpha(0.04))
-        });
-        let weak = self.view.clone();
-        let probe = Action::Desk(Task::Single(i));
-        let tag = caption(&p.protocol.to_uppercase())
-            .text_color(colors.secondary)
-            .rounded(px(CONTROL))
-            .px(px(6.))
-            .py(px(2.))
-            .bg(colors.subtle_hover)
-            .min_w_0()
-            .truncate();
-        let test = row()
-            .id(("delay", i))
-            .h(px(27.))
-            .px(px(4.))
-            .flex_none()
-            .opacity(0.45 + self.fade * 0.55)
-            .when_some(weak, |el, view| {
-                el.tab_index(0)
-                    .role(Role::Button)
-                    .aria_label("测试延迟")
-                    .cursor_pointer()
-                    .hover(|s| s.rounded(px(CONTROL)).bg(colors.subtle_hover))
-                    .focus_visible(focus_ring(colors, CONTROL))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, w, cx| {
-                        cx.stop_propagation();
-                        let _ = view.update(cx, |v, cx| v.activate(probe, w, cx));
-                    })
-            })
-            .when_else(
-                self.busy == Some(probe),
-                |el| el.child(self.mark.indicator()),
-                |el| el.child(number(delay(p), 13.).text_color(latency(colors, p))),
-            );
-        div().flex_1().min_w_0().h_full().child(
-            column()
-                .id(("node", i))
-                .relative()
-                .size_full()
-                .justify_between()
-                .px(px(16.))
-                .py(px(10.))
-                .child(bg)
-                .when_some(self.view.clone(), |el, view| {
-                    el.tab_index(0)
-                        .role(Role::Button)
-                        .aria_label(p.name.clone())
-                        .aria_selected(active)
-                        .cursor_pointer()
-                        .hover(|s| {
-                            s.rounded(px(OVERLAY))
-                                .bg(colors.subtle_hover.opacity(if active { 0.5 } else { 1. }))
-                        })
-                        .focus_visible(focus_ring(colors, OVERLAY))
-                        .on_click(move |_, w, cx| {
-                            let _ = view
-                                .update(cx, |v, cx| v.activate(Action::Desk(Task::Pick(i)), w, cx));
-                        })
-                })
-                .child(body_strong(p.name.clone()).min_w_0().truncate())
-                .child(row().justify_between().child(tag).child(test)),
+fn card(ui: &Ui<'_, '_>, g: &ProxyGroup, i: usize, position: usize) -> Div {
+    let m = ui.model;
+    let Some(p) = g
+        .members
+        .get(i)
+        .and_then(|name| m.snapshot.nodes.entries.get(name))
+    else {
+        return div().flex_1();
+    };
+    let id = m.node_id(i);
+    let node = RowTarget::Node(id);
+    let test = RowTarget::Delay(id);
+    let active = g.fixed.as_ref().or(g.selected.as_ref()) == Some(&p.name);
+    let colors = ui.colors;
+    let bg = surface::card(colors).when(active, |el| {
+        el.border_color(colors.accent).bg(colors.accent.alpha(0.04))
+    });
+    let probe = Action::Desk(Task::Single(i));
+    let tag = caption(&p.protocol.to_uppercase())
+        .text_color(colors.secondary)
+        .rounded(px(CONTROL))
+        .px(px(8.))
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .bg(colors.subtle_hover)
+        .min_w_0()
+        .truncate();
+    let latency_button = ui
+        .row_button(
+            row().id(("delay", i)),
+            test,
+            "测试延迟",
+            move |this, w, cx| {
+                cx.stop_propagation();
+                this.activate(probe, w, cx);
+            },
         )
-    }
-    fn line(&self, i: usize) -> Div {
-        let mut line = row()
-            .w_full()
-            .h(px(self.row_height))
-            .pb(px(10.))
-            .gap(px(10.));
-        if let Some(g) = self.data.groups.get(self.group) {
-            for col in 0..self.columns {
-                line = line.child(
-                    self.order
-                        .get(i * self.columns + col)
-                        .map_or_else(|| div().flex_1(), |&j| self.card(g, j)),
-                );
-            }
+        .debug_selector(|| format!("delay-{position}"))
+        .when(
+            !ui.inert,
+            gpui::InteractiveElement::block_mouse_except_scroll,
+        )
+        .h(px(28.))
+        .px(px(4.))
+        .flex_none()
+        .bg(ui.row_fill(test))
+        .opacity(0.45 + m.value(Key::Delay) * 0.55)
+        .when_else(
+            m.pending == Some(probe),
+            |el| el.child(m.mark.indicator()),
+            |el| el.child(number(delay(p), 13.).text_color(latency(colors, p))),
+        );
+    let name = gpui::SharedString::from(format!("node-{}-{}", id.catalogue, id.group));
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(bg)
+        .child(
+            ui.row_button(
+                column().id((name, i)),
+                node,
+                p.name.clone(),
+                move |this, w, cx| this.activate(Action::Desk(Task::Pick(i)), w, cx),
+            )
+            .debug_selector(|| format!("node-{position}"))
+            .aria_selected(active)
+            .size_full()
+            .rounded(px(OVERLAY))
+            .bg(ui.row_fill(node))
+            .justify_between()
+            .px(px(16.))
+            .py(px(8.))
+            .child(body_strong(p.name.clone()).min_w_0().truncate())
+            .child(row().justify_between().child(tag).child(latency_button)),
+        )
+}
+
+fn columns(wide: bool) -> usize {
+    if wide { 3 } else { 2 }
+}
+
+fn line(ui: &Ui<'_, '_>, i: usize) -> Div {
+    let m = ui.model;
+    let count = columns(ui.wide);
+    let mut line = row().pb(px(8.)).gap(px(8.));
+    if let Some(g) = m.snapshot.nodes.groups.get(m.desk.group) {
+        for col in 0..count {
+            let position = i * count + col;
+            line = line.child(
+                m.desk
+                    .order
+                    .get(position)
+                    .map_or_else(|| div().flex_1(), |&j| card(ui, g, j, position)),
+            );
         }
-        line
     }
+    line
 }
 
 fn node_list_id(name: &str, sort: Sort, filter: &str) -> gpui::SharedString {
@@ -234,55 +227,24 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         return page.child(super::stopped(ui));
     }
     let Some(g) = data.groups.get(m.desk.group) else {
-        return page.child(crate::components::InfoBar::Information.with_actions(
+        return page.child(crate::components::empty_state(
             ui,
-            "暂无线路可用，请刷新策略组",
-            ActionButton::Primary.render(ui, "刷新", Action::Desk(Task::Load)),
+            "暂无线路可用",
+            Some("请刷新策略组"),
+            Some(row().child(ActionButton::Primary.render(ui, "刷新", Action::Desk(Task::Load)))),
         ));
     };
     page = page.child(groups(ui)).child(toolbar(ui, g));
-    let grid = Grid {
-        colors: ui.colors,
-        data: data.clone(),
-        view: (!ui.inert).then(|| ui.cx.weak_entity()),
-        group: m.desk.group,
-        order: m.desk.order.clone(),
-        columns: if ui.wide { 3 } else { 2 },
-        row_height: if ui.short { 78. } else { 84. },
-        fade: m.value(Key::Delay),
-        busy: m.pending,
-        mark: m.mark,
-    };
-    let rows = grid.order.len().div_ceil(grid.columns);
     let id = node_list_id(&g.name, m.desk.sort, &m.desk.filter);
-    ui.scroll.nodes.identify(&id);
-    page.child(
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .when_else(
-                rows == 0,
-                |el| {
-                    el.child(
-                        div()
-                            .mt(px(22.))
-                            .text_color(ui.colors.secondary)
-                            .child("没有匹配的线路，请尝试其他名称或协议。"),
-                    )
-                },
-                |el| {
-                    el.child(
-                        uniform_list(id, rows, move |range, _, _| {
-                            range.map(|i| grid.line(i)).collect()
-                        })
-                        .size_full()
-                        .map(|list| ui.scroll.nodes.list(ui, list)),
-                    )
-                },
-            ),
-    )
+    page.child(super::table(
+        ui,
+        &ui.scroll.nodes,
+        id,
+        m.desk.order.len().div_ceil(columns(ui.wide)),
+        if ui.short { 80. } else { 84. },
+        "没有匹配的线路，请尝试其他名称或协议。",
+        line,
+    ))
     .child(
         row()
             .mt(px(8.))
@@ -299,7 +261,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             .child(
                 ActionButton::Ghost
                     .render(ui, "刷新线路", Action::Desk(Task::Load))
-                    .mr(px(-10.)),
+                    .map(ActionButton::trailing),
             ),
     )
 }

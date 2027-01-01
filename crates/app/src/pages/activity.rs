@@ -1,16 +1,14 @@
 use super::connection::{chain, destination, protocol, rule};
 use crate::{
     bridge::{FlowRate, State},
-    components::{
-        ActionButton, Card, InfoBar, PageHeader, SegmentedControl, Ui, column, focus_ring, row,
-    },
+    components::{ActionButton, Card, InfoBar, PageHeader, SegmentedControl, Ui, column, row},
     format::{bytes, duration, rate, timestamp, timestamp_zone},
-    model::{Action, AppModel, Page},
+    model::{Action, AppModel, Page, RowTarget},
     monitor::{ConnectionSort, ConnectionView, Control, Tab},
     typography::{body_strong, caption, mono, number},
     workspace::{Confirm, Strip},
 };
-use gpui::{Div, Role, Stateful, div, prelude::*, px};
+use gpui::{Div, div, prelude::*, px};
 use mihomo_backend::controller::{Connection, LogEntry, LogSeverity};
 
 fn address(flow: &Connection) -> String {
@@ -31,21 +29,15 @@ fn route(flow: &Connection) -> String {
     text.replace("\r\n", " ").replace(BREAKS, " ")
 }
 
-fn interactive(
-    ui: &Ui<'_, '_>,
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-) -> Stateful<Div> {
-    let p = ui.colors;
-    row().id(id).when(!ui.inert, |el| {
-        el.tab_index(0)
-            .role(Role::Button)
-            .aria_label(label)
-            .cursor_pointer()
-            .rounded(px(crate::surface::CONTROL))
-            .hover(move |s| s.bg(p.subtle_hover))
-            .focus_visible(focus_ring(p, crate::surface::CONTROL))
-    })
+fn row_divider(ui: &Ui<'_, '_>) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .mx(px(8.))
+        .h(px(1.))
+        .bg(ui.colors.divider)
 }
 
 fn main_column(ui: &Ui<'_, '_>, flow: &Connection) -> Div {
@@ -57,12 +49,12 @@ fn main_column(ui: &Ui<'_, '_>, flow: &Connection) -> Div {
     column()
         .flex_1()
         .min_w_0()
-        .gap(px(3.))
+        .gap(px(4.))
         .child(
             row()
                 .gap(px(8.))
                 .child(body_strong(address(flow)).min_w_0().truncate())
-                .child(crate::components::badge(ui, protocol(flow.network)).px(px(6.)))
+                .child(crate::components::badge(ui, protocol(flow.network)))
                 .when(ui.wide, |el| {
                     el.child(
                         div()
@@ -79,7 +71,7 @@ fn main_column(ui: &Ui<'_, '_>, flow: &Connection) -> Div {
             div()
                 .truncate()
                 .text_size(px(12.))
-                .line_height(px(17.))
+                .line_height(px(16.))
                 .text_color(ui.colors.secondary)
                 .child(route(flow)),
         )
@@ -92,7 +84,7 @@ fn amounts(ui: &Ui<'_, '_>, flow: &Connection, speed: Option<FlowRate>, end: Opt
             .items_end()
             .w(px(width))
             .flex_none()
-            .gap(px(2.))
+            .gap(px(4.))
             .child(number(first, 12.).text_color(ui.colors.secondary))
             .child(number(second, 12.))
     };
@@ -118,13 +110,13 @@ fn amounts(ui: &Ui<'_, '_>, flow: &Connection, speed: Option<FlowRate>, end: Opt
         stats = stats.child(pair(
             speed.map_or_else(String::new, |v| live(v.upload_rate, "↑")),
             speed.map_or_else(String::new, |v| live(v.download_rate, "↓")),
-            102.,
+            104.,
         ));
     } else {
         let current = speed
             .filter(|v| v.total() > 0)
             .map_or_else(String::new, |v| rate(v.total()));
-        return stats.child(pair(current, total, 98.));
+        return stats.child(pair(current, total, 100.));
     }
     stats.child(pair(
         format!("↑ {}", bytes(flow.upload_bytes)),
@@ -154,45 +146,51 @@ fn connection_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         }
     };
     let id = flow.id;
-    let body = interactive(
-        ui,
-        (gpui::ElementId::from(id), "details"),
-        format!("查看连接详情 {}", address(flow)),
-    )
-    .debug_selector(|| format!("connection-row-{position}"))
-    .flex_1()
-    .min_w_0()
-    .h_full()
-    .gap(px(8.))
-    .when(!ui.inert, |el| {
-        el.on_click(ui.cx.listener(move |this, _, w, cx| {
-            this.activate(Action::Monitor(Control::OpenConnection(id)), w, cx);
-        }))
-    })
-    .child(main_column(ui, flow))
-    .child(amounts(ui, flow, speed, end));
-    // Independent sibling hit targets: the close control never bubbles into details.
-    row()
+    let details = RowTarget::Details(id);
+    let body = ui
+        .row_button(
+            row().id((gpui::ElementId::from(id), "details")),
+            details,
+            format!("查看连接详情 {}", address(flow)),
+            move |this, w, cx| this.activate(Action::Monitor(Control::OpenConnection(id)), w, cx),
+        )
+        .debug_selector(|| format!("connection-row-{position}"))
+        .flex_1()
+        .min_w_0()
+        .h_full()
         .gap(px(8.))
-        .border_b_1()
-        .border_color(ui.colors.divider)
+        .child(main_column(ui, flow))
+        .child(amounts(ui, flow, speed, end));
+    // The fill spans the whole row, but details and disconnect are sibling hit targets.
+    row()
+        .debug_selector(|| format!("flow-plate-{position}"))
+        .relative()
+        .rounded(px(crate::surface::CONTROL))
+        .bg(ui.row_fill(details))
+        .px(px(8.))
+        .gap(px(8.))
+        .child(row_divider(ui).debug_selector(|| format!("flow-divider-{position}")))
         .child(body)
         .when(end.is_none(), |el| {
+            let disconnect = RowTarget::Disconnect(id);
             el.child(
-                interactive(ui, (gpui::ElementId::from(id), "disconnect"), "断开此连接")
-                    .debug_selector(|| format!("disconnect-{position}"))
-                    .aria_description(address(flow))
-                    .size(px(28.))
-                    .flex_none()
-                    .justify_center()
-                    .text_color(ui.colors.secondary)
-                    .when(!ui.inert, |el| {
-                        el.on_click(ui.cx.listener(move |this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.activate(Action::Monitor(Control::Close(id)), w, cx);
-                        }))
-                    })
-                    .child(crate::icons::close()),
+                ui.row_button(
+                    row().id((gpui::ElementId::from(id), "disconnect")),
+                    disconnect,
+                    "断开此连接",
+                    move |this, w, cx| {
+                        cx.stop_propagation();
+                        this.activate(Action::Monitor(Control::Close(id)), w, cx);
+                    },
+                )
+                .debug_selector(|| format!("disconnect-{position}"))
+                .aria_description(address(flow))
+                .size(px(28.))
+                .flex_none()
+                .bg(ui.row_fill(disconnect))
+                .justify_center()
+                .text_color(ui.colors.secondary)
+                .child(crate::icons::close()),
             )
         })
 }
@@ -218,21 +216,25 @@ fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         LogSeverity::Warning => ("WARN", ui.colors.caution),
         LogSeverity::Error | LogSeverity::Fatal => ("ERR", ui.colors.critical),
     };
-    let content = interactive(ui, ("copy-log", sequence), "复制日志")
+    let target = RowTarget::Log(sequence);
+    let bound = entry.clone();
+    let content = ui
+        .row_button(
+            row().id(("copy-log", sequence)),
+            target,
+            "复制日志",
+            move |this, _, cx| this.copy_log(&bound, cx),
+        )
         .debug_selector(|| format!("log-row-{position}"))
+        .relative()
         .size_full()
-        .when(!ui.inert, |el| {
-            let bound = entry.clone();
-            el.on_click(
-                ui.cx
-                    .listener(move |this, _, _, cx| this.copy_log(&bound, cx)),
-            )
-        })
-        .gap(px(if ui.wide { 17. } else { 10. }))
-        .border_b_1()
-        .border_color(ui.colors.divider)
+        .px(px(8.))
+        .bg(ui.row_fill(target))
+        .gap(px(if ui.wide { 16. } else { 8. }))
+        .child(row_divider(ui).debug_selector(|| format!("log-divider-{position}")))
         .child(
             number(timestamp(entry.received_at_unix_ms), 12.)
+                .debug_selector(|| format!("log-time-{position}"))
                 .font(mono())
                 .w(px(60.))
                 .flex_none()
@@ -240,7 +242,7 @@ fn log_row(ui: &Ui<'_, '_>, position: usize) -> Div {
         )
         .child(
             row()
-                .gap(px(7.))
+                .gap(px(8.))
                 .w(px(56.))
                 .flex_none()
                 .child(div().size(px(6.)).rounded_full().bg(color))
@@ -345,7 +347,8 @@ fn tools(ui: &Ui<'_, '_>) -> Div {
                             Action::Monitor(Control::Clear),
                             !ui.model.metrics.logs.is_empty(),
                         )
-                        .w(px(52.)),
+                        .w(px(52.))
+                        .map(ActionButton::trailing),
                 ),
         );
     }
@@ -381,6 +384,7 @@ fn tools(ui: &Ui<'_, '_>) -> Div {
                         enabled && confirm.is_none(),
                     )
                     .w(px(84.))
+                    .map(ActionButton::trailing)
                     .debug_selector(|| "flow-action".into()),
             ),
         )
@@ -417,7 +421,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
                             Action::Monitor(Control::CopyLogs),
                             !monitor.logs.is_empty(),
                         )
-                        .mr(px(-10.))
+                        .map(ActionButton::trailing)
                         .debug_selector(|| "copy-logs".into()),
                 )
             }),
@@ -432,7 +436,7 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
                 monitor.view, monitor.sort, monitor.connection_query
             ),
             monitor.connections.len(),
-            62.,
+            64.,
             "暂无匹配的连接",
             connection_row,
         ),
@@ -448,10 +452,11 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     };
     page.child(tools(ui).mb(ui.fit(16., 12.))).child(
         Card::panel(ui)
+            .debug_selector(|| "activity-card".into())
             .min_h_0()
             .flex_1()
-            .px(px(if ui.wide { 20. } else { 12. }))
-            .py(px(7.))
+            .px(px(if ui.wide { 12. } else { 4. }))
+            .py(px(8.))
             .child(table),
     )
 }

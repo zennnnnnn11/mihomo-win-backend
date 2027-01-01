@@ -66,8 +66,15 @@ fn subscription_patch(
 
 impl Meridian {
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.model.drawer() {
+            self.model.reset_overlay();
+            self.release_sheet(w, cx);
+        }
+    }
+
+    pub(super) fn release_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.cancel();
         self.cancel_read();
-        self.model.reset_overlay();
         self.fields.reset_probe(
             &mihomo_backend::controller::DelayProbeOverride::default(),
             cx,
@@ -118,8 +125,8 @@ impl Meridian {
                 .interval
                 .update(cx, |e, cx| e.reset(interval.to_string(), cx));
         }
-        self.model.overlay = Overlay::Profile;
-        let focus = if p.is_some() {
+        self.model.open_overlay(Overlay::Profile);
+        let focus = if idx.is_some() {
             &self.fields.display
         } else {
             &self.fields.url
@@ -296,7 +303,7 @@ impl Meridian {
             && self.model.notice == self.model.desk.error
         {
             self.model.notice = None;
-            self.notice_timer = None;
+            self.notice_changed(cx);
         }
         self.model.strip(strip, i);
         if strip == Strip::ImportSource {
@@ -447,7 +454,8 @@ impl Meridian {
                 if let Some(detail) = ConnectionDetail::find(data, id) {
                     self.scroll.form.reset();
                     desk.confirm.cancel_close();
-                    self.model.overlay = Overlay::Connection(Box::new(detail));
+                    self.model
+                        .open_overlay(Overlay::Connection(Box::new(detail)));
                     self.fields.viewer_focus.focus(window, cx);
                 }
                 return;

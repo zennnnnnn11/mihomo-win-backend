@@ -196,14 +196,17 @@ pub(crate) fn slug(
 }
 
 impl Snapshot {
+    pub(crate) fn active_profile(&self) -> Option<&Profile> {
+        let name = self.settings.active_profile.as_ref()?;
+        self.library.iter().find(|p| &p.name == name)
+    }
+
     pub(super) fn sync_profile(&mut self) {
         self.profiles = Some(self.library.len());
-        let current = self
-            .library
-            .iter()
-            .find(|p| Some(&p.name) == self.settings.active_profile.as_ref());
+        let current = self.active_profile();
+        let usage = current.and_then(|p| p.remote.as_ref()?.usage);
         self.profile = current.map(|p| p.display.clone());
-        self.usage = current.and_then(|p| p.remote.as_ref()?.usage);
+        self.usage = usage;
     }
 }
 

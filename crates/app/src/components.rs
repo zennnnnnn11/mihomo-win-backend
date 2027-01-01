@@ -1,5 +1,5 @@
 use crate::{
-    model::{Action, AppModel, Group, Key, Page, Setting},
+    model::{Action, AppModel, Group, Key, Page, RowTarget, Setting},
     shell::Meridian,
     surface::{self, CONTROL},
     theme::{Palette, mix},
@@ -33,7 +33,9 @@ pub(crate) fn badge(ui: &Ui<'_, '_>, text: impl Into<gpui::SharedString>) -> Div
     div()
         .rounded(px(CONTROL))
         .px(px(8.))
-        .py(px(2.))
+        .h(px(20.))
+        .flex()
+        .items_center()
         .flex_none()
         .text_size(px(12.))
         .line_height(px(16.))
@@ -46,7 +48,7 @@ pub(crate) fn divider(ui: &Ui<'_, '_>) -> Div {
     div().h(px(1.)).w_full().flex_none().bg(ui.colors.divider)
 }
 
-pub(crate) fn progress(ui: &Ui<'_, '_>, fraction: f32) -> Div {
+pub(crate) fn progress(ui: &Ui<'_, '_>, fraction: f32, color: gpui::Rgba) -> Div {
     row()
         .relative()
         .w_full()
@@ -65,7 +67,7 @@ pub(crate) fn progress(ui: &Ui<'_, '_>, fraction: f32) -> Div {
                 .h_full()
                 .rounded_full()
                 .w(relative(fraction.clamp(0., 1.)))
-                .bg(ui.colors.accent),
+                .bg(color),
         )
 }
 
@@ -114,42 +116,162 @@ impl Ui<'_, '_> {
         if self.inert {
             return control;
         }
-        let cx = self.cx;
-        control
+        let generation = self.model.interaction_generation;
+        self.bind_feedback(control, [Key::Hover(id, scope), Key::Press(id, scope)])
             .tab_index(0)
             .role(Role::Button)
             .aria_label(label)
             .accessibility_id(id)
             .focus_visible(focus_ring(self.colors, CONTROL))
             .cursor_pointer()
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                this.model.feedback(Key::Hover(id, scope), *over);
-                if !over {
-                    this.model.feedback(Key::Press(id, scope), false);
+            .on_click(self.cx.listener(move |this, _, window, cx| {
+                if this.model.interaction_generation == generation {
+                    this.activate(action, window, cx);
                 }
-                cx.notify();
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.model.feedback(Key::Press(id, scope), true);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.model.feedback(Key::Press(id, scope), false);
-                    cx.notify();
-                }),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.activate(action, window, cx)))
     }
+
+    pub(crate) fn row_fill(&self, target: RowTarget) -> gpui::Rgba {
+        let p = self.colors;
+        let over = self.model.value(Key::RowHover(target));
+        let press = self.model.value(Key::RowPress(target));
+        mix(p.subtle_hover.opacity(over), p.subtle_pressed, press)
+    }
+
+    pub(crate) fn row_button(
+        &self,
+        control: Stateful<Div>,
+        target: RowTarget,
+        label: impl Into<gpui::SharedString>,
+        click: impl Fn(&mut Meridian, &mut gpui::Window, &mut Context<Meridian>) + 'static,
+    ) -> Stateful<Div> {
+        if self.inert {
+            return control;
+        }
+        let generation = self.model.interaction_generation;
+        let color = self.colors.primary;
+        self.bind_feedback(control, [Key::RowHover(target), Key::RowPress(target)])
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .rounded(px(CONTROL))
+            // Keep the focus stroke entirely inside the virtual list's content mask.
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), color.into())
+                        .spread_radius(px(2.))
+                        .inset(),
+                ])
+            })
+            .on_click(self.cx.listener(move |this, _, window, cx| {
+                if this.model.interaction_generation == generation
+                    && this.model.current_target(Key::RowHover(target))
+                {
+                    click(this, window, cx);
+                }
+            }))
+    }
+
+    fn bind_feedback(&self, el: Stateful<Div>, keys: [Key; 2]) -> Stateful<Div> {
+        let [hover, press] = keys;
+        let generation = self.model.interaction_generation;
+        let update = move |this: &mut Meridian, key, on, cx: &mut Context<Meridian>| {
+            let model = &mut this.model;
+            if model.interaction_generation != generation || !model.current_target(key) {
+                return;
+            }
+            let now = cx.background_executor().now();
+            let mut changed = model.feedback(key, on, now);
+            if key == hover && !on {
+                changed |= model.feedback(press, false, now);
+            }
+            if changed {
+                cx.notify();
+            }
+        };
+        let release = move |this: &mut Meridian,
+                            event: &gpui::MouseUpEvent,
+                            _: &mut gpui::Window,
+                            cx: &mut Context<Meridian>| {
+            if event.button == MouseButton::Left {
+                update(this, press, false, cx);
+            }
+        };
+        el.when(keys.iter().any(|&k| self.model.has_feedback(k)), |el| {
+            let mark = self
+                .cx
+                .processor(move |this, (), _, _| this.model.mark_feedback(keys));
+            el.child(
+                canvas(
+                    move |bounds, window, cx| {
+                        if bounds.intersects(&window.content_mask().bounds) {
+                            mark((), window, cx);
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
+        .on_hover(
+            self.cx
+                .listener(move |this, over: &bool, _, cx| update(this, hover, *over, cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            self.cx.listener(move |this, _, _, cx| {
+                update(this, press, true, cx);
+                if matches!(press, Key::RowPress(RowTarget::Delay(_))) {
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        // A nested click can stop bubbling. Release before GPUI dispatches it.
+        .capture_any_mouse_up(self.cx.listener(release))
+        .on_mouse_up_out(MouseButton::Left, self.cx.listener(release))
+    }
+}
+
+pub(crate) fn empty_state(
+    ui: &Ui<'_, '_>,
+    title: &'static str,
+    detail: Option<&'static str>,
+    action: Option<Div>,
+) -> Div {
+    column()
+        .min_h_0()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .px(ui.fit(24., 16.))
+        .text_center()
+        .text_color(ui.colors.secondary)
+        .child(
+            div()
+                .max_w(px(360.))
+                .font(medium())
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .child(title),
+        )
+        .when_some(detail, |el, text| {
+            el.child(
+                div()
+                    .mt(px(4.))
+                    .max_w(px(360.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(text),
+            )
+        })
+        .when_some(action, |el, button| el.child(button.mt(px(12.))))
 }
 
 pub(crate) struct Card;
 impl Card {
-    const ROW_INSET: f32 = 20.;
+    pub(crate) const ROW_INSET: f32 = 20.;
 
     pub(crate) fn panel(ui: &Ui<'_, '_>) -> Div {
         column()
@@ -251,11 +373,12 @@ impl PageHeader {
     ) -> Div {
         column()
             .flex_none()
-            .gap(ui.fit(6., 4.))
-            .mb(ui.fit(21., 12.))
+            .gap(ui.fit(8., 4.))
+            .mb(ui.fit(20., 12.))
             .child(
                 row()
                     .justify_between()
+                    .debug_selector(|| "page-heading".into())
                     .child(title(page.title()))
                     .child(actions),
             )
@@ -380,7 +503,7 @@ impl ToggleSwitch {
 pub(crate) struct SegmentedControl;
 impl SegmentedControl {
     pub(crate) fn render(ui: &Ui<'_, '_>, g: Group) -> Div {
-        let cell = if g == Group::Log { 48. } else { 58. };
+        let cell = if g == Group::Log { 48. } else { 60. };
         Self::buttons(
             ui,
             g.labels(),
@@ -411,31 +534,32 @@ impl SegmentedControl {
     ) -> Div {
         let x = ui.model.value(key) * cell;
         let p = ui.colors;
+        let pressed = titles
+            .get(current)
+            .map_or(0., |title| ui.model.value(Key::Press(title, usize::MAX)));
+        // Keep the track stroke and hover plates out of layout. The pill covers
+        // the plates while crossing cells, and the full 32px cells own input.
+        let hover = row()
+            .absolute()
+            .inset_0()
+            .children(titles.iter().enumerate().map(|(i, &title)| {
+                div().relative().w(px(cell)).h_full().child(
+                    div()
+                        .absolute()
+                        .inset(px(2.))
+                        .rounded(px(CONTROL))
+                        .when(i != current, |plate| {
+                            plate.bg(p.subtle_hover.opacity(ui.highlight(title)))
+                        }),
+                )
+            }));
         row()
             .relative()
             .flex_none()
             .h(px(32.))
-            .rounded(px(CONTROL))
-            .bg(p.subtle_hover)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(x))
-                    .h_full()
-                    .w(px(cell))
-                    .child(surface::control(p, p.control, false, 0.))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left(px((cell - 16.) / 2.))
-                            .w(px(16.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(p.accent),
-                    ),
-            )
+            .child(surface::segment_track(p))
+            .child(hover)
+            .child(surface::segment_pill(p, x, cell, pressed))
             .children(titles.iter().enumerate().map(|(i, &title)| {
                 let selected = i == current;
                 ui.button(title, title, action(i))
@@ -447,12 +571,17 @@ impl SegmentedControl {
                     )
                     .role(Role::RadioButton)
                     .aria_toggled(selected.into())
-                    .font(medium())
+                    .font(if selected {
+                        crate::typography::semibold()
+                    } else {
+                        medium()
+                    })
                     .w(px(cell))
                     .h_full()
                     .rounded(px(CONTROL))
-                    .bg(p.subtle_hover.opacity(ui.highlight(title)))
                     .text_size(px(14.))
+                    .line_height(px(20.))
+                    .whitespace_nowrap()
                     .text_color(if selected { p.primary } else { p.secondary })
                     .child(title)
             }))
@@ -467,6 +596,11 @@ pub(crate) enum ActionButton {
     Destructive,
 }
 impl ActionButton {
+    /// Align the text of a borderless end action without moving its hit box past the page.
+    pub(crate) fn trailing(button: Stateful<Div>) -> Stateful<Div> {
+        button.pr_0().justify_end()
+    }
+
     pub(crate) fn render(
         self,
         ui: &Ui<'_, '_>,
@@ -559,7 +693,7 @@ impl ActionButton {
             .when_else(
                 matches!(self, Self::Primary | Self::Secondary),
                 |el| el.min_w(px(80.)).px(px(12.)),
-                |el| el.px(px(10.)),
+                |el| el.px(px(8.)),
             )
             .flex_none()
             .text_size(px(14.))
@@ -582,7 +716,8 @@ impl StatusPill {
         let p = ui.colors;
         let over = ui.model.value(Key::Hover("endpoint", usize::MAX));
         let press = ui.model.value(Key::Press("endpoint", usize::MAX));
-        let copied = ui.model.notice == Some("已复制");
+        let copied =
+            ui.model.copy != crate::motion::Countdown::Off || ui.model.notice == Some("已复制");
         let text = if copied {
             "已复制".to_owned()
         } else {
@@ -639,7 +774,7 @@ impl InfoBar {
         row()
             .gap(px(12.))
             .px(px(12.))
-            .py(px(10.))
+            .py(px(8.))
             .flex_none()
             .rounded(px(CONTROL))
             .border_1()

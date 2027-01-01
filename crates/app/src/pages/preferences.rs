@@ -178,21 +178,21 @@ fn firewall(ui: &Ui<'_, '_>) -> Div {
     row()
         .justify_between()
         .px(px(20.))
-        .py(px(15.))
+        .py(px(16.))
         .child(
             column()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(label("Windows 防火墙放行"))
                 .child(row().child(crate::components::badge(ui, info))),
         )
         .child(
             row()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(ActionButton::Secondary.render(ui, "配置放行", Action::Firewall(true)))
                 .child(
                     ActionButton::Destructive
                         .render(ui, "移除规则", Action::Firewall(false))
-                        .mr(px(-10.)),
+                        .map(ActionButton::trailing),
                 ),
         )
 }
@@ -273,7 +273,7 @@ fn resolution(ui: &Ui<'_, '_>) -> Div {
                     .child(
                         ActionButton::Ghost
                             .render(ui, "清空 FakeIP", Action::FlushFakeip)
-                            .mr(px(-10.)),
+                            .map(ActionButton::trailing),
                     ),
             ),
         ],
@@ -385,7 +385,7 @@ fn core(ui: &Ui<'_, '_>) -> Div {
         .any(|asset| !matches!(asset, Asset::Mrs { .. }))
     {
         controls = controls.child(
-            row().flex_wrap().gap(px(6.)).children(
+            row().flex_wrap().gap(px(8.)).children(
                 buttons
                     .into_iter()
                     .filter(|(asset, _, _)| caps.assets.contains(asset))

@@ -12,7 +12,7 @@ fn note(ui: &Ui<'_, '_>, text: &'static str, error: bool) -> Div {
         .flex_1()
         .justify_center()
         .items_center()
-        .px(px(18.))
+        .px(px(16.))
         .text_size(px(13.))
         .text_color(if error {
             ui.colors.critical
@@ -49,33 +49,29 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
         Load::Error(error) => note(ui, error, true),
         Load::Ready(doc) => yaml(ui, doc.len()),
     };
-    super::panel(
-        ui,
-        if ui.wide { 680. } else { 568. },
-        viewer.display.clone(),
-    )
-    .track_focus(&ui.fields.viewer_focus)
-    .child(tools)
-    .child(
-        column()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .p(px(12.))
-            .bg(ui.colors.subtle_hover)
-            .border_1()
-            .border_color(ui.colors.card_stroke)
-            .rounded(px(crate::surface::CONTROL))
-            .child(content),
-    )
-    .child(
-        super::footer(ui)
-            .justify_between()
-            .text_color(ui.colors.secondary)
-            .text_size(px(12.))
-            .child(number(viewer.name.to_string(), 12.).min_w_0().truncate())
-            .child("只读  ·  可能包含敏感信息"),
-    )
+    super::panel(ui)
+        .track_focus(&ui.fields.viewer_focus)
+        .child(tools)
+        .child(
+            column()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .p(px(12.))
+                .bg(ui.colors.subtle_hover)
+                .border_1()
+                .border_color(ui.colors.card_stroke)
+                .rounded(px(crate::surface::CONTROL))
+                .child(content),
+        )
+        .child(
+            super::footer(ui)
+                .justify_between()
+                .text_color(ui.colors.secondary)
+                .text_size(px(12.))
+                .child(number(viewer.name.to_string(), 12.).min_w_0().truncate())
+                .child("只读  ·  可能包含敏感信息"),
+        )
 }
 
 // GPUI measures one item, then builds just the visible range. Every row
@@ -97,19 +93,19 @@ fn yaml(ui: &Ui<'_, '_>, count: usize) -> Div {
                     .ch_advance(system.resolve_font(&mono()), px(13.))
                     .unwrap_or(px(7.2));
                 let shift = -view.scroll.inspection.handle().offset().x;
-                let gutter = if doc.len() > 99_999 { px(70.) } else { px(48.) };
+                let gutter = if doc.len() > 99_999 { px(72.) } else { px(48.) };
                 range
                     .map(|i| {
                         let (start, fragment) = doc.fragment(i, |col| cell * col <= shift);
                         row()
                             .relative()
                             .left(shift)
-                            .w(gutter + cell * doc.columns + px(10.))
+                            .w(gutter + cell * doc.columns + px(12.))
                             .h(px(21.))
                             .child(
                                 number((i + 1).to_string(), 12.)
                                     .w(gutter)
-                                    .pr(px(14.))
+                                    .pr(px(12.))
                                     .text_right()
                                     .flex_none()
                                     .text_color(colors.tertiary),
@@ -206,11 +202,11 @@ pub(super) fn dns(ui: &Ui<'_, '_>, lookup: &Lookup) -> Div {
         }
     };
     let enabled = running && !loading && !invalid;
-    super::panel(ui, 500., "DNS 诊断")
+    super::panel(ui)
         .child(
             row()
                 .flex_none()
-                .gap(px(10.))
+                .gap(px(8.))
                 .child(super::search(ui, &ui.fields.domain))
                 .child(Button::Primary.enabled(
                     ui,
@@ -238,7 +234,7 @@ fn answers(ui: &Ui<'_, '_>, result: &DnsResponse) -> Div {
         .child(
             Button::Ghost
                 .render(ui, "复制全部", Action::Inspect(Op::Copy))
-                .mr(px(-10.)),
+                .map(Button::trailing),
         );
     let list = if result.answers.is_empty() {
         note(ui, diag::empty(result.rcode), false)
@@ -246,9 +242,9 @@ fn answers(ui: &Ui<'_, '_>, result: &DnsResponse) -> Div {
         super::table(
             ui,
             &ui.scroll.inspection,
-            "dns-results".into(),
+            "dns-results",
             result.answers.len(),
-            74.,
+            76.,
             "暂无应答",
             record_row,
         )
@@ -256,7 +252,7 @@ fn answers(ui: &Ui<'_, '_>, result: &DnsResponse) -> Div {
     column()
         .flex_1()
         .min_h_0()
-        .gap(px(6.))
+        .gap(px(8.))
         .child(summary)
         .child(list)
 }
@@ -279,14 +275,14 @@ fn record_row(ui: &Ui<'_, '_>, index: usize) -> Div {
         return div();
     };
     row()
-        .gap(px(6.))
+        .gap(px(8.))
         .border_b_1()
         .border_color(ui.colors.divider)
         .child(
             column()
                 .flex_1()
                 .min_w_0()
-                .gap(px(5.))
+                .gap(px(4.))
                 .child(number(data.clone(), 14.).font(mono()).truncate())
                 .child(
                     row()
@@ -299,7 +295,7 @@ fn record_row(ui: &Ui<'_, '_>, index: usize) -> Div {
                         )
                         .child(
                             number(format!("TTL {ttl_seconds} s"), 12.)
-                                .w(px(102.))
+                                .w(px(104.))
                                 .flex_none(),
                         )
                         .child(number(name.clone(), 12.).min_w_0().truncate()),
@@ -308,6 +304,6 @@ fn record_row(ui: &Ui<'_, '_>, index: usize) -> Div {
         .child(
             Button::Ghost
                 .render_in(ui, index, "复制", Action::Inspect(Op::CopyAnswer(index)))
-                .mr(px(-10.)),
+                .map(Button::trailing),
         )
 }

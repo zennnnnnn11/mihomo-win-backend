@@ -44,8 +44,8 @@ impl Meridian {
         match action {
             Action::Providers => {
                 self.scroll.form.reset();
-                self.model.overlay = Overlay::Providers;
-                window.blur(cx);
+                self.model.open_overlay(Overlay::Providers);
+                self.fields.viewer_focus.focus(window, cx);
                 if matches!(
                     self.model.snapshot.providers.proxies,
                     crate::bridge::providers::List::Failed(_)
@@ -57,7 +57,7 @@ impl Meridian {
                 self.scroll.form.reset();
                 self.fields
                     .reset_probe(&self.model.snapshot.settings.delay_probe, cx);
-                self.model.overlay = Overlay::Probe;
+                self.model.open_overlay(Overlay::Probe);
                 self.fields
                     .probe_url
                     .read(cx)

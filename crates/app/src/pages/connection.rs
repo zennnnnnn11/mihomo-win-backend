@@ -134,9 +134,11 @@ pub(crate) fn report(detail: &ConnectionDetail) -> String {
 
 fn card(ui: &Ui<'_, '_>, (title, fields): Section) -> Div {
     Card::panel(ui)
-        .p(ui.fit(16., 12.))
-        .gap(px(8.))
-        .child(body_strong(title).mb(px(2.)))
+        .debug_selector(|| format!("section-{title}"))
+        .px(px(16.))
+        .py(px(8.))
+        .gap(px(4.))
+        .child(body_strong(title))
         .children(fields.into_iter().map(|(label, value)| {
             row()
                 .items_start()
@@ -144,18 +146,28 @@ fn card(ui: &Ui<'_, '_>, (title, fields): Section) -> Div {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(74.))
+                        .debug_selector(|| format!("label-{label}"))
+                        .w(px(88.))
+                        .whitespace_nowrap()
+                        .line_height(px(20.))
                         .text_size(px(13.))
                         .text_color(ui.colors.secondary)
                         .child(label),
                 )
-                .child(number(value, 13.).flex_1().min_w_0())
+                .child(
+                    number(value, 13.)
+                        .debug_selector(|| format!("value-{label}"))
+                        .line_height(px(20.))
+                        .flex_1()
+                        .min_w_0(),
+                )
         }))
 }
 
 pub(super) fn drawer(ui: &Ui<'_, '_>, detail: &ConnectionDetail) -> Div {
     let body = column()
         .id("connection-detail")
+        .debug_selector(|| "connection-viewport".into())
         .min_h_0()
         .flex_1()
         .map(|el| ui.scroll.form.panel(ui, el, crate::scroll::Axis::Vertical))
@@ -184,7 +196,7 @@ pub(super) fn drawer(ui: &Ui<'_, '_>, detail: &ConnectionDetail) -> Div {
                     .debug_selector(|| "detail-close".into()),
             )
         });
-    super::panel(ui, if ui.wide { 540. } else { 478. }, "连接详情")
+    super::panel(ui)
         .track_focus(&ui.fields.viewer_focus)
         .child(body)
         .child(footer)

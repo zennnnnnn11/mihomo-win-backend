@@ -24,15 +24,15 @@ pub(crate) enum Strip {
 impl Strip {
     pub(crate) fn options(self) -> (&'static [&'static str], f32) {
         match self {
-            Self::RuleView => (&["规则明细", "规则集"], 85.),
+            Self::RuleView => (&["规则明细", "规则集"], 84.),
             Self::Rules => (&["全部", "已启用", "已禁用"], 60.),
-            Self::Activity => (&["实时连接", "内核日志"], 93.),
+            Self::Activity => (&["实时连接", "内核日志"], 92.),
             Self::ConnectionView => (&["活跃", "已关闭"], 64.),
             Self::ConnectionSort => (&["最新", "速率", "流量"], 48.),
-            Self::Level => (&["信息", "警告", "错误", "调试"], 46.),
-            Self::Sort => (&["默认", "延迟"], 46.),
+            Self::Level => (&["信息", "警告", "错误", "调试"], 48.),
+            Self::Sort => (&["默认", "延迟"], 48.),
             Self::Tab => (&["配置文件", "全局覆写"], 92.),
-            Self::Compilation => (&["保留原配置", "仅提取节点"], 98.),
+            Self::Compilation => (&["保留原配置", "仅提取节点"], 104.),
             Self::ImportSource => (&["远程订阅", "节点链接"], 92.),
             Self::Strategy => (&["Auto", "Direct", "Local", "System"], 68.),
         }

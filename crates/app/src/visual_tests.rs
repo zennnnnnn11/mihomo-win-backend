@@ -2,6 +2,7 @@
 //! Set `MERIDIAN_FRAME_DIR` to an output directory to retain PNGs for review.
 mod activity;
 mod drawers;
+mod feedback;
 mod marks;
 use crate::{
     BackendBridge,

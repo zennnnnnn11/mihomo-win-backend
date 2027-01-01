@@ -1,3 +1,4 @@
+use super::CoreButtons;
 use crate::{
     bridge::{ConfigSync, Metrics, State},
     components::{
@@ -33,6 +34,31 @@ fn hero_detail(s: &crate::bridge::Snapshot, state: State) -> String {
     }
 }
 
+fn hero_heading(ui: &Ui<'_, '_>, state: State) -> Div {
+    row()
+        .gap(px(8.))
+        .child(subtitle(state.title()).debug_selector(|| "hero-title".into()))
+        .when(state == State::Running, |el| {
+            let success = ui.colors.success;
+            el.child(
+                row()
+                    .debug_selector(|| "running-halo".into())
+                    .flex_none()
+                    .size(px(16.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(success.alpha(if ui.colors.dark { 0.16 } else { 0.12 }))
+                    .child(
+                        div()
+                            .debug_selector(|| "running-dot".into())
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(success),
+                    ),
+            )
+        })
+}
+
 fn hero(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let state = match ui.model.pending {
@@ -61,13 +87,7 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         | State::Stopping => None,
     };
     let actions = match state {
-        State::Failed(_) | State::Retrying => row()
-            .when(action == Action::Start && s.library.len() > 1, |el| {
-                el.child(ActionButton::Ghost.render(ui, "切换配置", Action::ChooseProfile))
-            })
-            .when_some(super::secondary_action(s), |el, (title, a)| {
-                el.child(ActionButton::Ghost.render(ui, title, a))
-            }),
+        State::Failed(_) | State::Retrying => super::core_buttons(ui, CoreButtons::HeroRecovery),
         State::Running if s.sync != ConfigSync::Current => {
             row().child(ActionButton::Primary.render(ui, text, action))
         }
@@ -77,7 +97,7 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         | State::Stopped
         | State::Starting
         | State::Reloading
-        | State::Stopping => super::core_buttons(ui),
+        | State::Stopping => super::core_buttons(ui, CoreButtons::Hero),
     };
     let hover = ui.model.value(Key::Hover("hero", usize::MAX));
     let tile = ui.model.mark.tile(ui.colors);
@@ -88,20 +108,16 @@ fn hero(ui: &Ui<'_, '_>) -> Div {
         .rounded(px(crate::surface::OVERLAY))
         .bg(tile.alpha(0.07 + 0.06 * ui.highlight("hero")))
         .child(ui.model.mark.hero(hover, 48.));
-    let heading = row()
-        .gap(px(10.))
-        .child(subtitle(state.title()))
-        .when(state == State::Running, |el| {
-            el.child(div().size(px(7.)).rounded_full().bg(ui.colors.success))
-        });
+    let heading = hero_heading(ui, state);
     column()
         .flex_none()
         .gap(px(8.))
         .child(
             Card::panel(ui).child(
                 row()
-                    .px(px(20.))
-                    .py(ui.fit(20., 14.))
+                    .debug_selector(|| "overview-hero".into())
+                    .px(px(Card::ROW_INSET))
+                    .py(ui.fit(20., 12.))
                     .gap(px(16.))
                     .child(emblem)
                     .child(
@@ -195,7 +211,7 @@ fn speeds(ui: &Ui<'_, '_>) -> Div {
     let rate = data.rates.back();
     let value = |name, v: Option<u64>| {
         column()
-            .gap(px(3.))
+            .gap(px(4.))
             .child(caption_label(ui, name))
             .child(number(
                 v.map_or_else(|| "—".into(), |v| format!("{}/s", bytes(v))),
@@ -203,9 +219,10 @@ fn speeds(ui: &Ui<'_, '_>) -> Div {
             ))
     };
     Card::panel(ui)
-        .px(px(20.))
-        .py(ui.fit(14., 10.))
-        .gap(px(10.))
+        .debug_selector(|| "overview-speeds".into())
+        .px(px(Card::ROW_INSET))
+        .py(ui.fit(12., 8.))
+        .gap(px(8.))
         .child(body_strong("实时速率"))
         .child(
             row()
@@ -217,52 +234,52 @@ fn speeds(ui: &Ui<'_, '_>) -> Div {
 }
 fn status(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
-    let metric = |name, value| {
+    let metric = |name: &'static str, value: Div| {
         row()
+            .flex_grow(1.)
             .justify_between()
-            .child(div().text_color(ui.colors.secondary).child(name))
-            .child(number(value, 13.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(ui.colors.secondary)
+                    .child(gpui::text!(id = name, name)),
+            )
+            .child(value)
     };
-    let usage = s.usage.map_or_else(
-        || "—".into(),
-        |v| {
-            let (used, total) = crate::format::quota(v.download.saturating_add(v.upload), v.total);
-            format!("{used} / {total}")
-        },
-    );
+    let memory = row()
+        .gap(px(8.))
+        .child(number(
+            ui.model.metrics.memory.map_or_else(|| "—".into(), bytes),
+            13.,
+        ))
+        .when(s.state == State::Running, |el| {
+            el.child(
+                ActionButton::Ghost
+                    .render(ui, "释放", Action::Collect)
+                    .h(px(24.))
+                    .map(ActionButton::trailing)
+                    .debug_selector(|| "overview-collect".into()),
+            )
+        });
+    let version = s.version.clone().unwrap_or_else(|| "—".into());
     Card::panel(ui)
-        .px(px(20.))
-        .py(ui.fit(14., 10.))
+        .debug_selector(|| "overview-status".into())
+        .px(px(Card::ROW_INSET))
+        .py(ui.fit(12., 8.))
         .gap(px(8.))
         .text_size(px(13.))
         .child(body_strong("运行状态"))
-        .child(
-            row()
-                .justify_between()
-                .child(div().text_color(ui.colors.secondary).child("内存占用"))
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(number(
-                            ui.model.metrics.memory.map_or_else(|| "—".into(), bytes),
-                            13.,
-                        ))
-                        .when(s.state == State::Running, |el| {
-                            el.child(
-                                ActionButton::Ghost
-                                    .render(ui, "释放", Action::Collect)
-                                    .h(px(24.))
-                                    .px(px(6.)),
-                            )
-                        }),
-                ),
-        )
+        .child(metric("内存占用", memory))
         .child(metric(
             "内核版本",
-            s.version.clone().unwrap_or_else(|| "—".into()),
+            number(version, 13.)
+                .min_w_0()
+                .truncate()
+                .debug_selector(|| "overview-version".into()),
         ))
-        .child(metric("订阅用量", usage))
 }
+
 pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
     let s = &ui.model.snapshot;
     let controls = SettingsCard::stack(
