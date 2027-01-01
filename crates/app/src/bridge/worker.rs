@@ -164,15 +164,18 @@ pub(super) async fn serve(service: &mut impl Service, session: &mut Session) {
             request = session.requests.recv() => match request {
                 Some(Request::Run(command)) => (command, false),
                 Some(Request::Exit) | None => break,
-                Some(Request::StopAndExit(reply)) => {
+                Some(Request::StopAndExit) => {
                     session.running(false);
                     tokio::task::yield_now().await;
                     let result = service.execute(Command::StopCore).await
                         .map(|_| ()).map_err(CommandError::message);
-                    if reply.send(result).is_err() || result.is_ok() {
-                        break;
+                    if result.is_err() {
+                        updates = Updates::publish(service, session).await;
                     }
-                    updates = Updates::publish(service, session).await;
+                    // Earlier foreground replies and any refreshed snapshot
+                    // reach the desktop before it can reopen command admission.
+                    session.send(Event::StopReply(result));
+                    if result.is_ok() { break; }
                     continue;
                 }
             },

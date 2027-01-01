@@ -1,4 +1,4 @@
-use super::{BackendState, CommandResult, Error, ErrorCode, Live, message, watch};
+use super::{BackendState, CommandResult, Error, ErrorCode, Live, Phase, message, watch};
 use crate::bridge::{Metrics, worker::unix_ms};
 use mihomo_backend::controller::{ConnectionId, Connections};
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -28,7 +28,7 @@ async fn reconcile(
 
 struct Batch<'a> {
     samples: &'a watch::Sender<Metrics>,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<Phase>,
     states: watch::Receiver<BackendState>,
 }
 
@@ -54,7 +54,7 @@ impl Batch<'_> {
         if ids.is_empty() {
             return Err("暂无匹配的连接".into());
         }
-        if !*self.shutdown.borrow_and_update()
+        if !self.shutdown.borrow_and_update().accepts_commands()
             || *self.states.borrow_and_update() != BackendState::Ready
         {
             return Err(INTERRUPTED.into());
@@ -64,7 +64,7 @@ impl Batch<'_> {
         let mut busy = false;
         let mut queue = ids.into_iter().peekable();
         while let Some(&id) = queue.peek() {
-            if !*self.shutdown.borrow()
+            if !self.shutdown.borrow().accepts_commands()
                 || *self.states.borrow() != BackendState::Ready
                 || !matches!(self.states.has_changed(), Ok(false))
                 || !Arc::ptr_eq(&session, &self.samples.borrow().session)
@@ -160,7 +160,7 @@ mod tests {
 
     struct Fixture {
         samples: watch::Sender<Metrics>,
-        open: watch::Sender<bool>,
+        open: watch::Sender<Phase>,
         state: watch::Sender<BackendState>,
         ids: Vec<ConnectionId>,
     }
@@ -178,7 +178,7 @@ mod tests {
             data.observe(frame, 1000, std::time::Instant::now());
             Self {
                 samples: watch::channel(data).0,
-                open: watch::channel(true).0,
+                open: watch::channel(Phase::Open).0,
                 state: watch::channel(BackendState::Ready).0,
                 ids,
             }
@@ -288,7 +288,7 @@ mod tests {
             let interrupt = async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if shutdown {
-                    f.open.send_replace(false);
+                    f.open.send_replace(Phase::Closed);
                 } else {
                     f.state.send_replace(BackendState::Offline);
                 }

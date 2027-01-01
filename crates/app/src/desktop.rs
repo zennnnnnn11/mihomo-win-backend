@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::bridge::TelemetryScope;
 use crate::{
-    bridge::{Appearance, Command, Connection, Edit, Event, Snapshot},
+    bridge::{Appearance, Command, Connection, Edit, Event, Snapshot, exit},
     model::{Action, AppModel, Page},
     motion::Frame,
     shell::Meridian,
@@ -101,6 +101,7 @@ pub(crate) fn retained_warning(
         | Event::Background(_)
         | Event::Progress(_)
         | Event::Snapshot(_)
+        | Event::StopReply(_)
         | Event::Done(Ok(_))
         | Event::Saved(Ok(_)) => previous,
     }
@@ -379,31 +380,19 @@ impl Desktop {
         let mut resident = self.updater.is_some();
         let mut deferred = std::collections::VecDeque::new();
         loop {
+            let mut exit_input = None;
             tokio::select! {
                 biased;
                 _ = self.closed.recv() => {
-                    if !resident { break; }
-                    self.suspend(cx).await?;
+                    if resident || !self.connection.client.accepts_commands() {
+                        self.suspend(cx).await?;
+                    } else {
+                        exit_input = Some(exit::Input::AppOnly);
+                    }
                 }
                 action = actions.recv(), if self.updater.is_some() => match action {
-                    Some(TrayAction::Exit) => break,
-                    Some(TrayAction::StopAndExit) => {
-                        // Seal the queue before waiting so a late click cannot
-                        // restart the core behind the stop request.
-                        let Err(message) = self.connection.client.stop_and_exit().await else {
-                            break;
-                        };
-                        // Finish older replies before displaying the failure,
-                        // including when the desktop was suspended in the tray.
-                        while let Ok(event) = self.connection.events.try_recv() {
-                            self.receive(event, cx);
-                        }
-                        if self.closed.try_recv().is_ok() {
-                            self.suspend(cx).await?;
-                        }
-                        self.show(cx, false).await?;
-                        self.receive(Event::Warning(message), cx);
-                    }
+                    Some(TrayAction::Exit) => exit_input = Some(exit::Input::AppOnly),
+                    Some(TrayAction::StopAndExit) => exit_input = Some(exit::Input::StopAndExit),
                     Some(TrayAction::Registered(true)) => resident = true,
                     Some(TrayAction::Registered(false)) | None => {
                         // Never strand an invisible instance without a working icon.
@@ -413,17 +402,29 @@ impl Desktop {
                         self.receive(Event::Warning("托盘不可用，关闭窗口将退出 Meridian"), cx);
                     }
                     Some(TrayAction::Show) => { self.show(cx, false).await?; }
+                    Some(_) if !self.connection.client.accepts_commands() => {}
                     Some(change) if self.resume.busy.get() => deferred.push_back(change),
                     Some(change) => self.apply(change, cx),
-
                 },
                 event = self.connection.events.recv() => {
-                    let event = event.ok_or("backend event channel closed")?;
-                    self.receive(event, cx);
+                    match event.ok_or("backend event channel closed")? {
+                        Event::StopReply(result) => exit_input = Some(exit::Input::StopReply(result)),
+                        event => self.receive(event, cx),
+                    }
                 }
             }
-            // A failed stop may also have consumed the pending command's reply.
-            if !self.resume.busy.get()
+            if let Some(input) = exit_input {
+                match self.connection.client.exit(input) {
+                    exit::Effect::DrainAndExit | exit::Effect::ExitConfirmed => break,
+                    exit::Effect::RequestStop | exit::Effect::Ignore => continue,
+                    exit::Effect::Report(message) => {
+                        self.show(cx, false).await?;
+                        self.receive(Event::Warning(message), cx);
+                    }
+                }
+            }
+            if self.connection.client.accepts_commands()
+                && !self.resume.busy.get()
                 && let Some(change) = deferred.pop_front()
             {
                 self.apply(change, cx);

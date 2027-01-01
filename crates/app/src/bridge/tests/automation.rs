@@ -1,5 +1,6 @@
 use super::*;
 use crate::bridge::{
+    exit::{Effect, Input, Phase},
     preview::Preview,
     worker::{Progress, Schedule, unix_ms},
 };
@@ -94,7 +95,7 @@ impl Harness {
             samples: watch::channel(Metrics::default()).0,
         };
         let client = Client {
-            accepting: watch::channel(true).0,
+            phase: watch::channel(Phase::Open).0,
             requests: tx,
             scope: watch::channel(TelemetryScope::default()).0,
             inspect: visible,
@@ -135,6 +136,12 @@ impl Harness {
             .await
             .unwrap()
             .unwrap()
+    }
+    async fn stop_reply(&mut self) -> Effect {
+        let Event::StopReply(result) = self.next().await else {
+            panic!("missing dedicated stop reply");
+        };
+        self.client.exit(Input::StopReply(result))
     }
     async fn stop(self) {
         self.client.close();
@@ -360,9 +367,9 @@ async fn shutdown_accepts_queued_commands_then_drops_an_unfinished_download() {
         Event::Background(Background::RefreshDue)
     ));
     assert!(h.client.send(Command::RefreshRules));
-    h.client.close();
+    assert_eq!(h.client.exit(Input::AppOnly), Effect::DrainAndExit);
     assert!(!h.client.send(Command::StartCore));
-    assert!(h.client.stop_and_exit().await.is_err());
+    assert_eq!(h.client.exit(Input::StopAndExit), Effect::Ignore);
     assert!(matches!(h.next().await, Event::Catalogues(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
     timeout(Duration::from_secs(1), h.worker)
@@ -376,23 +383,36 @@ async fn shutdown_accepts_queued_commands_then_drops_an_unfinished_download() {
 async fn stop_and_exit_waits_for_its_own_reply_and_allows_retry_on_failure() {
     let mut h = Harness::with_stops([Err("busy".into()), Ok("stopped")]).await;
     assert!(h.client.send(Command::RefreshRules));
-    let (result, ()) = tokio::join!(
-        biased;
-        h.client.stop_and_exit(),
-        async {
-            assert!(!h.client.send(Command::StartCore));
-            assert!(h.client.stop_and_exit().await.is_err());
-        }
-    );
-    assert_eq!(result, Err("busy"));
+    let retained = h.client.clone();
+    assert_eq!(h.client.exit(Input::StopAndExit), Effect::RequestStop);
+    assert!(!retained.send(Command::StartCore));
+    assert_eq!(retained.exit(Input::StopAndExit), Effect::Ignore);
     assert!(matches!(h.next().await, Event::Catalogues(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    assert!(!retained.send(Command::StartCore));
     assert!(matches!(h.next().await, Event::Snapshot(_)));
+    assert_eq!(retained.exit(Input::AppOnly), Effect::Ignore);
+    assert_eq!(retained.exit(Input::StopAndExit), Effect::Ignore);
+    assert_eq!(h.stop_reply().await, Effect::Report("busy"));
     assert!(h.client.send(Command::Refresh));
-    assert_eq!(h.client.stop_and_exit().await, Ok(()));
+    assert_eq!(h.client.exit(Input::StopAndExit), Effect::RequestStop);
     assert!(!h.client.send(Command::StartCore));
     assert!(matches!(h.next().await, Event::Snapshot(_)));
     assert!(matches!(h.next().await, Event::Done(Ok(_))));
+    assert_eq!(h.stop_reply().await, Effect::ExitConfirmed);
+    assert!(!retained.send(Command::StartCore));
     h.worker.await.unwrap();
     assert!(h.events.recv().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreground_teardown_cannot_strand_a_worker_after_a_failed_stop() {
+    let h = Harness::with_stops([Err("offline".into())]).await;
+    assert_eq!(h.client.exit(Input::StopAndExit), Effect::RequestStop);
+    drop(h.events);
+    h.client.close();
+    timeout(Duration::from_secs(1), h.worker)
+        .await
+        .unwrap()
+        .unwrap();
 }

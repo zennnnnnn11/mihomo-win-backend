@@ -2,7 +2,7 @@ mod catalogues;
 mod close;
 use super::{
     AppId, Appearance, Command, CommandError, CommandResult, Edit, Event, INVALID_BYPASS, Outcome,
-    Request, Service, Session, Snapshot, State, Uwp, telemetry::Feed,
+    Request, Service, Session, Snapshot, State, Uwp, exit::Phase, telemetry::Feed,
 };
 use crate::Options;
 use mihomo_backend::{
@@ -121,7 +121,7 @@ struct Refresh {
 struct Live<'a> {
     backend: &'a Backend,
     samples: watch::Sender<super::Metrics>,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<Phase>,
     generation: Option<(std::num::NonZeroU32, u64)>,
     dir: PathBuf,
     states: watch::Receiver<BackendState>,
@@ -482,7 +482,7 @@ pub(super) async fn run(
     feed: Feed,
     o: Options,
     register: tokio::sync::oneshot::Sender<super::Recovery>,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<Phase>,
 ) -> mihomo_backend::Result<()> {
     let mut loaded = false;
     loop {
@@ -534,13 +534,10 @@ pub(super) async fn run(
                         Some(Request::Run(_)) => {
                             session.send(Event::Done(Err("服务未连接，请先重新连接".into())));
                         }
-                        Some(Request::StopAndExit(reply)) => {
-                            if reply
-                                .send(Err("服务未连接，无法确认内核停止，请重新连接"))
-                                .is_err()
-                            {
-                                return Ok(());
-                            }
+                        Some(Request::StopAndExit) => {
+                            session.send(Event::StopReply(Err(
+                                "服务未连接，无法确认内核停止，请重新连接",
+                            )));
                         }
                         Some(Request::Exit) | None => return Ok(()),
                     }

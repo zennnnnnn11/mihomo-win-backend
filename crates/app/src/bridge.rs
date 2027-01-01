@@ -1,6 +1,7 @@
 //! Serial mutations and lossless replies. Only telemetry and its visibility gate
 //! are latest-value channels. No backend or file handles on the GPUI executor.
 pub(crate) mod catalog;
+pub(crate) mod exit;
 mod fixtures;
 mod inspect;
 mod library;
@@ -400,6 +401,7 @@ pub(crate) enum Event {
     Progress(Option<UpdateProgress>),
     Snapshot(Box<Snapshot>),
     Done(CommandResult),
+    StopReply(Result<(), &'static str>),
     Saved(Outcome),
     Warning(&'static str),
 }
@@ -409,7 +411,7 @@ pub(crate) enum Event {
 enum Request {
     Run(Command),
     Exit,
-    StopAndExit(tokio::sync::oneshot::Sender<Result<(), &'static str>>),
+    StopAndExit,
 }
 
 struct Session {
@@ -471,7 +473,7 @@ pub(super) fn revised_rules(
 
 #[derive(Clone)]
 pub(crate) struct Client {
-    accepting: watch::Sender<bool>,
+    phase: watch::Sender<exit::Phase>,
     requests: mpsc::UnboundedSender<Request>,
     scope: watch::Sender<TelemetryScope>,
     inspect: watch::Sender<bool>,
@@ -497,30 +499,53 @@ impl Client {
     pub(crate) fn clear_logs(&self) {
         self.samples.send_modify(|data| data.logs = Arc::default());
     }
+    pub(crate) fn accepts_commands(&self) -> bool {
+        self.phase.borrow().accepts_commands()
+    }
     pub(crate) fn send(&self, command: Command) -> bool {
-        *self.accepting.borrow() && self.requests.send(Request::Run(command)).is_ok()
+        // Hold admission through the enqueue so the exit marker cannot pass us.
+        let phase = self.phase.borrow();
+        phase.accepts_commands() && self.requests.send(Request::Run(command)).is_ok()
     }
-    pub(crate) async fn stop_and_exit(&self) -> Result<(), &'static str> {
-        if !self.accepting.send_replace(false) {
-            return Err("正在退出应用");
-        }
-        let (reply, result) = tokio::sync::oneshot::channel();
-        self.requests
-            .send(Request::StopAndExit(reply))
-            .map_err(|_| "后台连接已关闭，无法确认内核停止")?;
-        let outcome = result.await.map_err(|_| "未能确认内核停止")?;
-        if outcome.is_err() {
-            self.accepting.send_replace(true);
-        }
-        outcome
+
+    fn transition(&self, input: exit::Input) -> exit::Effect {
+        let mut effect = exit::Effect::Ignore;
+        self.phase.send_if_modified(|phase| {
+            let (next, action) = phase.step(input);
+            effect = action;
+            std::mem::replace(phase, next) != next
+        });
+        effect
     }
+
+    pub(crate) fn exit(&self, input: exit::Input) -> exit::Effect {
+        use exit::Effect;
+        // The marker follows accepted commands. Retained views and file
+        // dialogs see the sealed phase before they can enqueue another write.
+        let effect = self.transition(input);
+        match effect {
+            Effect::RequestStop => {
+                if self.requests.send(Request::StopAndExit).is_err() {
+                    return self.transition(exit::Input::StopReply(Err(
+                        "后台连接已关闭，无法确认内核停止",
+                    )));
+                }
+            }
+            Effect::DrainAndExit => {
+                self.suspend();
+                if self.requests.send(Request::Exit).is_err() {
+                    // A completed worker is joined by BackendBridge::shutdown.
+                    eprintln!("Meridian: backend already closed during exit");
+                }
+            }
+            Effect::ExitConfirmed => self.suspend(),
+            Effect::Report(_) | Effect::Ignore => {}
+        }
+        effect
+    }
+
     pub(crate) fn close(&self) {
-        // All producers run on the GPUI foreground thread. The marker follows
-        // every accepted command and survives retained views and file dialogs.
-        if self.accepting.send_replace(false) {
-            self.suspend();
-            let _ = self.requests.send(Request::Exit);
-        }
+        self.exit(exit::Input::Teardown);
     }
     pub(crate) fn scope(&self, scope: TelemetryScope) {
         self.scope.send_if_modified(|v| {
@@ -567,7 +592,7 @@ impl BackendBridge {
             active,
             samples: samples.clone(),
         };
-        let (accepting, shutdown) = watch::channel(true);
+        let (phase, shutdown) = watch::channel(exit::Phase::Open);
         let (register, recovery) = tokio::sync::oneshot::channel();
         let worker = runtime.spawn(async move {
             if options.preview {
@@ -578,7 +603,7 @@ impl BackendBridge {
             }
         });
         let client = Client {
-            accepting,
+            phase,
             requests,
             inspect: observe,
             scope,

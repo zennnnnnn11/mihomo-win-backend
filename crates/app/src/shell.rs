@@ -291,7 +291,7 @@ impl Meridian {
                     self.import_local(path, cx);
                 }
             }
-            Event::Saved(Ok(_)) => {}
+            Event::Saved(Ok(_)) | Event::StopReply(_) => {}
             Event::Warning(msg) | Event::Saved(Err(msg)) => self.report(msg, cx),
         }
         cx.notify();
