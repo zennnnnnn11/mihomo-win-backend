@@ -399,6 +399,9 @@ async fn bypass_edits_and_legacy_preferences_match_the_verified_proxy() -> Resul
     let f = Fixture::new();
     let before = f.inet.current();
     let b = f.open().await;
+    let default_bypass = b.settings()?.system_proxy_bypass;
+    assert!(default_bypass.split(';').any(|entry| entry == "*.local"));
+    assert!(default_bypass.split(';').any(|entry| entry == "<local>"));
     let path = f.config.data_dir.join("backend-state.json");
     let mut legacy = b.settings()?;
     legacy.system_proxy_bypass = ",localhost;\u{3000}::1,corp/;/;\t<local>;;".into();
