@@ -145,6 +145,7 @@ impl From<&Error> for SubscriptionRefreshIssue {
             Error::NoSubscription => Self::NoSubscription,
             Error::Config(ConfigError::NotFound) => Self::MissingProfile,
             Error::SubscriptionReload(_) => Self::ReloadUnconfirmed,
+            Error::ExitProxy | Error::ExitUnavailable | Error::ExitTimeout => Self::Unknown,
             Error::Platform(_)
             | Error::Config(_)
             | Error::Io(_)

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod exit;
 mod facade;
 mod monitor;
 mod rpc;
@@ -10,6 +11,7 @@ mod state;
 mod streams;
 mod subscriptions;
 
+pub use exit::ExitIp;
 pub use facade::Backend;
 pub use mihomo_config::{
     ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, ProfileRevision,
@@ -87,6 +89,12 @@ pub enum Error {
     RoutingModeSave(#[source] Box<Self>),
     #[error("running profile has no confirmed mixed listener")]
     NoListener,
+    #[error("could not establish an exit IP probe through the core proxy")]
+    ExitProxy,
+    #[error("no exit IP provider returned a valid address")]
+    ExitUnavailable,
+    #[error("exit IP lookup timed out")]
+    ExitTimeout,
     #[error("expected an HTTP(S) probe URL without credentials and a timeout of 500 to 30000 ms")]
     InvalidProbe,
     #[error("invalid proxy bypass list")]

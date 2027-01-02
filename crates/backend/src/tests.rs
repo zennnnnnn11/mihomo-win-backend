@@ -1025,6 +1025,83 @@ async fn profile_activation_supersedes_retry_but_never_a_retained_child() -> Res
 }
 
 #[tokio::test]
+async fn exit_lookup_requires_a_confirmed_running_core() {
+    let f = Fixture::new();
+    let b = f.open().await;
+    for core in [
+        CoreState::Stopped,
+        CoreState::Backoff {
+            attempt: NonZeroU32::MIN,
+            retry_after_ms: 1000,
+        },
+        CoreState::Failed {
+            reason: CoreFailure::CrashLoop,
+        },
+    ] {
+        f.service.change(core);
+        assert!(matches!(
+            b.check_current_exit().await,
+            Err(Error::CoreStopped)
+        ));
+    }
+    let pid = NonZeroU32::MIN;
+    for core in [
+        CoreState::Validating { config: name() },
+        CoreState::Starting { config: name() },
+        CoreState::Reloading {
+            pid,
+            active: name(),
+            candidate: name(),
+        },
+        CoreState::Stopping { pid },
+    ] {
+        f.service.change(core);
+        assert!(matches!(b.check_current_exit().await, Err(Error::Busy)));
+    }
+    assert_eq!(f.service.count(&Request::Status), 7);
+    f.service.unavailable.store(true, SeqCst);
+    let offline = f.open().await;
+    assert!(matches!(
+        offline.check_current_exit().await,
+        Err(Error::Disconnected)
+    ));
+}
+
+#[tokio::test]
+async fn exit_lookup_uses_the_applied_port_and_one_deadline() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fixture::new();
+    let b = f.open().await;
+    let mut core = running(42);
+    if let CoreState::Running { applied, .. } = &mut core {
+        applied.runtime.mixed_port = NonZeroU16::new(proxy.local_addr().unwrap().port()).unwrap();
+    }
+    f.service.change(core);
+    let (result, ()) = tokio::join!(b.check_current_exit(), async {
+        let (mut preflight, _) = timeout(Duration::from_millis(700), proxy.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preflight.read(&mut [0]).await.unwrap(), 0);
+        // The fake proxy never forwards the CONNECT or supplies a response.
+        let (socket, _) = timeout(Duration::from_millis(700), proxy.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "CONNECT www.cloudflare.com:443 HTTP/1.1\r\n");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+    });
+    assert!(matches!(result, Err(Error::ExitTimeout)));
+}
+
+#[tokio::test]
 async fn only_confirmed_stop_defers_saved_changes() -> Result<()> {
     use config::RoutingMode::{Direct, Global, Rule};
     let f = Fixture::new();

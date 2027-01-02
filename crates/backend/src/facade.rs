@@ -1,5 +1,5 @@
 use crate::{
-    BackendConfig, ConfigName, Error, ErrorCode, ProfileMetadata, ProfileMode, Result,
+    BackendConfig, ConfigName, Error, ErrorCode, ExitIp, ProfileMetadata, ProfileMode, Result,
     RuntimeSettings, ServiceTransport, Settings, WinInetBackend,
     controller::DelayProbeOverride,
     lifecycle::{AppliedConfig, BackendState, CoreFailure, CoreState},
@@ -456,6 +456,37 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// Reports authentication, framing or service failures.
     pub async fn service_status(&self) -> Result<ServiceStatus> {
         self.session().lifecycle_request(Request::Status).await
+    }
+
+    /// Query the current exit through the running core's confirmed mixed listener.
+    /// Dropping the future cancels all outstanding probes.
+    ///
+    /// # Errors
+    /// Reports service failures, an unavailable or transitioning core, proxy
+    /// failures, exhausted providers or expiry of the six-second lookup budget.
+    pub async fn check_current_exit(&self) -> Result<ExitIp> {
+        let start = tokio::time::Instant::now();
+        let lookup = async {
+            let port = match self.service_status().await?.core {
+                Some(CoreState::Running { applied, .. }) => applied.runtime.mixed_port,
+                Some(CoreState::Stopped | CoreState::Failed { .. } | CoreState::Backoff { .. }) => {
+                    return Err(Error::CoreStopped);
+                }
+                Some(
+                    CoreState::Validating { .. }
+                    | CoreState::Starting { .. }
+                    | CoreState::Reloading { .. }
+                    | CoreState::Stopping { .. },
+                ) => return Err(Error::Busy),
+                None => return Err(Error::Disconnected),
+            };
+            crate::exit::lookup(port, start).await
+        };
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(start + crate::exit::TIMEOUT) => Err(Error::ExitTimeout),
+            result = lookup => result,
+        }
     }
 
     pub(crate) fn session(&self) -> Session<B> {

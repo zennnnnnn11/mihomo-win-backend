@@ -3245,6 +3245,8 @@ dependencies = [
  "mihomo-contract",
  "mihomo-platform",
  "mihomo-subscription",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
