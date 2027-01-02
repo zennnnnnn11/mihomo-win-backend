@@ -5,9 +5,9 @@
 - **技术栈**：Rust + GPUI
 - **设计风格**：Fluent 2 + Google Material 3
 
-![Clearway Light](docs/images/overview-light.jpg)
+![Clearway Light](docs/images/overview-light.png)
 
-![Clearway Dark](docs/images/overview-dark.jpg)
+![Clearway Dark](docs/images/overview-dark.png)
 
 ## License
 
