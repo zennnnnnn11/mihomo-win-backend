@@ -246,8 +246,9 @@ async fn probe<B: WinInetBackend + Clone>(
         .core
         .ok_or(Error::Disconnected)?;
     if recovery && matches!(core, CoreState::Running { .. }) {
+        // The service owns automatic DNS flushing and TUN recovery. This session
+        // only checks responsiveness before reconciling its proxy settings.
         rpc.call(Request::GetCoreVersion).await?;
-        rpc.call(Request::FlushDnsCache).await?;
     }
     Ok((core, lease))
 }

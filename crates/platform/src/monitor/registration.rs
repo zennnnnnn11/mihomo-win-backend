@@ -12,16 +12,21 @@ use windows::Win32::{
     Foundation::HANDLE,
     NetworkManagement::IpHelper::{
         CancelMibChangeNotify2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
-        NotifyIpInterfaceChange, NotifyRouteChange2,
+        MIB_UNICASTIPADDRESS_ROW, NotifyIpInterfaceChange, NotifyRouteChange2,
+        NotifyUnicastIpAddressChange,
     },
     Networking::WinSock::AF_UNSPEC,
-    System::Power::{
-        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
-        PowerUnregisterSuspendResumeNotification,
+    System::{
+        Power::{
+            DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+            PowerRegisterSuspendResumeNotification, PowerSettingRegisterNotification,
+            PowerSettingUnregisterNotification, PowerUnregisterSuspendResumeNotification,
+        },
+        SystemServices::GUID_CONSOLE_DISPLAY_STATE,
     },
     UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
-        PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+        PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
     },
 };
 
@@ -34,16 +39,43 @@ fn signals(context: *const c_void) -> Option<Arc<Signals>> {
     ACTIVE.lock().ok()?.get(&context.addr()).cloned()
 }
 
-unsafe extern "system" fn power(context: *const c_void, kind: u32, _: *const c_void) -> u32 {
+unsafe extern "system" fn power(context: *const c_void, kind: u32, setting: *const c_void) -> u32 {
+    let Some(signals) = signals(context) else {
+        return 0;
+    };
     let event = match kind {
         PBT_APMSUSPEND => Event::Suspended,
         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => Event::Resumed,
+        PBT_POWERSETTINGCHANGE => {
+            // SAFETY: For this event Windows supplies a callback-scoped power setting or null.
+            if let Some(header) = unsafe { setting.cast::<POWERBROADCAST_SETTING>().as_ref() }
+                && header.PowerSetting == GUID_CONSOLE_DISPLAY_STATE
+                && header.DataLength == 4
+            {
+                let data = setting
+                    .cast::<u8>()
+                    .wrapping_add(std::mem::offset_of!(POWERBROADCAST_SETTING, Data));
+                // SAFETY: The checked trailing payload contains one native DWORD.
+                signals.display_changed(unsafe { data.cast::<u32>().read_unaligned() });
+            }
+            return 0;
+        }
         _ => return 0,
     };
-    if let Some(signals) = signals(context) {
-        let _ = signals.power.send(event);
+    if signals.power.send(event).is_err() {
+        tracing::debug!("monitor receiver closed during power notification");
     }
     0
+}
+
+unsafe extern "system" fn unicast(
+    context: *const c_void,
+    _: *const MIB_UNICASTIPADDRESS_ROW,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    if let Some(signals) = signals(context) {
+        signals.network.notify_one();
+    }
 }
 
 unsafe extern "system" fn interface(
@@ -72,6 +104,7 @@ pub struct Monitor {
     id: usize,
     parameters: Box<DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS>,
     power: Option<HPOWERNOTIFY>,
+    display: Option<HPOWERNOTIFY>,
     network: Vec<HANDLE>,
 }
 
@@ -91,7 +124,8 @@ impl Monitor {
                 Context: context,
             }),
             power: None,
-            network: Vec::with_capacity(2),
+            display: None,
+            network: Vec::with_capacity(3),
         };
         ACTIVE
             .lock()
@@ -109,6 +143,18 @@ impl Monitor {
         }
         .ok()?;
         guard.power = Some(HPOWERNOTIFY(registration as isize));
+        registration = std::ptr::null_mut();
+        // SAFETY: The same boxed callback and registered cookie outlive both subscriptions.
+        unsafe {
+            PowerSettingRegisterNotification(
+                std::ptr::from_ref(&GUID_CONSOLE_DISPLAY_STATE),
+                DEVICE_NOTIFY_CALLBACK,
+                recipient,
+                &raw mut registration,
+            )
+        }
+        .ok()?;
+        guard.display = Some(HPOWERNOTIFY(registration as isize));
         let mut handle = HANDLE::default();
         // SAFETY: Callback and cookie are valid across registration, cancellation and any late call.
         unsafe {
@@ -122,9 +168,23 @@ impl Monitor {
         }
         .ok()?;
         guard.network.push(handle);
+        handle = HANDLE::default();
         // SAFETY: The route callback has the exact system ABI. The output slot is writable.
         unsafe { NotifyRouteChange2(AF_UNSPEC, Some(route), context, false, &raw mut handle) }
             .ok()?;
+        guard.network.push(handle);
+        handle = HANDLE::default();
+        // SAFETY: The callback uses only the opaque cookie. The handle slot is writable.
+        unsafe {
+            NotifyUnicastIpAddressChange(
+                AF_UNSPEC,
+                Some(unicast),
+                Some(context),
+                false,
+                &raw mut handle,
+            )
+        }
+        .ok()?;
         guard.network.push(handle);
         Ok((guard, rx))
     }
@@ -137,6 +197,12 @@ impl Drop for Monitor {
             // SAFETY: Each successful IP Helper registration is canceled exactly once.
             if let Err(error) = unsafe { CancelMibChangeNotify2(handle) }.ok() {
                 tracing::error!(%error,"network notification cancellation failed");
+            }
+        }
+        if let Some(handle) = self.display.take() {
+            // SAFETY: Only a successful display setting registration populates this slot.
+            if let Err(error) = unsafe { PowerSettingUnregisterNotification(handle) }.ok() {
+                tracing::error!(%error, "display notification cancellation failed");
             }
         }
         if let Some(handle) = self.power.take() {

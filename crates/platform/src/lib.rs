@@ -15,6 +15,7 @@ pub mod monitor;
 #[cfg(feature = "msi")]
 mod msi;
 mod native;
+pub mod network;
 pub mod paths;
 pub mod pipe;
 pub mod process;

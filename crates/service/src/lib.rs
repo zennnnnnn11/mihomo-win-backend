@@ -9,6 +9,7 @@ mod policy;
 pub mod scm;
 mod supervisor;
 
+pub use supervisor::tun;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

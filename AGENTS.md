@@ -19,7 +19,7 @@ Every core brain directly drives production code and is backed by an exhaustive 
 
 | Core | Pure FSM / Projection | Exhaustive Verifier |
 | --- | --- | --- |
-| Service supervision & update install | `crates/service/src/supervisor/machine.rs`, `watchdog.rs` | `crates/service/src/supervisor/model.rs` (BFS: 350 states, 41,724 transitions) |
+| Service supervision, TUN recovery & update install | `crates/service/src/supervisor/machine.rs`, `watchdog.rs`, `tun.rs` | `crates/service/src/supervisor/model.rs` (BFS: 4,514 states, 604,752 transitions; reverse-BFS zero-wedge & bounded-intervention proof) |
 | WinINet proxy ownership & rollback | `crates/platform/src/proxy/machine.rs` | `crates/platform/src/proxy/model.rs` (BFS: 124,410 states, 742,199 transitions; explicitly tracks 2,029 WinINet TOCTOU races) |
 | MSI provisioning & rollback | `crates/provision/src/machine.rs` | `crates/provision/src/model.rs` (BFS: 306 states, 792 transitions; reverse-BFS zero-wedge proof) |
 | Subscription 3-file persistence & recovery | `crates/backend/src/subscriptions/machine.rs` | `crates/backend/src/subscriptions/model.rs` (BFS: 69,947 states, 265,431 transitions; reverse-BFS crash & concurrency proof) |

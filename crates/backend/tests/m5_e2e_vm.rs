@@ -4,6 +4,8 @@
 
 #[path = "m5_e2e_vm/cross_account.rs"]
 mod cross_account;
+#[path = "m5_e2e_vm/tun_recovery.rs"]
+mod tun_recovery;
 
 use mihomo_backend::{
     Backend, BackendConfig, Error, ErrorCode, WinInetBackend,
@@ -575,6 +577,7 @@ async fn full_stack_windows_guest() -> Result<()> {
     let mut guest = Guest::provision(&root)?;
     guest.install()?;
     guest.cli_flow(&initial)?;
+    tun_recovery::run(&guest, &initial).await?;
     guest.tun_and_crash(&initial).await?;
     guest.uninstall()?;
     no_cores()?;

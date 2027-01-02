@@ -8,6 +8,130 @@ use super::*;
 mod overrides;
 mod profiles;
 
+#[test]
+fn effective_desktop_tun_uses_runtime_switches() -> Result<()> {
+    let raw = b"proxies: [{name: node, type: socks5, server: 192.0.2.1, port: 1080}]";
+    let mut options = settings();
+    let inspect = |options: &RuntimeSettings| {
+        let bytes = compile_profile(raw, ProfileMode::ExtractNodes, false, options, None)?;
+        effective_tun(bytes.as_bytes())
+    };
+    let tun = inspect(&options)?;
+    assert!(tun.enabled && tun.auto_route && tun.ipv4_enabled && !tun.ipv6_enabled);
+    assert_eq!(tun.device, "Meta");
+    assert_eq!(
+        tun.local_dns,
+        Some(LocalDnsTarget {
+            source: [198, 18, 0, 1].into(),
+            peer: ([198, 18, 0, 2], 53).into(),
+        })
+    );
+    assert_eq!(tun.exclusions.len(), 2);
+    assert_eq!(
+        tun.exclusions[0],
+        (std::net::IpAddr::from([100, 64, 0, 0]), 10)
+    );
+    assert_eq!(tun.exclusions[1].0.to_string(), "fd7a:115c:a1e0::");
+    assert_eq!(tun.exclusions[1].1, 48);
+    options.ipv6 = true;
+    options.tun.auto_route = false;
+    let dual = inspect(&options)?;
+    assert!(dual.ipv6_enabled && !dual.auto_route);
+    options.tun.enable = false;
+    let disabled = inspect(&options)?;
+    assert!(!disabled.enabled && disabled.local_dns.is_none());
+    Ok(())
+}
+
+#[test]
+fn effective_tun_filters_exclusions_and_honors_device_and_families() -> Result<()> {
+    let tun = effective_tun(
+        br"
+ipv6: true
+tun:
+  enable: true
+  device: PrivateLink
+  inet4-address: ['100.70.0.5/30']
+  inet6-address: []
+  route-exclude-address: ['10.0.0.0/8', 'bad', '::/129']
+  inet4-route-exclude-address: ['192.168.0.0/16', '::/0', '10.0.0.0/33']
+  inet6-route-exclude-address: ['fd00::/8', '0.0.0.0/0']
+  dns-hijack: ['100.70.0.6:53']
+dns: {enable: true}
+hosts: {LOCALHOST: ['127.0.0.1']}
+",
+    )?;
+    assert_eq!(tun.device, "PrivateLink");
+    assert!(tun.ipv4_enabled && !tun.ipv6_enabled && tun.auto_route);
+    assert_eq!(tun.exclusions.len(), 3);
+    assert_eq!(
+        tun.exclusions[0],
+        (std::net::IpAddr::from([10, 0, 0, 0]), 8)
+    );
+    assert_eq!(
+        tun.exclusions[1],
+        (std::net::IpAddr::from([192, 168, 0, 0]), 16)
+    );
+    assert_eq!(tun.exclusions[2].0.to_string(), "fd00::");
+    assert_eq!(
+        tun.local_dns.map(|target| target.peer),
+        Some(([100, 70, 0, 6], 53).into())
+    );
+    Ok(())
+}
+
+#[test]
+fn local_dns_requires_a_safe_unambiguous_hijacked_peer() -> Result<()> {
+    let mut base = json!({
+        "tun": {"enable": true, "device": "", "dns-hijack": ["any:53"]},
+        "dns": {"enable": true, "fake-ip-range": "198.18.0.1/16"},
+        "hosts": {"LocalHost": "127.0.0.1"}
+    });
+    let inspect = |doc: &serde_json::Value| effective_tun(doc.to_string().as_bytes());
+    assert_eq!(inspect(&base)?.device, "Meta");
+    for (path, value) in [
+        ("/dns/use-hosts", json!(false)),
+        ("/dns/enable", json!(false)),
+        ("/hosts/LocalHost", json!("192.0.2.1")),
+        ("/hosts/LocalHost", json!(["127.0.0.1", "::1"])),
+        ("/tun/enable", json!(false)),
+        ("/tun/dns-hijack", json!([])),
+        ("/tun/dns-hijack", json!(["any:54", "198.18.0.3:53"])),
+        ("/tun/inet4-address", json!(["10.0.0.1/30"])),
+    ] {
+        let mut doc = base.clone();
+        let (section, key) = path[1..].split_once('/').ok_or(ConfigError::InvalidYaml)?;
+        doc[section][key] = value;
+        assert!(inspect(&doc)?.local_dns.is_none(), "{path}");
+    }
+    for address in [
+        "8.8.8.1/30",
+        "100.128.0.1/30",
+        "198.20.0.1/16",
+        "10.0.0.0/30",
+        "10.0.0.2/30",
+        "10.0.0.3/30",
+        "10.0.0.1/33",
+        "invalid",
+    ] {
+        base["dns"]["fake-ip-range"] = json!(address);
+        assert!(inspect(&base)?.local_dns.is_none(), "{address}");
+    }
+    for address in [
+        "198.19.255.253/16",
+        "10.1.2.1/30",
+        "172.31.0.1/24",
+        "192.168.0.1/24",
+    ] {
+        base["dns"]["fake-ip-range"] = json!(address);
+        for rule in ["tcp://any:53", "udp://any:53", "0.0.0.0:53"] {
+            base["tun"]["dns-hijack"] = json!([rule]);
+            assert!(inspect(&base)?.local_dns.is_some(), "{address} {rule}");
+        }
+    }
+    Ok(())
+}
+
 fn settings() -> RuntimeSettings {
     serde_json::from_value(json!({
         "mixed_port":7890, "primary_dns":"1.1.1.1", "additional_dns":["2001:4860:4860::8888"],

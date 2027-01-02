@@ -70,11 +70,11 @@ impl Supervisor {
     pub(super) async fn install(&mut self, core: Core, update: StagedUpdate) -> Core {
         let exited = core.exited();
         let mut hooks = match core.update_ready(exited) {
-            Ok(installation) => Installer {
+            super::machine::UpdateAdmission::Ready(installation) => Installer {
                 service: self,
                 installation,
             },
-            Err(core) => {
+            super::machine::UpdateAdmission::Deferred(core) => {
                 self.update_failed(UpdateFailure::Install);
                 return core;
             }

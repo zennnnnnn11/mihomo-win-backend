@@ -4,8 +4,8 @@ mod assets;
 mod output;
 
 use mihomo_config::{
-    ConfigName, ControllerInjection, MAX_CONFIG_BYTES, Policy, compiler::prepare_for_service,
-    write_atomic,
+    ConfigName, ControllerInjection, EffectiveTun, MAX_CONFIG_BYTES, Policy,
+    compiler::prepare_for_service, effective_tun, write_atomic,
 };
 use mihomo_contract::{
     config::RoutingMode,
@@ -14,6 +14,9 @@ use mihomo_contract::{
 use mihomo_controller::{Client, Connector, ControllerError};
 use mihomo_platform::{
     job::JobObject,
+    network::{
+        LocalDnsProbe, LocalDnsProbeOutcome, NetworkSnapshot, capture_snapshot, probe_local_tun_dns,
+    },
     paths::{self, ProtectedDirectory},
     pipe,
     process::{self, Child, LaunchOptions},
@@ -27,13 +30,17 @@ use std::{
 };
 use tokio::{
     net::windows::named_pipe::NamedPipeClient,
-    task::spawn_blocking,
+    task::{JoinHandle, spawn_blocking},
     time::{sleep, timeout},
 };
 
 use crate::{
     diagnostics::{failure, report},
     policy::Context,
+    supervisor::{
+        RecoveryOutcome,
+        tun::{self, TunHealth},
+    },
 };
 
 type Result<T> = std::result::Result<T, Failure>;
@@ -96,6 +103,7 @@ impl Candidate {
 
 pub(crate) struct Prepared {
     pub candidate: Candidate,
+    pub(crate) tun: EffectiveTun,
     injection: Arc<ControllerInjection>,
     yaml: String,
     pub applied: AppliedConfig,
@@ -193,8 +201,11 @@ pub(crate) async fn prepare(
             },
         )
         .map_err(failure("compile candidate", Failure::InvalidConfig))?;
+        let tun = effective_tun(&candidate.bytes)
+            .map_err(failure("inspect candidate TUN", Failure::InvalidConfig))?;
         let prepared = Prepared {
             candidate,
+            tun,
             injection,
             yaml,
             applied,
@@ -285,6 +296,8 @@ pub(crate) struct Live {
     pub generation: u64,
     pub client: Client<ChildPipe>,
     pub active: Prepared,
+    baseline_luid: Option<u64>,
+    initial_luid: Option<JoinHandle<Option<u64>>>,
 }
 
 impl Live {
@@ -315,6 +328,8 @@ impl Live {
                 generation: 0,
                 client,
                 active,
+                baseline_luid: None,
+                initial_luid: None,
             })
         })
         .await
@@ -335,23 +350,77 @@ impl Live {
         }
     }
 
-    pub(crate) async fn ready(&self) -> bool {
-        controller_ok("wait for core listeners", READY, async {
+    pub(crate) async fn ready(&mut self) -> bool {
+        let ready = controller_ok("wait for core listeners", READY, async {
             self.client.version().await?;
             self.client
                 .wait_for_runtime(self.active.applied.runtime)
                 .await
         })
+        .await;
+        if ready && self.active.tun.enabled {
+            // Do not hold up readiness on IP Helper. This task owns no child resources.
+            let device = self.active.tun.device.clone();
+            self.initial_luid = Some(spawn_blocking(move || {
+                let snapshot = capture_snapshot().ok()?;
+                tun::initial_luid(&device, &snapshot)
+            }));
+        }
+        ready
+    }
+
+    async fn healthy(&self) -> bool {
+        self.confirm(self.active.applied.runtime, Duration::from_secs(3))
+            .await
+    }
+
+    pub(crate) fn reset_tun_baseline(&mut self) {
+        self.baseline_luid = None;
+        if let Some(task) = self.initial_luid.take() {
+            task.abort();
+        }
+    }
+
+    pub(crate) async fn inspect_recovery(&mut self) -> RecoveryOutcome {
+        if !self.healthy().await
+            || !controller_ok(
+                "flush DNS",
+                Duration::from_secs(5),
+                self.client.flush_dns_cache(),
+            )
+            .await
+        {
+            return RecoveryOutcome::Reload;
+        }
+        if !self.active.tun.enabled {
+            return RecoveryOutcome::Healthy;
+        }
+        // Never let a late startup observation overwrite a newer healthy sample.
+        if let Some(task) = self.initial_luid.take() {
+            if task.is_finished() {
+                match task.await {
+                    Ok(luid) => self.baseline_luid = luid,
+                    Err(error) => report("join initial TUN snapshot", &error),
+                }
+            } else {
+                task.abort();
+            }
+        }
+        let Some(snapshot) = recovery_snapshot(spawn_blocking(capture_snapshot)).await else {
+            return RecoveryOutcome::Suppressed;
+        };
+        inspect_snapshot(
+            &self.active.tun,
+            &mut self.baseline_luid,
+            &snapshot,
+            probe_local_tun_dns,
+        )
         .await
     }
 
-    pub(crate) async fn healthy(&self) -> bool {
-        self.confirm(self.active.applied.runtime).await
-    }
-
-    async fn confirm(&self, expected: LiveRuntime) -> bool {
+    async fn confirm(&self, expected: LiveRuntime, deadline: Duration) -> bool {
         !self.exited()
-            && controller_ok("confirm core runtime", READY, async {
+            && controller_ok("confirm core runtime", deadline, async {
                 self.client.version().await?;
                 if self.client.runtime().await? != Some(expected) {
                     return Err(ControllerError::InvalidResponse);
@@ -382,7 +451,7 @@ impl Live {
             }
             None => controller_ok("reload core", READY, self.client.reload_config(&path)).await,
         };
-        if !applied || !self.confirm(new.applied.runtime).await {
+        if !applied || !self.confirm(new.applied.runtime, READY).await {
             // The caller always restarts from the saved bytes in this case,
             // even if the controller timed out during the PUT or PATCH.
             write_atomic(&path, self.active.yaml.as_bytes())
@@ -392,12 +461,71 @@ impl Live {
         if new.patch.is_none() {
             self.generation = self.generation.wrapping_add(1);
         }
+        if self.active.tun.enabled != new.tun.enabled || self.active.tun.device != new.tun.device {
+            self.reset_tun_baseline();
+        }
         self.active = new;
         Ok(())
     }
 }
 
-pub(crate) async fn controller_ok<T>(
+async fn recovery_snapshot(
+    task: JoinHandle<mihomo_platform::Result<NetworkSnapshot>>,
+) -> Option<NetworkSnapshot> {
+    match timeout(Duration::from_secs(2), task).await {
+        Ok(Ok(Ok(snapshot))) => return Some(snapshot),
+        Ok(Ok(Err(error))) => report("capture recovery network snapshot", &error),
+        Ok(Err(error)) => report("join recovery network snapshot", &error),
+        Err(error) => report("wait for recovery network snapshot", &error),
+    }
+    None
+}
+
+fn scoped_probe(
+    target: &EffectiveTun,
+    snapshot: &NetworkSnapshot,
+    structural: TunHealth,
+) -> Option<LocalDnsProbe> {
+    let dns = target.local_dns?;
+    if !matches!(structural, TunHealth::Healthy { .. } | TunHealth::SoftStale) {
+        return None;
+    }
+    let adapter = tun::operational_adapter(&target.device, snapshot).ok()?;
+    (adapter.index != 0).then_some(LocalDnsProbe {
+        source: dns.source,
+        target: dns.peer,
+        if_index: adapter.index,
+    })
+}
+
+pub(crate) async fn inspect_snapshot(
+    target: &EffectiveTun,
+    baseline: &mut Option<u64>,
+    snapshot: &NetworkSnapshot,
+    probe: impl AsyncFnOnce(LocalDnsProbe) -> LocalDnsProbeOutcome,
+) -> RecoveryOutcome {
+    let structural = tun::classify(target, *baseline, snapshot, None);
+    let (verdict, dns) = if let Some(params) = scoped_probe(target, snapshot, structural) {
+        let dns = Some(probe(params).await);
+        (tun::classify(target, *baseline, snapshot, dns), dns)
+    } else {
+        (structural, None)
+    };
+    match verdict {
+        TunHealth::Healthy { luid } => *baseline = Some(luid),
+        TunHealth::NotApplicable => {}
+        TunHealth::Settling
+        | TunHealth::WaitingOffline
+        | TunHealth::Suppressed
+        | TunHealth::SoftStale
+        | TunHealth::StructuralBroken { .. } => {
+            tracing::warn!(?verdict, ?structural, ?dns, "TUN recovery inspection");
+        }
+    }
+    RecoveryOutcome::from(verdict)
+}
+
+async fn controller_ok<T>(
     operation: &'static str,
     deadline: Duration,
     request: impl Future<Output = std::result::Result<T, ControllerError>>,
@@ -408,4 +536,28 @@ pub(crate) async fn controller_ok<T>(
         Err(e) => report(operation, &e),
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_cancelled_or_slow_capture_is_distinct_from_no_adapters() {
+        let failed = tokio::spawn(async { Err(mihomo_platform::Error::Denied("fixture")) });
+        assert!(recovery_snapshot(failed).await.is_none());
+        let cancelled = tokio::spawn(std::future::pending());
+        cancelled.abort();
+        assert!(recovery_snapshot(cancelled).await.is_none());
+        let slow = tokio::spawn(async {
+            sleep(Duration::from_secs(3)).await;
+            Ok(NetworkSnapshot::default())
+        });
+        assert!(recovery_snapshot(slow).await.is_none());
+        let empty = tokio::spawn(async { Ok(NetworkSnapshot::default()) });
+        assert_eq!(
+            recovery_snapshot(empty).await,
+            Some(NetworkSnapshot::default())
+        );
+    }
 }

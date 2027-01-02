@@ -3,7 +3,13 @@
 mod registration;
 mod session;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     sync::{Notify, mpsc},
     time::{Instant, sleep_until},
@@ -23,6 +29,18 @@ pub enum Event {
 struct Signals {
     power: mpsc::UnboundedSender<Event>,
     network: Arc<Notify>,
+    display_off: AtomicBool,
+}
+
+impl Signals {
+    fn display_changed(&self, state: u32) {
+        // The registration baseline can arm the next wake, but cannot itself signal one.
+        match state {
+            0 => self.display_off.store(true, Ordering::Relaxed),
+            1 | 2 if self.display_off.swap(false, Ordering::Relaxed) => self.network.notify_one(),
+            _ => {}
+        }
+    }
 }
 
 pub struct Events {
@@ -39,6 +57,7 @@ fn channel() -> (Signals, Events) {
         Signals {
             power: tx,
             network: network.clone(),
+            display_off: AtomicBool::new(false),
         },
         Events {
             power: rx,
@@ -87,20 +106,46 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::advance;
+    use tokio::time::{advance, timeout};
+
+    #[tokio::test(start_paused = true)]
+    async fn only_display_wake_requests_inspection() {
+        for baseline in [0, 1, 2] {
+            let (tx, mut events) = channel();
+            tx.display_changed(baseline);
+            let quiet = Duration::from_secs(1);
+            assert!(timeout(quiet, events.next()).await.is_err());
+            if baseline == 0 {
+                tx.display_changed(1);
+                assert_eq!(events.next().await, Some(Event::NetworkChanged));
+                assert_eq!(events.next().await, Some(Event::RecoveryDue));
+            }
+            for wake in [1, 2] {
+                tx.display_changed(0);
+                tx.display_changed(0);
+                tx.display_changed(99);
+                assert!(timeout(quiet, events.next()).await.is_err());
+                tx.display_changed(wake);
+                assert_eq!(events.next().await, Some(Event::NetworkChanged));
+                tx.display_changed(2);
+                tx.display_changed(1);
+                assert_eq!(events.next().await, Some(Event::RecoveryDue));
+            }
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn recovery_waits_for_quiet_and_cancels_on_suspend() {
         let (tx, mut events) = channel();
         tx.network.notify_one();
         assert_eq!(events.next().await, Some(Event::NetworkChanged));
-        tx.power.send(Event::Suspended).unwrap();
+        assert!(tx.power.send(Event::Suspended).is_ok());
         assert_eq!(events.next().await, Some(Event::Suspended));
         tx.network.notify_one();
         assert_eq!(events.next().await, Some(Event::NetworkChanged));
         assert!(events.burst.is_none());
         advance(Duration::from_secs(20)).await;
-        tx.power.send(Event::Resumed).unwrap();
+        assert!(tx.power.send(Event::Resumed).is_ok());
         assert_eq!(events.next().await, Some(Event::Resumed));
         advance(Duration::from_secs(1)).await;
         tx.network.notify_one();

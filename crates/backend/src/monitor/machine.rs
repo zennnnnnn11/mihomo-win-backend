@@ -58,7 +58,7 @@ enum ProbeGate {
 enum RecoveryMode {
     #[default]
     Standard,
-    FlushDns,
+    CheckVersion,
 }
 
 pub(super) const fn offline_state(core: &CoreState) -> Option<State> {
@@ -107,7 +107,7 @@ impl WatchdogMachine {
     }
 
     pub(super) const fn recovery_pending(&self) -> bool {
-        matches!(self.recovery, RecoveryMode::FlushDns)
+        matches!(self.recovery, RecoveryMode::CheckVersion)
     }
 
     #[cfg(test)]
@@ -117,7 +117,7 @@ impl WatchdogMachine {
             matches!(self.power, Power::Suspended),
             matches!(self.debounce, Debounce::Active),
             matches!(self.probe, ProbeGate::Due),
-            matches!(self.recovery, RecoveryMode::FlushDns),
+            self.recovery_pending(),
         )
     }
 
@@ -177,7 +177,7 @@ impl WatchdogMachine {
             },
             Event::RecoveryDue => {
                 self.debounce = Debounce::Clear;
-                self.recovery = RecoveryMode::FlushDns;
+                self.recovery = RecoveryMode::CheckVersion;
                 self.probe = ProbeGate::Due;
                 Effect::NotifyRefresh
             }

@@ -3,6 +3,7 @@
 mod machine;
 #[cfg(test)]
 mod model;
+pub mod tun;
 mod update;
 mod watchdog;
 
@@ -22,6 +23,8 @@ use tokio::{
     time::{self, Instant},
 };
 
+pub(crate) use watchdog::RecoveryOutcome;
+
 use crate::{
     controller::{self, Rpc},
     core::{self, Candidate, ChildPipe, Live, Source},
@@ -30,6 +33,42 @@ use crate::{
 };
 
 type Core = Machine<Box<Live>>;
+type Stops = mpsc::Receiver<oneshot::Sender<Rpc>>;
+
+enum Interrupt {
+    Shutdown,
+    Stop(oneshot::Sender<Rpc>),
+}
+
+async fn interrupt(shutdown: &mut oneshot::Receiver<()>, stops: &mut Stops) -> Interrupt {
+    tokio::select! {
+        biased;
+        _ = shutdown => Interrupt::Shutdown,
+        Some(reply) = stops.recv() => Interrupt::Stop(reply),
+    }
+}
+
+struct Inspection<'a> {
+    shutdown: &'a mut oneshot::Receiver<()>,
+    interrupted: Option<Interrupt>,
+}
+
+impl Inspection<'_> {
+    async fn run(
+        &mut self,
+        stops: &mut Stops,
+        inspect: impl Future<Output = RecoveryOutcome>,
+    ) -> Option<RecoveryOutcome> {
+        tokio::select! {
+            biased;
+            request = interrupt(self.shutdown, stops) => {
+                self.interrupted = Some(request);
+                None
+            }
+            verdict = inspect => Some(verdict),
+        }
+    }
+}
 
 impl Child for Box<Live> {
     type Saved = Candidate;
@@ -119,7 +158,7 @@ pub(crate) struct Supervisor {
     ctx: Arc<Context>,
     pin: Sha256Digest,
     commands: mpsc::Receiver<Command>,
-    stops: mpsc::Receiver<oneshot::Sender<Rpc>>,
+    stops: Stops,
     events: broadcast::Sender<State>,
     state: watch::Sender<State>,
     clients: watch::Sender<Option<Client<ChildPipe>>>,
@@ -179,23 +218,13 @@ impl Supervisor {
         loop {
             tokio::select! {
                 biased;
-                _ = &mut shutdown => break,
-                Some(reply) = self.stops.recv() => {
-                    // Reject work already queued so it cannot undo this stop.
-                    for _ in 0..self.commands.len() {
-                        if let Ok(pending) = self.commands.try_recv() {
-                            let _ = pending.reply.send(Err(Error::Busy));
-                        }
+                request = interrupt(&mut shutdown, &mut self.stops) => {
+                    match request {
+                        Interrupt::Shutdown => break,
+                        Interrupt::Stop(reply) => core = self.stop_requested(core, reply).await,
                     }
-                    let result;
-                    (core, result) = self.stop(core).await;
-                    let _ = reply.send(result.map(|()| status(core.status())));
                 }
                 Some(event) = signals.recv() => core.signal(event, Instant::now()),
-                _ = tick.tick() => {
-                    let exited = core.exited();
-                    (core, _) = self.drive(core.tick(Instant::now(), exited)).await;
-                }
                 Some(result) = self.download.join_next(), if !self.download.is_empty() && !core.suspended() => {
                     match result {
                         Ok(Ok(update)) => core = self.install(core, update).await,
@@ -212,6 +241,17 @@ impl Supervisor {
                         let result;
                         (core, result) = self.dispatch(core, request).await;
                         let _ = reply.send(result);
+                    }
+                }
+                _ = tick.tick() => {
+                    let exited = core.exited();
+                    let step = core.tick(Instant::now(), exited);
+                    let mut inspection = Inspection { shutdown: &mut shutdown, interrupted: None };
+                    (core, _) = self.drive_until(step, Some(&mut inspection)).await;
+                    match inspection.interrupted {
+                        Some(Interrupt::Shutdown) => break,
+                        Some(Interrupt::Stop(reply)) => core = self.stop_requested(core, reply).await,
+                        None => {}
                     }
                 }
             }
@@ -288,6 +328,22 @@ impl Supervisor {
         (core, reply)
     }
 
+    async fn stop_requested(&mut self, core: Core, reply: oneshot::Sender<Rpc>) -> Core {
+        // Reject work already queued so it cannot undo this stop.
+        for _ in 0..self.commands.len() {
+            if let Ok(pending) = self.commands.try_recv()
+                && pending.reply.send(Err(Error::Busy)).is_err()
+            {
+                tracing::debug!("queued command requester disconnected");
+            }
+        }
+        let (core, result) = self.stop(core).await;
+        if reply.send(result.map(|()| status(core.status()))).is_err() {
+            tracing::debug!("stop requester disconnected");
+        }
+        core
+    }
+
     async fn stop(&mut self, core: Core) -> (Core, Reply) {
         if !self.download.is_empty() {
             self.download.shutdown().await;
@@ -296,7 +352,16 @@ impl Supervisor {
         self.drive(core.request(Action::Stop, false)).await
     }
 
-    async fn drive(&self, mut step: Step<Box<Live>>) -> (Core, Reply) {
+    async fn drive(&mut self, step: Step<Box<Live>>) -> (Core, Reply) {
+        // Only ticks can initiate inspection. Transactions must run through rollback.
+        self.drive_until(step, None).await
+    }
+
+    async fn drive_until(
+        &mut self,
+        mut step: Step<Box<Live>>,
+        mut inspection: Option<&mut Inspection<'_>>,
+    ) -> (Core, Reply) {
         loop {
             step = match step {
                 Step::Done(core, reply) => return (core, reply),
@@ -328,7 +393,13 @@ impl Supervisor {
                     next.stopped(child, success)
                 }
                 Step::Retry(plan, reply) => {
-                    let entropy = getrandom::u32().unwrap_or_default();
+                    let entropy = match getrandom::u32() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            tracing::warn!(%error, "retry jitter unavailable");
+                            0
+                        }
+                    };
                     Step::Publish(plan.retry(Instant::now(), entropy), reply)
                 }
                 Step::Reload(mut active, change) => {
@@ -339,23 +410,29 @@ impl Supervisor {
                         Change::Recover(saved) => Source::Saved(saved.clone()),
                     };
                     let result = self.reload(live, source).await;
-                    active.reloaded(&change, result)
+                    if result.is_ok() && matches!(change, Change::Recover(_)) {
+                        // Verification can now accept a replacement adapter after LUID drift.
+                        live.reset_tun_baseline();
+                    }
+                    active.reloaded(&change, result, Instant::now())
                 }
                 Step::CheckExit(active) => {
                     self.transition(running(&active.child));
                     let exited = active.child.exited();
-                    active.checked_exit(exited)
+                    active.checked_exit(exited, Instant::now())
                 }
-                Step::Recover(active) => {
-                    let live = &active.child;
-                    let flushed = live.healthy().await
-                        && core::controller_ok(
-                            "flush DNS",
-                            Duration::from_secs(5),
-                            live.client.flush_dns_cache(),
-                        )
-                        .await;
-                    active.recovered(flushed)
+                Step::Recover(mut active) => {
+                    // Only cancel the borrowed inspection. Retain ownership for normal stop.
+                    let outcome = if let Some(control) = inspection.as_deref_mut() {
+                        let check = control.run(&mut self.stops, active.child.inspect_recovery());
+                        let Some(outcome) = check.await else {
+                            return (Core::awake(Phase::Running(active)), Ok(()));
+                        };
+                        outcome
+                    } else {
+                        active.child.inspect_recovery().await
+                    };
+                    active.recovered(Instant::now(), outcome)
                 }
                 Step::Probe(active) => {
                     let ok = active.child.probe(Duration::from_secs(2)).await;
@@ -375,7 +452,7 @@ impl Supervisor {
             Err(reason) => return Started::Failed(reason),
         };
         self.transition(State::Starting { config });
-        let child = match Live::start(self.ctx.clone(), self.pin, prepared).await {
+        let mut child = match Live::start(self.ctx.clone(), self.pin, prepared).await {
             Ok(live) => Box::new(live),
             Err(reason) => return Started::Failed(reason),
         };
@@ -439,5 +516,43 @@ impl Supervisor {
         })
         .await
         .map_err(failure("join firewall", Error::Internal))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_and_shutdown_preempt_a_ready_verdict() -> Result<(), &'static str> {
+        let (shutdown, mut closing) = oneshot::channel();
+        let (tx, mut stops) = mpsc::channel(1);
+        let mut inspection = Inspection {
+            shutdown: &mut closing,
+            interrupted: None,
+        };
+        let check = || std::future::ready(RecoveryOutcome::Restart { fast_track: true });
+        assert_eq!(
+            inspection.run(&mut stops, check()).await,
+            Some(RecoveryOutcome::Restart { fast_track: true })
+        );
+        assert!(inspection.interrupted.is_none());
+
+        let (reply, response) = oneshot::channel();
+        assert!(tx.try_send(reply).is_ok());
+        assert_eq!(inspection.run(&mut stops, check()).await, None);
+        let Some(Interrupt::Stop(reply)) = inspection.interrupted.take() else {
+            return Err("explicit stop lost");
+        };
+        assert!(reply.send(Ok(status(State::Stopped))).is_ok());
+        assert!(matches!(response.await, Ok(Ok(Response::Status(_)))));
+
+        let (reply, _response) = oneshot::channel();
+        assert!(tx.try_send(reply).is_ok());
+        assert!(shutdown.send(()).is_ok());
+        assert_eq!(inspection.run(&mut stops, check()).await, None);
+        assert!(matches!(inspection.interrupted, Some(Interrupt::Shutdown)));
+        assert!(stops.try_recv().is_ok());
+        Ok(())
     }
 }

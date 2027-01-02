@@ -9,6 +9,7 @@ mod policy;
 mod regex;
 mod rules;
 pub mod store;
+mod tun;
 mod yaml;
 
 pub use compiler::{
@@ -19,6 +20,7 @@ pub use diagnostics::{OverrideDiagnostics, override_diagnostics};
 pub use mihomo_contract::config::{ConfigName, ProfileMetadata, ProfileMode, RuntimeSettings};
 pub use store::{ProfileRevision, ProfileStore, digest, write_atomic};
 use thiserror::Error;
+pub use tun::{EffectiveTun, LocalDnsTarget, TunInterface, effective_tun};
 
 pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
 

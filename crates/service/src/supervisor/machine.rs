@@ -2,7 +2,7 @@
 //! continuation, so an outcome cannot be delivered to an unrelated phase.
 use super::{
     Error, Failure,
-    watchdog::{Attempt, Retry, Watchdog},
+    watchdog::{Attempt, Budget, Intervention, RecoveryOutcome, Retry, Watchdog},
 };
 use mihomo_contract::config::{ConfigName, RoutingMode};
 use mihomo_platform::monitor::Event;
@@ -54,6 +54,7 @@ pub(super) enum Change<C> {
 pub(super) struct Plan<C> {
     pub saved: C,
     pub attempt: Option<Attempt>,
+    pub budget: Budget,
 }
 
 #[derive(Clone)]
@@ -110,6 +111,11 @@ pub(super) enum Step<L: Child> {
     CheckExit(Running<L>),
     Probe(Running<L>),
     Retry(Plan<L::Saved>, Reply),
+}
+
+pub(super) enum UpdateAdmission<L: Child> {
+    Ready(Installation<L>),
+    Deferred(Machine<L>),
 }
 
 impl<L: Child> Machine<L> {
@@ -205,12 +211,14 @@ impl<L: Child> Machine<L> {
                     let plan = Plan {
                         saved: active.child.saved(),
                         attempt: None,
+                        budget: Budget::default(),
                     };
                     Step::Stop(active.child, AfterStop::Restart(plan))
                 }
                 Phase::Backoff(saved, _) => Step::Launch(Launch::Restart(Plan {
                     saved,
                     attempt: None,
+                    budget: Budget::default(),
                 })),
                 Phase::Stopped | Phase::Failed(_) | Phase::Retained(_) => {
                     Step::Done(self, Err(Error::InvalidState))
@@ -224,8 +232,11 @@ impl<L: Child> Machine<L> {
     }
 
     fn change(self, exited: bool, change: impl FnOnce(&L) -> Change<L::Saved>) -> Step<L> {
-        if !exited && let Phase::Running(active) = self.phase {
+        if !exited && let Phase::Running(mut active) = self.phase {
             let source = change(&active.child);
+            if matches!(source, Change::Reload(_)) {
+                active.watch.reset_recovery();
+            }
             Step::Reload(active, source)
         } else {
             Step::Done(self, Err(Error::InvalidState))
@@ -245,8 +256,8 @@ impl<L: Child> Machine<L> {
                 let plan = active.plan();
                 Step::Stop(active.child, AfterStop::Crash(plan))
             }
-            Phase::Running(mut active) => {
-                if active.watch.take_recovery(now) {
+            Phase::Running(active) => {
+                if active.watch.inspection_due(now) {
                     Step::Recover(active)
                 } else if active.watch.probe_due(now) {
                     Step::Probe(active)
@@ -258,6 +269,7 @@ impl<L: Child> Machine<L> {
                 Step::Launch(Launch::Restart(Plan {
                     saved,
                     attempt: Some(retry.attempt),
+                    budget: retry.budget,
                 }))
             }
             Phase::Backoff(..) | Phase::Stopped | Phase::Failed(_) | Phase::Retained(_) => {
@@ -266,14 +278,14 @@ impl<L: Child> Machine<L> {
         }
     }
 
-    pub(super) fn update_ready(self, exited: bool) -> Result<Installation<L>, Self> {
+    pub(super) fn update_ready(self, exited: bool) -> UpdateAdmission<L> {
         if !self.suspended()
             && !exited
             && let Phase::Running(active) = self.phase
         {
-            Ok(Installation::Occupied(active.child, active.watch.attempt()))
+            UpdateAdmission::Ready(Installation::Occupied(active.child, active.watch.attempt()))
         } else {
-            Err(self)
+            UpdateAdmission::Deferred(self)
         }
     }
 }
@@ -283,6 +295,7 @@ impl<L: Child> Running<L> {
         Plan {
             saved: self.child.saved(),
             attempt: self.watch.attempt(),
+            budget: self.watch.budget,
         }
     }
 
@@ -291,26 +304,40 @@ impl<L: Child> Running<L> {
         Step::Done(Machine::awake(Phase::Running(self)), Ok(()))
     }
 
-    pub(super) fn recovered(self, flushed: bool) -> Step<L> {
-        if flushed {
-            Step::Done(Machine::awake(Phase::Running(self)), Ok(()))
-        } else {
-            let saved = self.child.saved();
-            Step::Reload(self, Change::Recover(saved))
+    pub(super) fn recovered(mut self, now: Instant, outcome: RecoveryOutcome) -> Step<L> {
+        match self.watch.recover(now, outcome) {
+            Intervention::None => Step::Done(Machine::awake(Phase::Running(self)), Ok(())),
+            Intervention::Reload => {
+                let saved = self.child.saved();
+                Step::Reload(self, Change::Recover(saved))
+            }
+            Intervention::Restart => {
+                let plan = self.plan();
+                Step::Stop(self.child, AfterStop::Restart(plan))
+            }
         }
     }
 
     pub(super) fn reloaded(
-        self,
+        mut self,
         change: &Change<L::Saved>,
         result: Result<(), Failure>,
+        now: Instant,
     ) -> Step<L> {
         match result {
             Err(Failure::HealthCheck) => {
+                if matches!(change, Change::Recover(_)) {
+                    self.watch.budget.rebuilt(now);
+                }
                 let plan = self.plan();
                 Step::Stop(self.child, AfterStop::Restore(plan))
             }
-            Ok(()) => Step::Publish(Machine::awake(Phase::Running(self)), Ok(())),
+            Ok(()) => {
+                if matches!(change, Change::Recover(_)) {
+                    self.watch.verify(now);
+                }
+                Step::Publish(Machine::awake(Phase::Running(self)), Ok(()))
+            }
             Err(
                 reason @ (Failure::Spawn
                 | Failure::InvalidConfig
@@ -329,10 +356,11 @@ impl<L: Child> Running<L> {
 
     // A rejected recovery reload leaves the original generation intact.
     // If it exited in the meantime, the normal crash path owns its retry.
-    pub(super) fn checked_exit(self, exited: bool) -> Step<L> {
+    pub(super) fn checked_exit(mut self, exited: bool, now: Instant) -> Step<L> {
         if exited {
             Step::Done(Machine::awake(Phase::Running(self)), Ok(()))
         } else {
+            self.watch.budget.rebuilt(now);
             let plan = self.plan();
             Step::Stop(self.child, AfterStop::Restart(plan))
         }
@@ -384,12 +412,12 @@ impl<C> Launch<C> {
                 }
             }
             Started::Ready(child) => {
-                let (attempt, reply) = match self {
-                    Self::Start(_) => (None, Ok(())),
-                    Self::Restart(plan) => (plan.attempt, Ok(())),
-                    Self::Restore(plan) => (plan.attempt, Err(Error::CoreFailure)),
+                let (attempt, budget, reply) = match self {
+                    Self::Start(_) => (None, Budget::default(), Ok(())),
+                    Self::Restart(plan) => (plan.attempt, plan.budget, Ok(())),
+                    Self::Restore(plan) => (plan.attempt, plan.budget, Err(Error::CoreFailure)),
                 };
-                let watch = Watchdog::started(attempt, now);
+                let watch = Watchdog::started(attempt, now, budget);
                 Step::Publish(
                     Machine::awake(Phase::Running(Running { child, watch })),
                     reply,
@@ -402,7 +430,10 @@ impl<C> Launch<C> {
 impl<C> Plan<C> {
     pub(super) fn retry<L: Child<Saved = C>>(self, now: Instant, entropy: u32) -> Machine<L> {
         Machine::awake(match Retry::next(self.attempt, now, entropy) {
-            Some(retry) => Phase::Backoff(self.saved, retry),
+            Some(mut retry) => {
+                retry.budget = self.budget;
+                Phase::Backoff(self.saved, retry)
+            }
             None => Phase::Failed(Failure::CrashLoop),
         })
     }
@@ -435,6 +466,7 @@ impl<L: Child> Installation<L> {
             Self::Occupied(child, attempt) => Plan {
                 saved: child.saved(),
                 attempt: *attempt,
+                budget: Budget::default(),
             },
             Self::Vacant(_) => return Ok(()),
         };
@@ -456,7 +488,7 @@ impl<L: Child> Installation<L> {
     ) -> (Self, Reply) {
         match outcome {
             Started::Ready(child) => {
-                let watch = Watchdog::started(plan.attempt, now);
+                let watch = Watchdog::started(plan.attempt, now, plan.budget);
                 (Self::Running(Running { child, watch }), Ok(()))
             }
             Started::Failed(reason) => (Self::Vacant(plan), Err(super::rpc_error(reason))),

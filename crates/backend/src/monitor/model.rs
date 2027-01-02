@@ -26,7 +26,7 @@ enum RunningTag {
     Gen2,
 }
 
-fn core_running(generation: u64) -> CoreState {
+fn core_running(generation: u64, tun_enabled: bool) -> CoreState {
     CoreState::Running {
         pid: NonZeroU32::new(100).unwrap(),
         config: "work.yaml".parse::<ConfigName>().unwrap(),
@@ -36,7 +36,7 @@ fn core_running(generation: u64) -> CoreState {
             runtime: LiveRuntime {
                 mixed_port: NonZeroU16::new(7890).unwrap(),
                 mode: RoutingMode::Rule,
-                tun_enabled: false,
+                tun_enabled,
             },
         },
     }
@@ -48,8 +48,10 @@ fn sample_cores() -> [CoreState; 6] {
         CoreState::Starting {
             config: "work.yaml".parse().unwrap(),
         },
-        core_running(1),
-        core_running(2),
+        // The session compares whole running snapshots. Both TUN modes must
+        // reconcile the same way without another independent state dimension.
+        core_running(1, false),
+        core_running(2, true),
         CoreState::Backoff {
             attempt: NonZeroU32::new(1).unwrap(),
             retry_after_ms: 1000,
