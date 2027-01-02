@@ -117,7 +117,7 @@ impl Fields {
         let url = secret("粘贴订阅链接 · 输入已隐藏");
         let edit_url = secret("粘贴新订阅链接 · 留空不更改 · 输入已隐藏");
         let viewer_focus = cx.focus_handle();
-        let group_focus = cx.focus_handle();
+        let group_focus = cx.focus_handle().tab_stop(true);
         let domain = Self::domain(w, cx);
         let search = cx.new(|cx| TextField::new("搜索应用", w, cx));
         cx.observe(&search, |view, e, cx| {

@@ -311,7 +311,8 @@ impl Buffer {
                 .saturating_sub(1);
             let base_b = self.lines[line];
             let base_u = self.utf16_starts[line];
-            let (rel_b, rel_u) = offset(&self.text[base_b..], target.saturating_sub(base_u));
+            let end_b = self.lines.get(line + 1).copied().unwrap_or(self.text.len());
+            let (rel_b, rel_u) = offset(&self.text[base_b..end_b], target.saturating_sub(base_u));
             (base_b + rel_b, base_u + rel_u)
         } else {
             offset(&self.text, target)
@@ -422,7 +423,7 @@ impl Buffer {
         let end = start + value.len();
         let changed = self.text[r.clone()] != value;
         if changed || composing {
-            let change = self.preedit.get_or_insert_with(|| Change {
+            let mut change = self.preedit.take().unwrap_or_else(|| Change {
                 start,
                 old: self.text[r.clone()].to_owned(),
                 new: String::new(),
@@ -430,9 +431,9 @@ impl Buffer {
             });
             change.new = value;
             if changed {
-                let replacement = change.new.clone();
-                self.apply_replace(r, &replacement);
+                self.apply_replace(r, &change.new);
             }
+            self.preedit = Some(change);
         }
         if composing && start != end {
             self.mark = Some(start..end);
@@ -648,5 +649,44 @@ mod tests {
         assert_eq!(b.text, "  dns:\n    enable: true\n");
         b.undo(true);
         assert_eq!(b.text, "dns:\n  enable: true\n");
+    }
+
+    #[test]
+    fn incremental_line_and_utf16_index_matches_full_reindex_across_edits_and_undo() {
+        let mut b = Buffer::new(
+            "第一行: 😀\nsecond: ok\n第三行: 节点\n".into(),
+            EditorKind::Yaml,
+        );
+        let verify = |buf: &Buffer| {
+            let mut fresh = Buffer::new(buf.text.clone(), EditorKind::Yaml);
+            fresh.reindex();
+            assert_eq!(buf.lines, fresh.lines);
+            assert_eq!(buf.utf16_starts, fresh.utf16_starts);
+            assert_eq!(buf.utf16_len, fresh.utf16_len);
+            for pos in [0, buf.text.len() / 2, buf.text.len()] {
+                if buf.text.is_char_boundary(pos) {
+                    assert_eq!(buf.utf16(pos..pos), fresh.utf16(pos..pos));
+                }
+            }
+            for u in 0..=buf.utf16_len {
+                assert_eq!(buf.resolve(u..u), fresh.resolve(u..u));
+            }
+        };
+        verify(&b);
+        b.select(b.span(1).start + 3, false);
+        b.replace(None, "XYZ", false, None);
+        verify(&b);
+        b.replace(None, "🚀中", false, None);
+        verify(&b);
+        b.replace(None, "\nline-a\n行-b😀\n", false, None);
+        verify(&b);
+        b.delete(false, false);
+        verify(&b);
+        b.undo(false);
+        verify(&b);
+        b.undo(false);
+        verify(&b);
+        b.undo(true);
+        verify(&b);
     }
 }

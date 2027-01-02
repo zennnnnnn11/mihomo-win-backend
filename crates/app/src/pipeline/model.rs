@@ -96,7 +96,9 @@ fn check(before: &Editor, input: &Input, after: &Editor, effect: &Effect) {
         if before.saving() {
             assert_eq!(before, after);
         } else {
-            assert!(after.switch.is_none());
+            let mut expected = before.clone();
+            expected.switch = None;
+            assert_eq!(after, &expected);
         }
     }
     if matches!(input, Input::Changed) {

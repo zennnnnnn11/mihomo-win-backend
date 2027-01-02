@@ -5,6 +5,7 @@ use std::fmt::{self, Write};
 pub(crate) struct Search {
     term: String,
     ascii: bool,
+    ascii_byte_safe: bool,
     first_lower: u8,
     first_upper: u8,
     scratch: String,
@@ -13,11 +14,15 @@ impl Search {
     pub(crate) fn new(query: &str) -> Self {
         let term = query.trim().to_lowercase();
         let ascii = term.is_ascii();
+        // In Rust's Unicode `to_lowercase`, the only non-ASCII scalars that emit
+        // ASCII bytes are U+0130 ('İ' -> "i\u{307}") and U+212A ('K' -> "k").
+        let ascii_byte_safe = ascii && !term.as_bytes().iter().any(|&b| matches!(b, b'i' | b'k'));
         let first_lower = term.as_bytes().first().copied().unwrap_or(0);
         let first_upper = first_lower.to_ascii_uppercase();
         Self {
             term,
             ascii,
+            ascii_byte_safe,
             first_lower,
             first_upper,
             scratch: String::new(),
@@ -31,20 +36,16 @@ impl Search {
         if self.empty() {
             return true;
         }
-        // An ASCII needle can be matched directly on UTF-8 bytes unless the
-        // text could contain the rare Unicode foldings İ/ſ/K into ASCII i/s/k.
-        let ascii_byte_safe = self.ascii
-            && (text.is_ascii()
-                || !matches!(self.first_lower, b'i' | b'k' | b's')
-                    && !self
-                        .term
-                        .as_bytes()
-                        .iter()
-                        .any(|&b| matches!(b, b'i' | b'k' | b's')));
-        if text.is_ascii() && !self.ascii {
-            return false;
-        }
-        if ascii_byte_safe {
+        let fast_bytes = if self.ascii_byte_safe {
+            true
+        } else {
+            let is_ascii_text = text.is_ascii();
+            if is_ascii_text && !self.ascii {
+                return false;
+            }
+            self.ascii && is_ascii_text
+        };
+        if fast_bytes {
             let hay = text.as_bytes();
             let needle = self.term.as_bytes();
             let len = needle.len();
@@ -78,27 +79,36 @@ impl Search {
         self.scratch.write_fmt(value).is_ok() && self.scratch.contains(&self.term)
     }
     pub(crate) fn matches_rule_index(&self, index: u32) -> bool {
-        let mut buf = [0_u8; 12];
-        buf[0] = b'#';
+        if self.term.is_empty() {
+            return true;
+        }
+        let mut buf = [b'0'; 12];
+        let mut pos = buf.len();
         let mut n = index;
-        let mut digits = [0_u8; 10];
         let mut count = 0_usize;
         loop {
-            digits[count] = b'0' + u8::try_from(n % 10).unwrap_or_default();
+            pos -= 1;
+            buf[pos] = match n % 10 {
+                0 => b'0',
+                1 => b'1',
+                2 => b'2',
+                3 => b'3',
+                4 => b'4',
+                5 => b'5',
+                6 => b'6',
+                7 => b'7',
+                8 => b'8',
+                _ => b'9',
+            };
             count += 1;
             n /= 10;
             if n == 0 {
                 break;
             }
         }
-        let width = count.max(4);
-        for pad in 0..(width - count) {
-            buf[1 + pad] = b'0';
-        }
-        for i in 0..count {
-            buf[1 + (width - count) + i] = digits[count - 1 - i];
-        }
-        let hay = &buf[..=width];
+        let start = buf.len() - count.max(4) - 1;
+        buf[start] = b'#';
+        let hay = &buf[start..];
         let needle = self.term.as_bytes();
         hay.len() >= needle.len() && hay.windows(needle.len()).any(|w| w == needle)
     }
@@ -125,9 +135,12 @@ mod tests {
         assert!(Search::new("i").matches("İstanbul"));
         assert!(Search::new("k").matches("\u{212a}"));
         assert!(!Search::new("zzzzz").matches("节点选择"));
+        assert!(Search::new("").matches_rule_index(0));
+        assert!(Search::new("#0000").matches_rule_index(0));
         assert!(Search::new("#0042").matches_rule_index(42));
         assert!(Search::new("42").matches_rule_index(42));
         assert!(Search::new("#99999").matches_rule_index(99_999));
+        assert!(Search::new("4294967295").matches_rule_index(u32::MAX));
         assert!(!Search::new("#0043").matches_rule_index(42));
     }
 }

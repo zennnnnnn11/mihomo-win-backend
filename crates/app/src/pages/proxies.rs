@@ -11,95 +11,132 @@ use gpui::{Div, div, prelude::*, px};
 use mihomo_backend::controller::{GroupKind, Proxy, ProxyGroup};
 
 const GROUP_GAP: f32 = 8.;
+const MAX_GROUP_VIEWPORT: f32 = 992.;
 
 fn group_width(wide: bool) -> f32 {
     if wide { 168. } else { 120. }
+}
+
+/// Pure horizontal viewport range using clamped scroll offset so far-end reveals
+/// and catalog shrinks never render an empty strip before GPUI prepaint clamps.
+fn group_viewport(
+    count: usize,
+    width: gpui::Pixels,
+    gap: gpui::Pixels,
+    view_w: gpui::Pixels,
+    raw_scroll_x: gpui::Pixels,
+) -> (gpui::Pixels, usize, usize) {
+    if count == 0 {
+        return (px(0.), 0, 0);
+    }
+    let stride = width + gap;
+    let total = width * count + gap * (count - 1);
+    let max_scroll = (total - view_w).max(px(0.));
+    let scroll_x = raw_scroll_x.clamp(px(0.), max_scroll);
+    let first = usize::from(px(scroll_x / stride))
+        .saturating_sub(2)
+        .min(count);
+    let last = (usize::from(px(((scroll_x + view_w) / stride).ceil())) + 2).min(count);
+    (total, first, last)
 }
 
 /// Region uses hidden overflow for custom wheel physics. GPUI's `scroll_to_item`
 /// ignores that axis, but clamps an explicit offset to the new extent in prepaint.
 pub(crate) fn reveal_group(scroll: &crate::scroll::Region, index: usize, window: &gpui::Window) {
     let width = group_width(window.viewport_size().width >= px(960.));
-    let stride = window.pixel_snap(px(width)) + window.pixel_snap(px(GROUP_GAP));
+    let stride = px(width) + px(GROUP_GAP);
     scroll
         .handle()
-        .set_offset(gpui::point(-stride * crate::model::index(index), px(0.)));
+        .set_offset(gpui::point(-(stride * index), px(0.)));
+}
+
+fn group_card(ui: &Ui<'_, '_>, i: usize, g: &ProxyGroup, width: gpui::Pixels) -> impl IntoElement {
+    let selected = ui.model.desk.group == i;
+    let action = Action::Desk(Task::Group(i));
+    let over = ui.model.value(Key::Hover("group", i));
+    let fill = crate::theme::mix(ui.colors.card, ui.colors.control_hover, over);
+    ui.button_in("group", i, g.name.clone(), action)
+        .debug_selector(move || format!("proxy-group-{i}"))
+        .tab_stop(false)
+        .aria_selected(selected)
+        .flex_col()
+        .items_stretch()
+        .rounded(px(OVERLAY))
+        .bg(ui.colors.subtle_hover.opacity(ui.highlight_in("group", i)))
+        .relative()
+        .flex_none()
+        .w(width)
+        .h(ui.fit(64., 56.))
+        .justify_center()
+        .gap(px(4.))
+        .px(px(12.))
+        .child(
+            surface::card(ui.colors)
+                .bg(fill)
+                .when(selected, |el| el.border_color(ui.colors.accent)),
+        )
+        .when(selected, |el| el.child(surface::indicator(ui.colors, 24.)))
+        .child(body_strong(g.name.clone()).truncate())
+        .child(
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(ui.colors.secondary)
+                .child(
+                    g.fixed
+                        .as_ref()
+                        .or(g.selected.as_ref())
+                        .cloned()
+                        .unwrap_or_else(|| "自动分配".into()),
+                ),
+        )
 }
 
 fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
     let data = &ui.model.snapshot.nodes;
     let count = data.groups.len();
-    let width = group_width(ui.wide);
-    let stride = width + GROUP_GAP;
-    let total = if count == 0 {
-        0.
-    } else {
-        crate::model::index(count) * width + crate::model::index(count - 1) * GROUP_GAP
-    };
-    let scroll_x = (-f32::from(ui.scroll.groups.handle().offset().x)).max(0.);
-    let bounds_w = f32::from(ui.scroll.groups.handle().bounds().size.width);
-    let view_w = if bounds_w > 0. {
-        bounds_w
-    } else if ui.wide {
-        1200.
-    } else {
-        800.
-    };
-    let first = usize::from(px(scroll_x / stride))
-        .saturating_sub(2)
-        .min(count);
-    let last = (usize::from(px(((scroll_x + view_w) / stride).ceil())) + 2).min(count);
+    let width = px(group_width(ui.wide));
+    let gap = px(GROUP_GAP);
+    let stride = width + gap;
+    let raw_scroll_x = (-ui.scroll.groups.handle().offset().x).max(px(0.));
+    // Always virtualize against the page's conservative maximum width so expanding
+    // a resized window from narrow to wide never under-renders newly exposed cards.
+    let (total, first, last) =
+        group_viewport(count, width, gap, px(MAX_GROUP_VIEWPORT), raw_scroll_x);
     let cards = data.groups[first..last]
         .iter()
         .enumerate()
-        .map(|(offset, g)| {
-            let i = first + offset;
-            let selected = ui.model.desk.group == i;
-            let action = Action::Desk(Task::Group(i));
-            let over = ui.model.value(Key::Hover("group", i));
-            let fill = crate::theme::mix(ui.colors.card, ui.colors.control_hover, over);
-            ui.button_in("group", i, g.name.clone(), action)
-                .debug_selector(move || format!("proxy-group-{i}"))
-                .when(selected && !ui.inert, |el| {
-                    el.track_focus(&ui.fields.group_focus)
-                })
-                .aria_selected(selected)
-                .flex_col()
-                .items_stretch()
-                .rounded(px(OVERLAY))
-                .bg(ui.colors.subtle_hover.opacity(ui.highlight_in("group", i)))
-                .relative()
-                .flex_none()
-                .w(px(width))
-                .h(ui.fit(64., 56.))
-                .justify_center()
-                .gap(px(4.))
-                .px(px(12.))
-                .child(
-                    surface::card(ui.colors)
-                        .bg(fill)
-                        .when(selected, |el| el.border_color(ui.colors.accent)),
-                )
-                .when(selected, |el| el.child(surface::indicator(ui.colors, 24.)))
-                .child(body_strong(g.name.clone()).truncate())
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(ui.colors.secondary)
-                        .child(
-                            g.fixed
-                                .as_ref()
-                                .or(g.selected.as_ref())
-                                .cloned()
-                                .unwrap_or_else(|| "自动分配".into()),
-                        ),
-                )
-        });
+        .map(|(offset, g)| group_card(ui, first + offset, g, width));
     let height = ui.fit(72., 64.);
     div()
         .id("groups")
+        .key_context("GroupStrip")
+        .when(!ui.inert, |el| {
+            el.track_focus(&ui.fields.group_focus)
+                .on_key_down(ui.cx.listener(|view, e: &gpui::KeyDownEvent, w, cx| {
+                    let count = view.model.snapshot.nodes.groups.len();
+                    if count == 0 || view.model.blocks_page() {
+                        return;
+                    }
+                    let current = view.model.desk.group;
+                    let next = match e.keystroke.key.as_str() {
+                        "left" => current.saturating_sub(1),
+                        "right" => (current + 1).min(count - 1),
+                        "home" => 0,
+                        "end" => count - 1,
+                        _ => return,
+                    };
+                    if next != current {
+                        view.activate(Action::Desk(Task::Group(next)), w, cx);
+                    }
+                    // Always reveal even when `next == current` (e.g. pressing Home while
+                    // group 0 is already selected but scrolled off-screen).
+                    reveal_group(&view.scroll.groups, next, w);
+                    cx.notify();
+                    cx.stop_propagation();
+                }))
+        })
         .w_full()
         .flex_none()
         .map(|el| {
@@ -108,12 +145,12 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .panel(ui, el, crate::scroll::Axis::Horizontal)
         })
         .child(
-            div().relative().flex_none().w(px(total)).h(height).child(
+            div().relative().flex_none().w(total).h(height).child(
                 row()
                     .absolute()
                     .top(px(4.))
-                    .left(px(crate::model::index(first) * stride))
-                    .gap(px(GROUP_GAP))
+                    .left(stride * first)
+                    .gap(gap)
                     .children(cards),
             ),
         )
@@ -384,5 +421,32 @@ mod tests {
         ] {
             assert_ne!(id, other);
         }
+    }
+
+    #[test]
+    fn group_viewport_clamps_far_end_reveals_and_catalog_shrinks() {
+        let width = px(168.);
+        let gap = px(8.);
+        let stride = width + gap;
+        let view = px(992.);
+
+        // Far-end reveal (group 149) asks for unclamped offset 149 * 176 = 26,224,
+        // which GPUI clamps to 25,400. Range must cover the entire clamped viewport.
+        let (total, first, last) = group_viewport(150, width, gap, view, stride * 149);
+        assert_eq!(total, width * 150 + gap * 149);
+        assert_eq!(last, 150);
+        assert!(stride * first <= total - view);
+
+        // Catalog shrink (150 -> 5) with stale offset 24,000 must clamp back to 0 and render all 5.
+        let (small_total, small_first, small_last) =
+            group_viewport(5, width, gap, view, px(24_000.));
+        assert_eq!(small_total, width * 5 + gap * 4);
+        assert_eq!((small_first, small_last), (0, 5));
+
+        // Empty catalog yields zero width and empty slice.
+        assert_eq!(
+            group_viewport(0, width, gap, view, px(500.)),
+            (px(0.), 0, 0)
+        );
     }
 }

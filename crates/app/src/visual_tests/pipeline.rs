@@ -540,8 +540,9 @@ fn pipeline_wheel_transfers_at_editor_boundary() -> Check {
 fn pipeline_duplicate_names_keyboard_and_external_removal() -> Check {
     fixture(|h, cx, _| {
         h.update(cx, |v, _, _| {
-            let rows = &mut v.model.snapshot.library;
-            rows[1].display = rows[0].display.clone();
+            let mut s = v.model.snapshot.clone();
+            s.library[1].display = s.library[0].display.clone();
+            v.model.receive(s);
         })?;
         control(h, cx, Control::Toggle(Layer::Profile))?;
         h.update(cx, |v, w, cx| v.pipeline.trigger_focus.focus(w, cx))?;

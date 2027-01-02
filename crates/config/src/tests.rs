@@ -902,10 +902,17 @@ fn controller_credentials_and_mixed_port_boundaries() -> Result<()> {
     assert_eq!(map["external-controller"], "127.0.0.1:9090");
     assert_eq!(map["secret"], secret);
 
-    assert_eq!(compiler::mixed_port("mixed-port: 7890")?.get(), 7890);
+    for (input, expected) in [
+        ("mixed-port: 1", 1),
+        ("mixed-port: 7890", 7890),
+        ("mixed-port: 65535", 65535),
+    ] {
+        assert_eq!(compiler::mixed_port(input)?.get(), expected);
+    }
     for invalid in [
         "{}",
         "mixed-port: 0",
+        "mixed-port: 65536",
         "mixed-port: 70000",
         "mixed-port: '7890'",
     ] {
@@ -1049,6 +1056,7 @@ fn diagnostics_enforces_path_limit_exact_rule_shadow_and_ntp_guard() {
     assert_eq!(hints.shadows[0].path, vec!["prepend-rules"]);
 
     let hints = override_diagnostics(Some("ntp: {enable: true}"), None, &settings());
+    assert_eq!(hints.errors, []);
     assert_eq!(hints.shadows, []);
 }
 
@@ -1085,11 +1093,15 @@ fn store_enforces_bounded_reads_metadata_timestamps_errors_and_exact_index_limit
     let base_len = fs::read(&index_path)?.len();
     let pad = MAX_CONFIG_BYTES - base_len;
     cap_store.update_display_name(&cap_name, &format!("Cap{}", "a".repeat(pad)))?;
-    assert_eq!(fs::read(&index_path)?.len(), MAX_CONFIG_BYTES);
+    let exact_bytes = fs::read(&index_path)?;
+    let exact_meta = cap_store.metadata(&cap_name)?;
+    assert_eq!(exact_bytes.len(), MAX_CONFIG_BYTES);
     assert!(matches!(
         cap_store.update_display_name(&cap_name, &format!("Cap{}", "a".repeat(pad + 1))),
         Err(ConfigError::IndexCapacity)
     ));
+    assert_eq!(fs::read(&index_path)?, exact_bytes);
+    assert_eq!(cap_store.metadata(&cap_name)?, exact_meta);
 
     let bad_home = tempfile::tempdir()?;
     fs::create_dir_all(bad_home.path().join("profiles/index.json"))?;

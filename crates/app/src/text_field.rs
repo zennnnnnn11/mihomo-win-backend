@@ -39,6 +39,10 @@ pub(crate) struct TextField {
     hint: &'static str,
     buffer: Buffer,
     layout: std::collections::VecDeque<layout::Line>,
+    painted_first: usize,
+    painted_last: usize,
+    painted_top: Pixels,
+    published_mark: Option<Bounds<Pixels>>,
     scale: f32,
     colors: &'static Palette,
     visibility: Visibility,
@@ -81,6 +85,10 @@ impl TextField {
             hint,
             buffer: Buffer::default(),
             layout: std::collections::VecDeque::new(),
+            painted_first: 0,
+            painted_last: 0,
+            painted_top: px(0.),
+            published_mark: None,
             scale: 0.,
             colors: Palette::for_window(window, cx),
             visibility: Visibility::Plain,
@@ -135,6 +143,9 @@ impl TextField {
     pub(crate) fn reset(&mut self, value: String, cx: &mut Context<Self>) {
         self.buffer.reset(value);
         self.layout.clear();
+        self.painted_first = 0;
+        self.painted_last = 0;
+        self.published_mark = None;
         self.glide = crate::scroll::Glide::default();
         self.scroll = Point::default();
         self.limit = Point::default();
@@ -181,7 +192,11 @@ impl TextField {
                         }
                     }
                 }
-                Some(buffer::EditImpact::Full) | None => self.layout.clear(),
+                Some(buffer::EditImpact::Full) | None => {
+                    self.layout.clear();
+                    self.painted_first = 0;
+                    self.painted_last = 0;
+                }
             }
         }
         self.follow = true;
