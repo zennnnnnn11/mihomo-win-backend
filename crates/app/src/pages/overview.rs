@@ -1,3 +1,4 @@
+mod shapes;
 mod spark;
 mod tiles;
 
@@ -8,9 +9,11 @@ use crate::{
     format::bytes,
     model::{Action, Group, Key, route_label},
     surface::CONTROL,
+    theme::{EffectiveMaterial, Palette, mix},
     typography::{body_strong, caption, label, number, semibold, subtitle},
 };
-use gpui::{Div, Role, div, prelude::*, px};
+use gpui::{Div, Rgba, Role, div, linear_color_stop, linear_gradient, prelude::*, px, rgb};
+use shapes::{Anchor, Shape, Stamp, Tint, unit};
 
 const GAP: f32 = 16.;
 
@@ -60,14 +63,26 @@ fn hero_heading(ui: &Ui<'_, '_>, state: State) -> Div {
         })
 }
 
+fn hero_stamps(p: &Palette, t: f32, small: bool) -> [Stamp; 2] {
+    let cookie = mix(Tint::Slate.wash(p), Tint::Blue.wash(p), t);
+    let star = if p.dark {
+        rgb(0x7d_bbff).alpha(0.14)
+    } else {
+        rgb(0x5c_a2ef).alpha(0.42)
+    };
+    // Set the sparkle in a valley between lobes. The compact action row starts at y=96.
+    let sparkle = if small { (-107., 16.) } else { (-143., 22.) };
+    [
+        Shape::Cookie9
+            .stamp(cookie, 212., 16., (-54., 32.))
+            .scaled(if small { 0.72 } else { 1. }),
+        Shape::Sparkle.stamp(star.opacity(t), 22., 0., sparkle),
+    ]
+}
+
 fn hero(ui: &Ui<'_, '_>, small: bool) -> (Div, Option<Div>) {
     let s = &ui.model.snapshot;
-    let state = match ui.model.pending {
-        Some(Action::Reload | Action::Restart) => State::Reloading,
-        Some(Action::Start) => State::Starting,
-        Some(Action::Stop) => State::Stopping,
-        _ => s.state,
-    };
+    let state = ui.model.hero_state();
     let (text, action) = super::core_action(s);
     let recovery = |kind: InfoBar| {
         kind.with_actions(
@@ -101,17 +116,26 @@ fn hero(ui: &Ui<'_, '_>, small: bool) -> (Div, Option<Div>) {
         | State::Stopping => super::core_buttons(ui, CoreButtons::Hero),
     };
     let hover = ui.model.value(Key::Hover("hero", usize::MAX));
-    let tile = ui.model.mark.tile(ui.colors);
+    let p = ui.colors;
     let emblem = ui
         .button("hero", "刷新运行状态", Action::Hero)
         .debug_selector(|| "overview-emblem".into())
         .size(px(56.))
         .flex_none()
         .rounded(px(crate::surface::OVERLAY))
-        .bg(tile.alpha(0.07 + 0.06 * ui.highlight("hero")))
+        .when(p.material != EffectiveMaterial::Contrast, |el| {
+            let lift = 0.08 * ui.highlight("hero");
+            let tile = ui.model.mark.tile(p);
+            el.bg(linear_gradient(
+                135.,
+                linear_color_stop(tile.alpha(0.13 + lift), 0.),
+                linear_color_stop(Tint::Lavender.wash(p).opacity(0.64 + lift), 1.),
+            ))
+        })
         .child(ui.model.mark.hero(hover, 48.));
     let card = Card::panel(ui)
         .debug_selector(|| "overview-hero".into())
+        .children(Anchor::TopRight.layer(p, hero_stamps(p, unit(ui.model.hero_running), small)))
         .h_full()
         .child(
             column()
@@ -147,11 +171,17 @@ fn version_label(value: Option<&str>) -> String {
     }
 }
 
+fn memory_stamp(p: &Palette) -> Stamp {
+    // Keep the top lobes below the collection action and the bottom above the divider.
+    Shape::Clover4.stamp(Tint::Lavender.wash(p), 96., 10., (-31., -5.))
+}
+
 fn memory(ui: &Ui<'_, '_>, small: bool) -> Div {
     let s = &ui.model.snapshot;
     let value = ui.model.metrics.memory.map_or_else(|| "—".into(), bytes);
     Card::panel(ui)
         .debug_selector(|| "overview-status".into())
+        .children(Anchor::RightCenter.layer(ui.colors, [memory_stamp(ui.colors)]))
         .h_full()
         .p(px(Card::ROW_INSET))
         .justify_between()
@@ -232,21 +262,109 @@ fn speeds(ui: &Ui<'_, '_>, small: bool) -> Div {
         .child(spark::lane(ui, spark::Direction::Upload, small))
 }
 
-fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
-    let s = &ui.model.snapshot;
-    let selected = Group::Route.index(s);
-    let position = ui.model.value(Key::Segment(Group::Route));
+#[derive(Clone, Copy)]
+struct RouteStyle {
+    shape: Shape,
+    wash: Rgba,
+    bg: Rgba,
+    dot: Rgba,
+    turn: f32,
+    weight: f32,
+}
+
+fn route_styles(p: &Palette, position: f32) -> [RouteStyle; 3] {
+    let [rule, global, direct] = shapes::mode_weights(position);
+    let style = |shape, tint: Tint, turn, weight, light: (u32, u32), dark: (u32, u32)| {
+        let (bg, dot) = if p.dark {
+            (rgb(dark.0).alpha(0.18), rgb(dark.1))
+        } else {
+            (rgb(light.0), rgb(light.1))
+        };
+        RouteStyle {
+            shape,
+            wash: tint.wash(p),
+            bg,
+            dot,
+            turn,
+            weight,
+        }
+    };
+    [
+        style(
+            Shape::Cookie4,
+            Tint::Blue,
+            12.,
+            rule,
+            (0xdb_eafe, 0x1d_74d8),
+            (0x4c_a2ff, 0x69_b1ff),
+        ),
+        style(
+            Shape::SoftBurst,
+            Tint::Purple,
+            6.,
+            global,
+            (0xed_e9fe, 0x7c_3aed),
+            (0xb0_92f8, 0xc4_b0ff),
+        ),
+        style(
+            Shape::Circle,
+            Tint::Mint,
+            0.,
+            direct,
+            (0xdc_fce7, 0x16_a34a),
+            (0x42_c96d, 0x64_dc8a),
+        ),
+    ]
+}
+
+fn routing_stamps(styles: [RouteStyle; 3], show_live: bool, small: bool) -> [Stamp; 3] {
+    // Keep the top-right motif cleanly in the header band above the first radio row.
+    let (side, center) = if show_live {
+        (86., (-19., 6.))
+    } else {
+        (94., (-22., 9.))
+    };
+    let layout_scale = if small && !show_live { 0.90 } else { 1. };
+    styles.map(|style| {
+        let t = style.weight;
+        let turn = -24. + (style.turn + 24.) * t;
+        style
+            .shape
+            .stamp(style.wash.opacity(t), side, turn, center)
+            .scaled(layout_scale * (0.55 + 0.45 * t))
+    })
+}
+
+fn routing_list(ui: &Ui<'_, '_>, height: f32, position: f32, styles: [RouteStyle; 3]) -> Div {
+    let selected = Group::Route.index(&ui.model.snapshot);
     let p = ui.colors;
-    let height = if small { 44. } else { 56. };
+    let pastel = p.material != EffectiveMaterial::Contrast;
+    let indicator = if pastel {
+        let [rule, global, direct] = styles;
+        mix(
+            mix(rule.dot, global.dot, 1. - rule.weight),
+            direct.dot,
+            direct.weight,
+        )
+    } else {
+        p.accent
+    };
     let options = Group::Route
         .labels()
         .iter()
         .zip(["按规则分流", "全部走代理", "全部直连"]);
-    let list = column()
+    column()
         .relative()
         .gap(px(4.))
         .children(options.enumerate().map(|(i, (&name, detail))| {
             let active = selected == i;
+            let style = styles[i];
+            let fill = if pastel && active {
+                let alpha = if p.dark { 0.12 } else { 0.075 };
+                style.dot.alpha(alpha + 0.05 * ui.highlight(name))
+            } else {
+                ui.selection_fill(name, active)
+            };
             ui.button(name, name, Action::Select(Group::Route, i))
                 .debug_selector(|| format!("route-{i}"))
                 .role(Role::RadioButton)
@@ -257,7 +375,16 @@ fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
                 .h(px(height))
                 .flex_none()
                 .rounded(px(CONTROL))
-                .bg(ui.selection_fill(name, active))
+                .bg(fill)
+                .when(pastel, |el| {
+                    el.gap(px(10.)).child(shapes::badge(
+                        style.shape,
+                        style.bg,
+                        style.dot,
+                        10. * style.weight,
+                        22.,
+                    ))
+                })
                 .child(
                     column()
                         .child(label(name))
@@ -272,11 +399,21 @@ fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
                 .w(px(3.))
                 .h(px(16.))
                 .rounded_full()
-                .bg(p.accent)
+                .bg(indicator)
                 .debug_selector(|| "route-pill".into()),
-        );
+        )
+}
+
+fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
+    let s = &ui.model.snapshot;
+    let p = ui.colors;
+    let show_live = s.mode() != s.settings.runtime.mode;
+    let position = ui.model.value(Key::Segment(Group::Route));
+    let styles = route_styles(p, position);
+    let height = if small { 44. } else { 56. };
     Card::panel(ui)
         .debug_selector(|| "overview-routing".into())
+        .children(Anchor::TopRight.layer(p, routing_stamps(styles, show_live, small)))
         .h_full()
         .px(px(8.))
         .py(px(if small { 12. } else { 16. }))
@@ -286,7 +423,7 @@ fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
                 .px(px(12.))
                 .justify_between()
                 .child(body_strong("路由模式"))
-                .when(s.mode() != s.settings.runtime.mode, |el| {
+                .when(show_live, |el| {
                     el.child(
                         div()
                             .text_size(px(12.))
@@ -299,7 +436,7 @@ fn routing(ui: &Ui<'_, '_>, small: bool) -> Div {
                     )
                 }),
         )
-        .child(list)
+        .child(routing_list(ui, height, position, styles))
 }
 
 fn cell(content: Div) -> Div {

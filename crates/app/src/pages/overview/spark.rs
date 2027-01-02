@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{
     Bounds, Div, PathBuilder, Pixels, Point, Rgba, Window, canvas, fill, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size,
+    linear_gradient, point, prelude::*, px, rgb, size,
 };
 
 #[derive(Clone, Copy)]
@@ -142,6 +142,30 @@ fn trace(w: &mut Window, bounds: Bounds<Pixels>, values: &[Point<f32>], color: R
     }
 }
 
+fn guides(w: &mut Window, plot: Bounds<Pixels>, p: &Palette) {
+    if p.material == EffectiveMaterial::Contrast {
+        return;
+    }
+    let color = if p.dark {
+        rgb(0xff_ffff).alpha(0.08)
+    } else {
+        rgb(0x00_0000).alpha(0.085)
+    };
+    let thickness = px(1. / w.scale_factor());
+    let width = w.pixel_snap(px(4.));
+    let stride = w.pixel_snap(px(8.));
+    for y in [plot.top(), plot.center().y] {
+        let y = w.pixel_snap(y);
+        let mut x = w.pixel_snap(plot.left());
+        let right = w.pixel_snap(plot.right());
+        while x < right {
+            let dash = Bounds::new(point(x, y), size(width.min(right - x), thickness));
+            w.paint_quad(fill(dash, color));
+            x += stride;
+        }
+    }
+}
+
 fn chart(p: &'static Palette, color: Rgba, trend: Option<Trend>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -150,6 +174,7 @@ fn chart(p: &'static Palette, color: Rgba, trend: Option<Trend>) -> impl IntoEle
             if plot.size.width <= px(0.) || plot.size.height <= px(0.) {
                 return;
             }
+            guides(w, plot, p);
             let baseline = w.pixel_snap(plot.bottom());
             w.paint_quad(fill(
                 Bounds::new(point(plot.left(), baseline), size(plot.size.width, px(1.))),
@@ -187,9 +212,9 @@ fn chart(p: &'static Palette, color: Rgba, trend: Option<Trend>) -> impl IntoEle
 
 pub(super) fn lane(ui: &Ui<'_, '_>, direction: Direction, small: bool) -> Div {
     let p = ui.colors;
-    let (name, selector, color) = match direction {
-        Direction::Download => ("↓ 下载", "download-plot", p.accent),
-        Direction::Upload => ("↑ 上传", "upload-plot", p.upload),
+    let (name, selector, color, alpha) = match direction {
+        Direction::Download => ("↓ 下载", "download-plot", p.accent, 0.11),
+        Direction::Upload => ("↑ 上传", "upload-plot", p.upload, 0.12),
     };
     let trend = direction.trend(&ui.model.metrics);
     let reading = trend
@@ -208,7 +233,15 @@ pub(super) fn lane(ui: &Ui<'_, '_>, direction: Direction, small: bool) -> Div {
                 .w(px(if small { 108. } else { 120. }))
                 .flex_none()
                 .gap(px(2.))
-                .child(number(name, 13.).font(semibold()).text_color(color))
+                .child(number(name, 13.).font(semibold()).text_color(color).when(
+                    p.material != EffectiveMaterial::Contrast,
+                    |el| {
+                        el.self_start()
+                            .px(px(8.))
+                            .rounded_full()
+                            .bg(color.alpha(if p.dark { 0.15 } else { alpha }))
+                    },
+                ))
                 .child(
                     row()
                         .items_baseline()

@@ -304,6 +304,8 @@ pub(crate) struct AppModel {
     pub(crate) advanced: bool,
     pub(crate) overlay: Overlay,
     pub(crate) drawer_motion: DrawerMotion,
+    hero_fade: Option<Track>,
+    pub(crate) hero_running: f32,
     pub(crate) copy: Countdown,
     pub(crate) background: crate::bridge::Background,
     pub(crate) mark: crate::kinetic::Mark,
@@ -331,6 +333,8 @@ impl AppModel {
             advanced: false,
             overlay: Overlay::Closed,
             drawer_motion: DrawerMotion::default(),
+            hero_fade: None,
+            hero_running: 0.,
             copy: Countdown::Off,
             background: crate::bridge::Background::Idle,
             mark: crate::kinetic::Mark::default(),
@@ -577,7 +581,27 @@ impl AppModel {
         self.sweep.moving
     }
 
+    pub(crate) fn hero_state(&self) -> State {
+        match self.pending {
+            Some(Action::Reload | Action::Restart) => State::Reloading,
+            Some(Action::Start) => State::Starting,
+            Some(Action::Stop) => State::Stopping,
+            _ => self.snapshot.state,
+        }
+    }
+
     pub(crate) fn advance(&mut self, frame: &mut Frame) {
+        if self.page == Page::Overview {
+            // The first visible sample is already at rest, including on re-entry.
+            let running = f32::from(self.hero_state() == State::Running);
+            let fade = self
+                .hero_fade
+                .get_or_insert_with(|| Track::new(Pace::Control, running));
+            fade.to(running, frame.now);
+            self.hero_running = fade.read(frame);
+        } else {
+            self.hero_fade = None;
+        }
         self.drawer_motion.advance(self.face(), frame);
         let symbol = crate::kinetic::Symbol::for_model(self);
         self.mark.advance(symbol, frame);
