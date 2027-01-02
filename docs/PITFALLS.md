@@ -489,7 +489,13 @@ GPUI 0.3.0 dispatches key events along the focus path. Blurring the window after
 
 ### G-043 — Nested YAML scrolling and target changes
 
-In [配置组装](../crates/app/src/pages/pipeline.rs), the page tracks a handle with hidden overflow and a single bubbling wheel listener. An editor that can move consumes the event and cancels the parent glide. At its boundary the event bubbles. A second built-in scroll listener would also mutate the offset. Keep each disclosure’s anchor alive across layout and reveal it after expansion. Tab indents YAML. Ctrl+Tab and Ctrl+Shift+Tab move focus outside composition.
+In [配置组装](../crates/app/src/pages/pipeline.rs), keep the header, dirty-switch decision and nested clear confirmation above the document viewport. The document tracks a handle with hidden overflow and a single bubbling wheel listener. An editor that can move consumes the event and cancels the parent glide. At its boundary the event bubbles. Tab indents YAML. Ctrl+Tab and Ctrl+Shift+Tab move focus outside composition.
+
+Disclosure toggles and picker selections cancel the glide and leave the current offset intact. Reserve the expanded editor height during a target read. A one-line loading placeholder would temporarily shorten the document and lose the offset. GPUI clamps the offset to the new range in Div prepaint when content shrinks. A scroll anchor would align the card to the viewport top on a later frame. Only the Profiles deep-link resets the document to the top and expands the independent layer.
+
+The [picker](../crates/app/src/pages/pipeline/picker.rs) measures its trigger during prepaint and defers an absolute anchored list with its own scroll handle. Occlude just the flyout. Exclude the trigger from outside mouse-down dismissal so its click cannot reopen the list. Dismiss on an outside wheel before the document or YAML field consumes it. Give the popup its own focus context and keep Tab and arrow navigation inside the virtual list. Deferred prepaint follows the shell's feedback sweep, so rows use stateful GPUI hover styles. Remove the popup before drawing a drawer or an outgoing page.
+
+Observe confirmed active names on every page before the save and mode-flight guards. A snapshot can precede Done. Consume a blocked activation once and preserve the independent draft, including IME preedit. Repeated snapshots must preserve explicit inactive targets.
 
 Display names may repeat and rows can move. Keep a configuration name, expected revision and request generation with each independent draft. A late A response after A → B → A still has the wrong generation. A save may commit before a reload fails. Preserve post-submit edits and use the committed revision or re-read before the next write. A viewer request must never cancel the editor read. The [GPUI regression tests](../crates/app/src/visual_tests/pipeline.rs) delay delivery of the save result to exercise this race.
 

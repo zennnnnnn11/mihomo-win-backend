@@ -233,10 +233,51 @@ pub(crate) fn sheet(
     small: bool,
 ) -> Stateful<Div> {
     let overview = page == Page::Overview;
+    let sheet = column()
+        .id(page.title())
+        .absolute()
+        .top(px(offset))
+        .left_0()
+        .size_full()
+        .opacity(opacity)
+        .when(
+            !ui.inert || ui.model.drawer(),
+            gpui::InteractiveElement::occlude,
+        )
+        .items_center();
+    let gutter = px(if small { 24. } else { 36. });
     let content = match page {
         Page::Proxies => proxies::render(ui),
         Page::Profiles => profiles::render(ui),
-        Page::Pipeline => pipeline::render(ui),
+        Page::Pipeline => {
+            let (header, document) = pipeline::render(ui);
+            let panel = column()
+                .id("pipeline-document")
+                .debug_selector(|| "pipeline-document".into())
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .items_center()
+                .px(gutter)
+                .pb(ui.fit(32., 16.))
+                .child(document.w_full().max_w(px(860.)).flex_none());
+            return sheet
+                .overflow_hidden()
+                .pt(ui.fit(32., 16.))
+                .child(
+                    column()
+                        .w_full()
+                        .flex_none()
+                        .items_center()
+                        .px(gutter)
+                        .child(header.w_full().max_w(px(860.))),
+                )
+                .child(
+                    ui.scroll
+                        .pipeline
+                        .panel(ui, panel, crate::scroll::Axis::Vertical),
+                );
+        }
         Page::Overview => overview::render(ui, small),
         Page::Preferences => preferences::render(ui),
         Page::Activity => activity::render(ui),
@@ -246,18 +287,8 @@ pub(crate) fn sheet(
         page,
         Page::Proxies | Page::Profiles | Page::Rules | Page::Activity
     );
-    column()
-        .id(page.title())
-        .absolute()
-        .top(px(offset))
-        .left_0()
-        .size_full()
-        .opacity(opacity)
+    sheet
         .map(|el| match page {
-            Page::Pipeline => ui
-                .scroll
-                .pipeline
-                .panel(ui, el, crate::scroll::Axis::Vertical),
             Page::Preferences => ui
                 .scroll
                 .preferences
@@ -268,12 +299,7 @@ pub(crate) fn sheet(
                 .panel(ui, el, crate::scroll::Axis::Vertical),
             _ => el.overflow_hidden(),
         })
-        .when(
-            !ui.inert || ui.model.drawer(),
-            gpui::InteractiveElement::occlude,
-        )
-        .items_center()
-        .px(px(if small { 24. } else { 36. }))
+        .px(gutter)
         .when_else(
             overview,
             // The content border already occupies the first pixel on each leading edge.
@@ -284,16 +310,11 @@ pub(crate) fn sheet(
             },
             |el| el.pt(ui.fit(32., 16.)).pb(ui.fit(32., 16.)),
         )
-        .child(
-            content
-                .w_full()
-                .max_w(px(if page == Page::Pipeline { 860. } else { 992. }))
-                .when_else(
-                    fixed,
-                    |e| e.flex_1().min_h_0().overflow_hidden(),
-                    gpui::Styled::flex_none,
-                ),
-        )
+        .child(content.w_full().max_w(px(992.)).when_else(
+            fixed,
+            |e| e.flex_1().min_h_0().overflow_hidden(),
+            gpui::Styled::flex_none,
+        ))
 }
 
 fn sync_action(sync: ConfigSync) -> Option<(&'static str, Action)> {

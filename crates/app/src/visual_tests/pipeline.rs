@@ -14,9 +14,45 @@ use crate::{
 use gpui::{EntityInputHandler, WindowAppearance};
 use std::time::Duration;
 
+mod picker;
+mod targets;
+
 type Check = Result<(), Box<dyn std::error::Error>>;
 type Handle = WindowHandle<Meridian>;
 type Feed = tokio::sync::mpsc::UnboundedReceiver<Event>;
+
+pub(super) async fn review_scope(h: Handle, cx: &mut AsyncApp) -> Check {
+    // The preceding Profiles review opened profile zero. Let its real preview
+    // read complete before exercising the dirty, collapsed state.
+    for _ in 0..100 {
+        if h.update(cx, |v, _, _| v.pipeline.editor.load == Load::Ready)? {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    h.update(cx, |v, w, cx| {
+        assert_eq!(v.pipeline.editor.load, Load::Ready);
+        v.activate(Action::Pipeline(Control::Picker), w, cx);
+        assert!(v.pipeline.picker);
+    })?;
+    capture(h, "PipelinePicker", cx)?;
+    h.update(cx, |v, w, cx| {
+        v.dismiss_picker(w, cx);
+        v.fields.profile_yaml.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "mixed-port: 3210", w, cx);
+        });
+        v.activate(Action::Pipeline(Control::Select(1)), w, cx);
+        assert!(v.pipeline.editor.switch.is_some() && v.pipeline.expanded.is_none());
+    })?;
+    capture(h, "PipelineSwitch", cx)?;
+    h.update(cx, |v, w, cx| {
+        v.activate(Action::Pipeline(Control::Discard), w, cx);
+        v.activate(Action::Pipeline(Control::Select(0)), w, cx);
+    })?;
+    Ok(())
+}
 
 fn fixture(check: impl FnOnce(Handle, &mut VisualTestContext, &mut Feed) -> Check) -> Check {
     with_events(gpui::TestAppContext::single(), None, |h, cx, events| {
@@ -70,7 +106,7 @@ fn insert(h: Handle, cx: &mut VisualTestContext, text: &str) -> Check {
 }
 
 fn complete(h: Handle, cx: &mut VisualTestContext, events: &mut Feed) -> Check {
-    deliver(h, cx, events, None)
+    deliver(h, cx, events, None, None)
 }
 
 fn deliver(
@@ -78,9 +114,13 @@ fn deliver(
     cx: &mut VisualTestContext,
     events: &mut Feed,
     failure: Option<&str>,
+    concurrent_activation: Option<usize>,
 ) -> Check {
     for _ in 0..1000 {
-        if let Ok(e) = events.try_recv() {
+        if let Ok(mut e) = events.try_recv() {
+            if let (Event::Snapshot(snapshot), Some(i)) = (&mut e, concurrent_activation) {
+                snapshot.settings.active_profile = Some(snapshot.library[i].name.clone());
+            }
             let done = matches!(e, Event::Done(_));
             if let Event::Done(reply) = &e {
                 assert_eq!(
@@ -113,6 +153,24 @@ fn press(cx: &mut VisualTestContext, id: &'static str) -> Check {
     Ok(())
 }
 
+fn key(cx: &mut VisualTestContext, stroke: &'static str) -> Check {
+    // GPUI buttons commit only on key-up with unchanged focus.
+    let keystroke = gpui::Keystroke::parse(stroke)?;
+    cx.update(|w, cx| {
+        w.dispatch_event(
+            PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+    });
+    frames(cx);
+    Ok(())
+}
+
 fn diagram(cx: &mut VisualTestContext, scale: f32, height: f32) -> Check {
     use crate::pages::pipeline::connector::Attachments;
     let near = |a: gpui::Pixels, b: gpui::Pixels| {
@@ -129,6 +187,9 @@ fn diagram(cx: &mut VisualTestContext, scale: f32, height: f32) -> Check {
         prev = icon.bottom();
     }
     let heading = bounds(cx, "page-heading")?;
+    let picker = bounds(cx, "pipeline-picker")?;
+    near(picker.right(), heading.right());
+    near(picker.center().y, heading.center().y);
     let sources = bounds(cx, "pipeline-source")?;
     let left = bounds(cx, "pipeline-profile-source")?;
     let right = bounds(cx, "pipeline-desktop-source")?;
@@ -172,7 +233,13 @@ fn expanded(h: Handle, cx: &mut VisualTestContext, scale: f32, height: f32) -> C
         (Layer::Profile, "pipeline-local", "pipeline-global"),
         (Layer::Global, "pipeline-global", "pipeline-local"),
     ] {
+        let before = bounds(cx, "pipeline-source")?;
+        let heading = bounds(cx, "page-heading")?;
+        let merge = bounds(cx, "pipeline-merge")?;
         control(h, cx, Control::Toggle(layer))?;
+        assert_eq!(heading, bounds(cx, "page-heading")?);
+        assert_eq!(before, bounds(cx, "pipeline-source")?);
+        assert_eq!(merge, bounds(cx, "pipeline-merge")?);
         let sources = bounds(cx, "pipeline-source")?;
         let card = bounds(cx, open)?;
         let editor = bounds(cx, "pipeline-editor")?;
@@ -264,6 +331,57 @@ fn pipeline_sidebar_and_five_stages_fit_all_materials() -> Check {
 }
 
 #[test]
+fn pipeline_document_preserves_position_and_clamps_on_collapse() -> Check {
+    fixture(|h, cx, _| {
+        let scroll = h.update(cx, |v, _, _| v.scroll.pipeline.handle())?;
+        for (width, height, top, bottom) in [(760., 550., 365., 545.), (1080., 710., 469., 709.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            frames(cx);
+            let header = bounds(cx, "pipeline-picker")?;
+            control(h, cx, Control::Toggle(Layer::Global))?;
+            scroll.set_offset(point(px(0.), -px(60.)));
+            frames(cx);
+            let source = bounds(cx, "pipeline-source")?;
+            control(h, cx, Control::Toggle(Layer::Profile))?;
+            assert_eq!(scroll.offset().y, -px(60.));
+            assert_eq!(bounds(cx, "pipeline-source")?, source);
+            assert_eq!(bounds(cx, "pipeline-picker")?, header);
+            // Draw while the one-shot read is still outstanding.
+            h.update(cx, |v, w, cx| {
+                v.activate(Action::Pipeline(Control::Select(1)), w, cx);
+                assert_eq!(v.pipeline.editor.load, Load::Loading);
+            })?;
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            assert_eq!(scroll.offset().y, -px(60.));
+            ready(h, cx)?;
+            assert_eq!(scroll.offset().y, -px(60.));
+            assert_eq!(bounds(cx, "pipeline-source")?, source);
+            scroll.set_offset(-scroll.max_offset());
+            frames(cx);
+            assert!(scroll.offset().y < -px(60.));
+            assert_eq!(bounds(cx, "pipeline-picker")?, header);
+            h.update(cx, |v, w, cx| {
+                v.activate(Action::Navigate(Page::Profiles), w, cx);
+            })?;
+            frames(cx);
+            press(cx, "profile-override-0")?;
+            ready(h, cx)?;
+            assert_eq!(scroll.offset().y, px(0.));
+            let editor = bounds(cx, "pipeline-editor")?;
+            assert_eq!((editor.top(), editor.bottom()), (px(top), px(bottom)));
+            scroll.set_offset(-scroll.max_offset());
+            frames(cx);
+            control(h, cx, Control::Toggle(Layer::Profile))?;
+            assert_eq!(scroll.max_offset().y, px(0.));
+            assert_eq!(scroll.offset().y, px(0.));
+            assert_eq!(bounds(cx, "pipeline-picker")?, header);
+            cx.update(|w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn pipeline_deep_link_accordion_selector_and_draft_switch() -> Check {
     fixture(|h, cx, events| {
         h.update(cx, |v, w, cx| {
@@ -279,7 +397,7 @@ fn pipeline_deep_link_accordion_selector_and_draft_switch() -> Check {
         })?;
         assert!(bounds(cx, "pipeline-editor")?.bottom() <= px(550.));
         control(h, cx, Control::Toggle(Layer::Global))?;
-        assert!(cx.debug_bounds("pipeline-picker").is_none());
+        assert!(cx.debug_bounds("pipeline-picker").is_some());
         control(h, cx, Control::Toggle(Layer::Global))?;
         assert!(cx.debug_bounds("pipeline-editor").is_none());
         control(h, cx, Control::Toggle(Layer::Profile))?;
@@ -426,29 +544,32 @@ fn pipeline_duplicate_names_keyboard_and_external_removal() -> Check {
             rows[1].display = rows[0].display.clone();
         })?;
         control(h, cx, Control::Toggle(Layer::Profile))?;
-        h.update(cx, |v, w, cx| {
-            v.fields.profile_yaml.read(cx).focus.clone().focus(w, cx);
-        })?;
+        h.update(cx, |v, w, cx| v.pipeline.trigger_focus.focus(w, cx))?;
         frames(cx);
-        cx.simulate_keystrokes("ctrl-shift-tab");
-        frames(cx);
-        // GPUI button activation requires both a press and a release on the
-        // same focus handle. Move from the picker to the second choice.
-        for key in ["enter", "tab", "tab", "enter"] {
-            let keystroke = gpui::Keystroke::parse(key)?;
-            cx.update(|w, cx| {
-                w.dispatch_event(
-                    PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke: keystroke.clone(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    }),
-                    cx,
-                );
-                w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
-            });
-            frames(cx);
+        key(cx, "enter")?;
+        for id in [
+            "pipeline-filename",
+            "pipeline-filename-0",
+            "pipeline-filename-1",
+        ] {
+            assert!(bounds(cx, id)?.size.width > px(0.));
         }
+        assert!(cx.debug_bounds("pipeline-filename-2").is_none());
+        for (stroke, i) in [
+            ("tab", 0),
+            ("tab", 1),
+            ("shift-tab", 0),
+            ("down", 1),
+            ("up", 0),
+            ("down", 1),
+        ] {
+            key(cx, stroke)?;
+            h.update(cx, |v, w, _| {
+                assert!(v.pipeline.picker_focus.is_focused(w));
+                assert_eq!(v.pipeline.highlighted, Some(i));
+            })?;
+        }
+        key(cx, "enter")?;
         ready(h, cx)?;
         h.update(cx, |v, _, _| {
             assert_eq!(
@@ -550,6 +671,7 @@ fn pipeline_mode_flight_locks_editor_and_rebinds_only_selected_profile() -> Chec
         complete(h, cx, events)?;
         control(h, cx, Control::Select(1))?;
         ready(h, cx)?;
+        control(h, cx, Control::Toggle(Layer::Profile))?;
         insert(h, cx, "prepend-rules: ['DOMAIN,example.net,DIRECT']")?;
         control(h, cx, Control::SetMode(ExtractNodes))?;
         h.update(cx, |v, _, _| assert!(v.model.pending.is_none()))?;
@@ -617,7 +739,7 @@ fn pipeline_invalid_extraction_preserves_confirmed_recipe_and_revision() -> Chec
         let previous = h.update(cx, |v, _, _| v.model.snapshot.library[3].revision.clone())?;
         control(h, cx, Control::SetMode(ExtractNodes))?;
         let msg = "没有可提取的代理节点，请检查 proxies 列表或保留原配置";
-        deliver(h, cx, events, Some(msg))?;
+        deliver(h, cx, events, Some(msg), None)?;
         h.update(cx, |v, _, _| {
             assert_eq!(v.model.notice, Some(msg));
             assert_eq!(v.model.snapshot.library[3].revision, previous);

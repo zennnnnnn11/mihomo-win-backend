@@ -60,7 +60,7 @@ fn keyboard(cx: &mut App) {
             && !event
                 .context_stack
                 .iter()
-                .any(|ctx| ctx.contains("Composing"))
+                .any(|ctx| ctx.contains("PipelinePicker") || ctx.contains("Composing"))
             && key.modifiers.control == yaml
             && !key.modifiers.alt
             && !key.modifiers.platform

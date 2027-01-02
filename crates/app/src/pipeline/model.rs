@@ -96,6 +96,32 @@ fn check(before: &Editor, input: &Input, after: &Editor, effect: &Effect) {
 }
 
 #[test]
+fn activation_follow_admission() -> Result<(), Box<dyn std::error::Error>> {
+    let a: ConfigName = "a.yaml".parse()?;
+    let b: ConfigName = "b.yaml".parse()?;
+    let mut cases = 0;
+    for previous in [None, Some(&a), Some(&b)] {
+        for mask in 0..32 {
+            let editor = Editor {
+                target: Some(a.clone()),
+                load: Load::Ready,
+                dirty: mask & 1 != 0,
+                flight: (mask & 2 != 0).then_some(Flight::Submitted),
+                switch: (mask & 4 != 0).then(|| b.clone()),
+                ..Editor::default()
+            };
+            assert_eq!(
+                editor.follow_active(previous, &b, mask & 8 != 0, mask & 16 != 0),
+                previous != Some(&b) && mask == 0
+            );
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 96);
+    Ok(())
+}
+
+#[test]
 fn exhaustive_pipeline_editor_and_recovery() -> Result<(), Box<dyn std::error::Error>> {
     let names = ["a.yaml".parse()?, "b.yaml".parse()?];
     let mut states = vec![Editor::default()];

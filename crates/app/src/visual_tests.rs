@@ -594,7 +594,10 @@ async fn review(
         }
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
-            Page::Pipeline => review_wheel(handle, page, compact, cx)?,
+            Page::Pipeline => {
+                review_wheel(handle, page, compact, cx)?;
+                pipeline::review_scope(handle, cx).await?;
+            }
             Page::Proxies => drawers::providers(handle, cx)?,
             Page::Activity => review_activity(handle, cx)?,
             Page::Rules => {
@@ -803,7 +806,7 @@ fn seed(view: &mut Meridian, page: Page) {
         assert_eq!(view.model.desk.monitor.connections.len(), 12);
     }
     if page == Page::Pipeline {
-        // The preceding profile review opens the global editor and scrolls to it.
+        // The preceding profile review leaves an override disclosure open.
         view.pipeline.expanded = None;
         view.scroll.pipeline.reset();
     }

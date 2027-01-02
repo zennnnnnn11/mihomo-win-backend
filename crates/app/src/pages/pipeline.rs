@@ -1,11 +1,10 @@
-//! A single scrolling document. Both editor entities stay alive, but only
+//! A pinned profile scope above one scrolling document. Both editors stay alive, but only
 //! the expanded, interactive layer is ever mounted.
 pub(crate) mod connector;
+mod picker;
 use crate::{
     bridge::{ConfigSync, State, catalog::Profile},
-    components::{
-        ActionButton as Button, Card, InfoBar, PageHeader, Ui, badge, column, divider, row,
-    },
+    components::{ActionButton as Button, Card, InfoBar, PageHeader, Ui, badge, column, row},
     icons::{self, NodeIcon},
     model::{Action, Group, Page, route_label},
     pipeline::{Control, Layer, Load, ModeGate},
@@ -107,15 +106,79 @@ fn note(ui: &Ui<'_, '_>, text: impl Into<gpui::SharedString>) -> Div {
 
 const FLOW_DETAIL: &str = "从配置来源到最终输出，越靠下的设置优先级越高。";
 
-fn header(ui: &Ui<'_, '_>, gate: ModeGate) -> Div {
+fn header(ui: &Ui<'_, '_>, selected: Option<&Profile>, gate: ModeGate, local: &Projection) -> Div {
     let dirty = gate.drafts.contains(&true);
-    let text = if dirty {
-        crate::pipeline::DIRTY_MODE
+    let description = if let Some(target) = &ui.pipeline.editor.switch {
+        switch_bar(ui, target, local)
+    } else if dirty {
+        note(ui, crate::pipeline::DIRTY_MODE)
     } else {
-        FLOW_DETAIL
+        label(FLOW_DETAIL)
     };
-    PageHeader::with_actions(ui, Page::Pipeline, text, div())
-        .when(dirty && ui.short, |el| el.child(note(ui, text)))
+    let trigger = picker::render(ui, selected);
+    if ui.short {
+        PageHeader::with_actions(ui, Page::Pipeline, div(), trigger)
+            .when(dirty || ui.pipeline.editor.switch.is_some(), |el| {
+                el.child(description)
+            })
+    } else {
+        PageHeader::with_actions(ui, Page::Pipeline, description, trigger)
+    }
+}
+
+fn switch_bar(ui: &Ui<'_, '_>, target: &mihomo_backend::ConfigName, local: &Projection) -> Div {
+    let enabled = ui.model.pending.is_none();
+    let clear = ui.pipeline.clear == Some(Layer::Profile);
+    let message = if clear {
+        format!("确认清空独立覆写并切换到 {target}？")
+    } else {
+        format!("当前配置的覆写尚未保存。切换到 {target}？")
+    };
+    let buttons = row()
+        .gap(px(8.))
+        .justify_end()
+        .child(
+            Button::Ghost
+                .enabled(ui, "取消", action(Control::Cancel), enabled)
+                .debug_selector(|| "pipeline-switch-cancel".into()),
+        )
+        .when_else(
+            clear,
+            |el| {
+                el.child(
+                    Button::Destructive
+                        .enabled(
+                            ui,
+                            "确认清空",
+                            action(Control::ConfirmClear(Layer::Profile)),
+                            enabled && local.save.is_some(),
+                        )
+                        .debug_selector(|| "pipeline-switch-clear".into()),
+                )
+            },
+            |el| {
+                el.child(
+                    Button::Destructive
+                        .enabled(ui, "放弃更改", action(Control::Discard), enabled)
+                        .debug_selector(|| "pipeline-switch-discard".into()),
+                )
+                .child(
+                    Button::Primary
+                        .enabled(
+                            ui,
+                            "保存并切换",
+                            action(Control::SaveAndSwitch),
+                            enabled && local.save.is_some(),
+                        )
+                        .debug_selector(|| "pipeline-switch-save".into()),
+                )
+            },
+        );
+    column()
+        .debug_selector(|| "pipeline-switch".into())
+        .gap(px(4.))
+        .child(InfoBar::Caution.render(ui, message))
+        .child(buttons)
 }
 
 fn source_card(
@@ -194,41 +257,34 @@ fn source_branch(
     let active = selected.is_some() && gate.current == Some(spec.mode);
     let switchable = selected.is_some() && gate.current != Some(spec.mode);
     let footer = if active {
-        row()
-            .child(caption(status).min_w_0().truncate().text_color(p.secondary))
-            .child(
-                Button::Ghost
-                    .render_in(ui, spec.index, quick, Action::ChooseProfile)
-                    .map(Button::trailing)
-                    .text_color(p.accent),
-            )
+        row().child(badge(ui, status)).child(
+            Button::Ghost
+                .render_in(ui, spec.index, quick, Action::ChooseProfile)
+                .map(Button::trailing)
+                .text_color(p.accent),
+        )
     } else if switchable {
         let enabled = gate.allows(spec.mode);
-        row()
-            .child(caption("未参与").text_color(p.secondary))
-            .child(
-                Button::Ghost
-                    .enabled(ui, "启用", action(Control::SetMode(spec.mode)), enabled)
-                    .debug_selector(move || spec.switch_id.into())
-                    .map(Button::trailing)
-                    .when(enabled, |b| b.text_color(p.accent)),
-            )
+        row().child(badge(ui, "未参与")).child(
+            Button::Ghost
+                .enabled(ui, "启用", action(Control::SetMode(spec.mode)), enabled)
+                .debug_selector(move || spec.switch_id.into())
+                .map(Button::trailing)
+                .when(enabled, |b| b.text_color(p.accent)),
+        )
     } else {
-        row().child(caption("未参与").text_color(p.secondary)).when(
-            spec.mode == ProfileMode::Preserve,
-            |el| {
+        row()
+            .child(badge(ui, "未参与"))
+            .when(spec.mode == ProfileMode::Preserve, |el| {
                 el.child(
                     Button::Ghost
                         .render_in(ui, spec.index, quick, Action::ChooseProfile)
                         .map(Button::trailing)
                         .text_color(p.accent),
                 )
-            },
-        )
+            })
     };
-    let detail = if let Some(profile) = selected.filter(|_| active) {
-        format!("{} · {summary}", profile.display)
-    } else if selected.is_none() && spec.mode == ProfileMode::Preserve {
+    let detail = if active || selected.is_none() && spec.mode == ProfileMode::Preserve {
         summary.to_owned()
     } else {
         spec.idle.to_owned()
@@ -309,69 +365,6 @@ fn centered(content: impl IntoElement, expanded: bool) -> Div {
                 .when(!expanded, |el| el.max_w(px(560.)))
                 .child(content),
         )
-}
-
-fn profile_label(ui: &Ui<'_, '_>, p: &Profile) -> Div {
-    row()
-        .flex_1()
-        .min_w_0()
-        .gap(px(8.))
-        .child(label(p.display.clone()).flex_1().min_w_0().truncate())
-        .child(note(ui, p.name.to_string()).max_w(px(180.)).truncate())
-}
-
-fn selector(ui: &Ui<'_, '_>, selected: Option<&Profile>) -> Div {
-    let s = &ui.model.snapshot;
-    let display = selected.map_or_else(
-        || "选择配置".to_owned(),
-        |p| format!("{}  ·  {}", p.display, p.name),
-    );
-    let trigger = ui
-        .button_in("pipeline-picker", 0, display, action(Control::Picker))
-        .h(px(32.))
-        .w_full()
-        .px(px(12.))
-        .gap(px(8.))
-        .relative()
-        .debug_selector(|| "pipeline-picker".into())
-        .aria_expanded(ui.pipeline.picker)
-        .child(surface::control(ui.colors, ui.colors.control, false, 0.))
-        .child(selected.map_or_else(|| label("选择配置").flex_1(), |p| profile_label(ui, p)))
-        .child(if ui.pipeline.picker { "▴" } else { "▾" });
-    column()
-        .gap(px(4.))
-        .child(trigger)
-        .when(ui.pipeline.picker, |el| {
-            el.children(s.library.iter().enumerate().map(|(i, p)| {
-                let selected = Some(&p.name) == ui.pipeline.editor.target.as_ref();
-                let active = s.settings.active_profile.as_ref() == Some(&p.name);
-                let name = format!("{}  ·  {}", p.display, p.name);
-                ui.button_in("pipeline-choice", i, name, action(Control::Select(i)))
-                    .debug_selector(move || format!("pipeline-choice-{i}"))
-                    .aria_selected(selected)
-                    .px(px(12.))
-                    .gap(px(8.))
-                    .h(px(36.))
-                    .rounded(px(surface::CONTROL))
-                    .when_else(
-                        selected,
-                        |el| el.bg(ui.colors.attention_bg).text_color(ui.colors.accent),
-                        |el| {
-                            el.bg(ui
-                                .colors
-                                .subtle_hover
-                                .opacity(ui.highlight_in("pipeline-choice", i)))
-                        },
-                    )
-                    .child(profile_label(ui, p))
-                    .when(active, |el| {
-                        el.child(
-                            badge(ui, super::profiles::profile_status(s))
-                                .text_color(ui.colors.accent),
-                        )
-                    })
-            }))
-        })
 }
 
 fn hint(ui: &Ui<'_, '_>, layer: Layer) -> Option<Div> {
@@ -458,26 +451,6 @@ fn controls(ui: &Ui<'_, '_>, layer: Layer, projection: &Projection) -> Div {
                 enabled,
             ));
     }
-    if local && let Some(target) = &pipe.editor.switch {
-        return column()
-            .gap(px(8.))
-            .child(
-                InfoBar::Caution.render(ui, format!("当前配置的覆写尚未保存。切换到 {target}？")),
-            )
-            .child(
-                row()
-                    .gap(px(8.))
-                    .justify_end()
-                    .child(Button::Ghost.render(ui, "取消", action(Control::Cancel)))
-                    .child(Button::Destructive.render(ui, "放弃更改", action(Control::Discard)))
-                    .child(Button::Primary.enabled(
-                        ui,
-                        "保存并切换",
-                        action(Control::SaveAndSwitch),
-                        enabled && projection.save.is_some(),
-                    )),
-            );
-    }
     if local && matches!(pipe.editor.load, Load::Stale | Load::Missing) {
         return column()
             .gap(px(8.))
@@ -513,19 +486,21 @@ fn editor(ui: &Ui<'_, '_>, layer: Layer, projection: &Projection) -> Div {
         Layer::Profile => &ui.fields.profile_yaml,
     };
     let helper = "prepend-rules 前置规则，append-rules 追加到末尾 MATCH 之前。直接填写 rules 会替换整组规则。";
-    // Keep a switch decision beside the selector even on a 550 px viewport.
-    let switching = layer == Layer::Profile && ui.pipeline.editor.switch.is_some();
+    // A single decision owns the clear/cancel controls, even over the global editor.
+    let switching = ui.pipeline.editor.switch.is_some();
     column()
         .gap(px(12.))
-        .when(switching, |el| el.child(controls(ui, layer, projection)))
-        .child(note(ui, helper))
         .child(
             div()
                 .h(ui.fit(240., 180.))
                 .flex_none()
                 .debug_selector(|| "pipeline-editor".into())
                 .when(!ui.inert, |el| {
-                    if layer == Layer::Profile && ui.pipeline.switching_mode() {
+                    // Keep the slot's height while a new target is loading.
+                    // A one-line placeholder would clamp the document mid-switch.
+                    if layer == Layer::Profile && ui.pipeline.editor.load == Load::Loading {
+                        el.child(note(ui, "正在读取独立覆写…"))
+                    } else if layer == Layer::Profile && ui.pipeline.switching_mode() {
                         el.child(
                             note(ui, "正在切换模式…").debug_selector(|| "pipeline-locked".into()),
                         )
@@ -534,6 +509,7 @@ fn editor(ui: &Ui<'_, '_>, layer: Layer, projection: &Projection) -> Div {
                     }
                 }),
         )
+        .child(note(ui, helper))
         .when_some(field.read(ui.cx).limit_error(), |el, error| {
             el.child(InfoBar::Critical.render(ui, error))
         })
@@ -541,27 +517,15 @@ fn editor(ui: &Ui<'_, '_>, layer: Layer, projection: &Projection) -> Div {
         .when(!switching, |el| el.child(controls(ui, layer, projection)))
 }
 
-fn disclosure(
-    ui: &Ui<'_, '_>,
-    layer: Layer,
-    selected: Option<&Profile>,
-    projection: &Projection,
-) -> Div {
+fn disclosure(ui: &Ui<'_, '_>, layer: Layer, projection: &Projection) -> Div {
     let expanded = ui.pipeline.expanded == Some(layer);
     let (title, id, image) = match layer {
         Layer::Global => (
-            "全局覆写".to_owned(),
+            "全局覆写",
             "pipeline-global",
             icons::nav_image(Page::Proxies),
         ),
-        Layer::Profile => (
-            selected.map_or_else(
-                || "独立覆写".to_owned(),
-                |p| format!("独立覆写 · {}", p.display),
-            ),
-            "pipeline-local",
-            NodeIcon::Edit.image(),
-        ),
+        Layer::Profile => ("独立覆写", "pipeline-local", NodeIcon::Edit.image()),
     };
     let p = ui.colors;
     let status = match projection.status {
@@ -593,20 +557,12 @@ fn disclosure(
     let card = Card::panel(ui)
         .id(id)
         .debug_selector(move || id.into())
-        .anchor_scroll(Some(ui.pipeline.anchor(layer)))
         .child(header)
         .when(expanded, |el| {
-            let body = column()
-                .px(ui.fit(20., 16.))
-                .pb(ui.fit(16., 12.))
-                .gap(px(12.))
-                .child(divider(ui));
+            let body = column().px(ui.fit(20., 16.)).pb(ui.fit(16., 12.));
             el.child(if layer == Layer::Global {
                 body.child(editor(ui, layer, projection))
             } else {
-                let body = body.when(!ui.model.snapshot.library.is_empty(), |el| {
-                    el.child(selector(ui, selected))
-                });
                 match ui.pipeline.editor.load {
                     Load::Empty => body.child(
                         row()
@@ -619,7 +575,6 @@ fn disclosure(
                                 Action::ChooseProfile,
                             )),
                     ),
-                    Load::Loading => body.child(note(ui, "正在读取独立覆写…")),
                     Load::Failed => body.child(
                         row()
                             .justify_between()
@@ -630,7 +585,7 @@ fn disclosure(
                                 action(Control::Retry),
                             )),
                     ),
-                    Load::Ready | Load::Missing | Load::Stale => {
+                    Load::Ready | Load::Loading | Load::Missing | Load::Stale => {
                         body.child(editor(ui, layer, projection))
                     }
                 }
@@ -782,7 +737,7 @@ fn terminal(ui: &Ui<'_, '_>, view: Option<&'static str>, dirty: bool) -> Div {
         })
 }
 
-pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
+pub(super) fn render(ui: &Ui<'_, '_>) -> (Div, Div) {
     let s = &ui.model.snapshot;
     let selected = ui.pipeline.selected(s);
     let active = selected.is_some_and(|p| s.settings.active_profile.as_ref() == Some(&p.name));
@@ -796,15 +751,14 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
         gate.drafts[1],
         gate.load,
     );
-    column()
-        .child(header(ui, gate))
+    let document = column()
         .when(active, |el| {
             el.children(super::sync_banner(ui).map(|b| b.mb(px(12.))))
         })
         .child(sources(ui, selected, gate))
-        .child(disclosure(ui, Layer::Global, selected, &global))
+        .child(disclosure(ui, Layer::Global, &global))
         .child(connector::step(ui, "局部优先"))
-        .child(disclosure(ui, Layer::Profile, selected, &local))
+        .child(disclosure(ui, Layer::Profile, &local))
         .child(connector::step(ui, "界面接管"))
         .child(settings(ui))
         .child(connector::step(ui, "安全校验"))
@@ -812,5 +766,6 @@ pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
             ui,
             selected.and(local.view),
             gate.drafts.contains(&true),
-        ))
+        ));
+    (header(ui, selected, gate, &local), document)
 }

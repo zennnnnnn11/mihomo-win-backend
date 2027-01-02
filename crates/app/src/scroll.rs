@@ -132,6 +132,12 @@ impl Region {
         self.list.0.borrow().base_handle.clone()
     }
 
+    pub(crate) fn reveal_row(&self, index: usize) {
+        self.cancel_glide();
+        self.list
+            .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+    }
+
     pub(crate) fn cancel_glide(&self) {
         self.glide.take();
     }
@@ -208,6 +214,7 @@ pub(crate) struct Scrolls {
     pub(crate) preferences: Region,
     pub(crate) profiles: Region,
     pub(crate) pipeline: Region,
+    pub(crate) picker: Region,
     pub(crate) groups: Region,
     pub(crate) nodes: Region,
     pub(crate) providers: Region,
@@ -220,12 +227,13 @@ pub(crate) struct Scrolls {
 }
 
 impl Scrolls {
-    fn regions(&self) -> [&Region; 13] {
+    fn regions(&self) -> [&Region; 14] {
         [
             &self.overview,
             &self.preferences,
             &self.profiles,
             &self.pipeline,
+            &self.picker,
             &self.groups,
             &self.nodes,
             &self.providers,

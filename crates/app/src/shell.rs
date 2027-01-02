@@ -137,6 +137,7 @@ impl Meridian {
                 this.refresh_material(window, cx);
             } else {
                 // A minimized window may not draw again until it is restored.
+                this.dismiss_picker(window, cx);
                 this.model.clear_feedback();
                 this.advance_motion(cx);
             }
@@ -158,6 +159,7 @@ impl Meridian {
                 }
                 cx.set_reduce_motion(this.model.reduced());
             } else {
+                this.dismiss_picker(window, cx);
                 this.model.clear_feedback();
                 this.scroll.cancel();
             }
@@ -170,7 +172,7 @@ impl Meridian {
             visible: window.is_visible(),
             model,
             fields: Fields::new(window, cx),
-            pipeline: Pipeline::new(&scroll.pipeline),
+            pipeline: Pipeline::new(cx),
             scroll,
             _metrics: metric_task,
             _material_changes: material_changes,
@@ -280,10 +282,12 @@ impl Meridian {
                     .map(|p| &p.name)
                     .ne(s.library.iter().map(|p| &p.name))
                 {
+                    self.dismiss_picker(window, cx);
                     self.model.clear_feedback();
                 }
                 let runtime_changed = self.model.snapshot.settings.runtime != s.settings.runtime;
                 self.model.receive(*s);
+                self.observe_pipeline(cx);
                 self.reconcile_pipeline(cx);
                 if runtime_changed {
                     self.schedule_diagnostics(cx);
@@ -437,7 +441,7 @@ impl Meridian {
         window.blur(cx);
         self.model.navigate(page);
         self.pipeline.clear = None;
-        self.pipeline.picker = false;
+        self.dismiss_picker(window, cx);
         if page == Page::Pipeline {
             self.reconcile_pipeline(cx);
             self.schedule_diagnostics(cx);
@@ -495,6 +499,9 @@ impl Meridian {
             return;
         }
         let replaces_drawer = Self::replaces_drawer(action);
+        if replaces_drawer {
+            self.dismiss_picker(window, cx);
+        }
         if replaces_drawer && self.model.drawer() {
             self.close_sheet(window, cx);
         }
@@ -695,6 +702,9 @@ impl Render for Meridian {
                 }
                 if this.model.drawer() && e.keystroke.key == "escape" {
                     this.activate(Action::Drawer(false), w, cx);
+                    cx.stop_propagation();
+                } else if this.pipeline.picker && e.keystroke.key == "escape" {
+                    this.dismiss_picker(w, cx);
                     cx.stop_propagation();
                 } else if matches!(this.model.overlay, crate::model::Overlay::Dns(_))
                     && e.keystroke.key == "enter"

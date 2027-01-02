@@ -9,8 +9,8 @@ use crate::{
     diagnostics::Operation,
     pipeline::{Control, Editor, Effect, Input, Layer, Load, ModeGate, Ticket},
 };
-use gpui::{App, Context, ScrollAnchor, Task, Window};
-use mihomo_backend::ProfileRevision;
+use gpui::{App, Context, FocusHandle, KeyDownEvent, Task, Window};
+use mihomo_backend::{ConfigName, ProfileRevision};
 use mihomo_config::OverrideDiagnostics;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
@@ -28,7 +28,10 @@ pub(crate) struct Pipeline {
     pub(crate) clear: Option<Layer>,
     pub(crate) summary: Option<String>,
     pub(crate) hints: OverrideDiagnostics,
-    anchors: [ScrollAnchor; 2],
+    pub(crate) trigger_focus: FocusHandle,
+    pub(crate) picker_focus: FocusHandle,
+    pub(crate) highlighted: Option<usize>,
+    last_active: Option<ConfigName>,
     bound: Option<Arc<ProfileRevision>>,
     mode_flight: Option<Arc<ProfileRevision>>,
     read: Option<Task<()>>,
@@ -38,7 +41,7 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
-    pub(super) fn new(region: &crate::scroll::Region) -> Self {
+    pub(super) fn new(cx: &App) -> Self {
         Self {
             editor: Editor::default(),
             expanded: None,
@@ -46,7 +49,10 @@ impl Pipeline {
             clear: None,
             summary: None,
             hints: OverrideDiagnostics::default(),
-            anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(region.handle())),
+            trigger_focus: cx.focus_handle().tab_stop(true),
+            picker_focus: cx.focus_handle(),
+            highlighted: None,
+            last_active: None,
             bound: None,
             mode_flight: None,
             read: None,
@@ -87,10 +93,6 @@ impl Pipeline {
                 || !model.snapshot.settings_readable,
             confirming: self.clear.is_some() || self.editor.switch.is_some(),
         }
-    }
-
-    pub(crate) fn anchor(&self, layer: Layer) -> ScrollAnchor {
-        self.anchors[layer as usize].clone()
     }
 
     pub(crate) fn selected<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a Profile> {
@@ -163,6 +165,9 @@ impl Meridian {
     }
 
     fn reset_editor(&mut self, cx: &mut App) {
+        if self.pipeline.clear == Some(Layer::Profile) {
+            self.pipeline.clear = None;
+        }
         self.pipeline.read = None;
         self.pipeline.bound = None;
         self.pipeline.summary = None;
@@ -226,6 +231,37 @@ impl Meridian {
         cx.notify();
     }
 
+    // Only snapshots produce activation edges. Navigation and write completion
+    // can reconcile the same snapshot again without replaying a blocked edge.
+    pub(super) fn observe_pipeline(&mut self, cx: &mut Context<Self>) {
+        let s = &self.model.snapshot;
+        if s.profiles.is_none() || !(s.settings_readable || s.applied.is_some()) {
+            return;
+        }
+        let Some(active) = s.settings.active_profile.as_ref() else {
+            self.pipeline.last_active = None;
+            return;
+        };
+        if s.active_profile().is_none() {
+            return;
+        }
+        let editor = &self.pipeline.editor;
+        let follow = editor.follow_active(
+            self.pipeline.last_active.as_ref(),
+            active,
+            self.fields.profile_yaml.read(cx).dirty(),
+            self.pipeline.switching_mode(),
+        );
+        self.pipeline
+            .last_active
+            .clone_from(&s.settings.active_profile);
+        // Delay the initial editor read until Pipeline is first visited.
+        if follow && editor.target.is_some() && editor.target.as_ref() != Some(active) {
+            let effect = self.pipeline.editor.step(Input::Select(active.clone()));
+            self.editor_effect(effect, cx);
+        }
+    }
+
     pub(super) fn reconcile_pipeline(&mut self, cx: &mut Context<Self>) {
         let s = &self.model.snapshot;
         if self.pipeline.switching_mode() || self.pipeline.editor.saving() || s.profiles.is_none() {
@@ -235,6 +271,7 @@ impl Meridian {
             && !s.library.iter().any(|p| &p.name == name)
         {
             self.pipeline.editor.step(Input::Cancel);
+            self.pipeline.clear = None;
         }
         if let Some(p) = self.pipeline.selected(s) {
             if p.revision != self.pipeline.bound || self.pipeline.editor.load == Load::Missing {
@@ -260,15 +297,71 @@ impl Meridian {
         }
     }
 
-    fn reveal(&self, layer: Layer, window: &mut Window) {
+    pub(crate) fn dismiss_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pipeline.picker {
+            self.pipeline.picker = false;
+            self.scroll.picker.cancel_glide();
+            if self.pipeline.picker_focus.is_focused(w) {
+                self.pipeline.trigger_focus.focus(w, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pipeline.picker {
+            self.dismiss_picker(w, cx);
+            return;
+        }
+        let rows = &self.model.snapshot.library;
+        if self.model.page != Page::Pipeline || self.model.blocks_page() || rows.is_empty() {
+            return;
+        }
         self.scroll.pipeline.cancel_glide();
-        let anchor = self.pipeline.anchor(layer);
-        // Wait for the new accordion geometry before asking GPUI to reveal it.
-        window.on_next_frame(move |w, cx| {
-            anchor.scroll_to(w, cx);
-            w.on_next_frame(|w, _| w.refresh());
-            w.refresh();
-        });
+        self.scroll.picker.reset();
+        self.pipeline.highlighted = None;
+        if let Some(i) = rows
+            .iter()
+            .position(|p| Some(&p.name) == self.pipeline.editor.target.as_ref())
+        {
+            self.scroll.picker.reveal_row(i);
+        }
+        self.pipeline.picker = true;
+        self.pipeline.picker_focus.focus(w, cx);
+    }
+
+    pub(crate) fn picker_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let rows = &self.model.snapshot.library;
+        if !self.pipeline.picker || rows.is_empty() || self.model.blocks_page() {
+            return;
+        }
+        let key = &e.keystroke;
+        let selected = rows
+            .iter()
+            .position(|p| Some(&p.name) == self.pipeline.editor.target.as_ref());
+        let current = self.pipeline.highlighted;
+        let next = match key.key.as_str() {
+            "enter" => {
+                if let Some(i) = current.or(selected) {
+                    self.activate(Action::Pipeline(Control::Select(i)), w, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            "tab" if key.modifiers.shift => current.map_or(rows.len() - 1, |i| i.saturating_sub(1)),
+            "tab" => current.map_or(0, |i| (i + 1).min(rows.len() - 1)),
+            "up" => current
+                .or(selected)
+                .map_or(rows.len() - 1, |i| i.saturating_sub(1)),
+            "down" => current
+                .or(selected)
+                .map_or(0, |i| (i + 1).min(rows.len() - 1)),
+            _ => return,
+        };
+        self.pipeline.highlighted = Some(next);
+        self.scroll.picker.reveal_row(next);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     // Freeze the binding through the worker's snapshot-before-Done interval.
@@ -294,7 +387,7 @@ impl Meridian {
         };
         if binding.is_some() {
             w.blur(cx);
-            self.pipeline.picker = false;
+            self.dismiss_picker(w, cx);
         }
         self.dispatch(action, Command::Profile(Box::new(op)), cx);
         if self.model.pending == Some(action) {
@@ -334,26 +427,28 @@ impl Meridian {
             return;
         }
         let clear = self.pipeline.clear.take();
-        self.pipeline.picker = op == Control::Picker && !self.pipeline.picker;
+        if op != Control::Picker {
+            self.dismiss_picker(w, cx);
+        }
         match op {
+            Control::Picker => self.toggle_picker(w, cx),
             Control::Open(i) | Control::Select(i) => {
+                self.scroll.pipeline.cancel_glide();
                 let Some(p) = self.model.snapshot.library.get(i) else {
                     return;
                 };
                 let effect = self.pipeline.editor.step(Input::Select(p.name.clone()));
                 self.editor_effect(effect, cx);
                 if matches!(op, Control::Open(_)) {
+                    self.pipeline.expanded = Some(Layer::Profile);
+                    self.scroll.pipeline.reset();
                     self.navigate(Page::Pipeline, w, cx);
                 }
-                self.pipeline.expanded = Some(Layer::Profile);
-                self.reveal(Layer::Profile, w);
             }
             Control::Toggle(layer) => {
                 w.blur(cx);
                 self.pipeline.expanded = (self.pipeline.expanded != Some(layer)).then_some(layer);
-                if self.pipeline.expanded.is_some() {
-                    self.reveal(layer, w);
-                }
+                self.scroll.pipeline.cancel_glide();
             }
             Control::View => {
                 if let Some(i) = self
@@ -386,7 +481,7 @@ impl Meridian {
             }
             Control::Clear(layer) => self.pipeline.clear = Some(layer),
             Control::ConfirmClear(layer) if clear == Some(layer) => self.save_yaml(layer, true, cx),
-            Control::Picker | Control::ConfirmClear(_) | Control::SetMode(_) => {}
+            Control::ConfirmClear(_) | Control::SetMode(_) => {}
             Control::Save(layer) => self.save_yaml(layer, false, cx),
             Control::SaveAndSwitch => self.save_yaml(Layer::Profile, false, cx),
         }

@@ -149,6 +149,23 @@ impl Editor {
         self.flight.is_some()
     }
 
+    /// A confirmed activation may move a clean binding. The field also owns
+    /// tentative IME text that hasn't reached the editor observer yet.
+    pub(crate) fn follow_active(
+        &self,
+        previous: Option<&ConfigName>,
+        active: &ConfigName,
+        field_dirty: bool,
+        switching_mode: bool,
+    ) -> bool {
+        previous != Some(active)
+            && !self.dirty
+            && !field_dirty
+            && !self.saving()
+            && !switching_mode
+            && self.switch.is_none()
+    }
+
     pub(crate) fn step(&mut self, input: Input) -> Effect {
         match input {
             Input::Edit => {
