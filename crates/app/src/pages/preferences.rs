@@ -202,7 +202,7 @@ fn windows(ui: &Ui<'_, '_>) -> Div {
     let startup = match s.startup.map(|v| v.approval) {
         Some(StartupApproval::Disabled) => "Windows 已禁用此启动项，请在任务管理器中启用",
         None => "无法读取 Windows 启动项",
-        _ => "登录 Windows 后最小化启动 Meridian",
+        _ => "登录 Windows 后最小化启动 Clearway",
     };
     let count = s.apps.as_ref().map_or_else(
         || "打开列表以查看豁免状态".into(),
@@ -370,7 +370,7 @@ fn core(ui: &Ui<'_, '_>) -> Div {
     );
     let Some(caps) = s.capabilities.as_deref().filter(|c| !c.assets.is_empty()) else {
         let hint = if s.capabilities.is_some() {
-            "随 Meridian 版本一同更新"
+            "随 Clearway 版本一同更新"
         } else {
             "服务能力未知，请刷新状态"
         };

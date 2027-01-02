@@ -245,7 +245,7 @@ pub(super) fn seed(s: &mut Snapshot) -> Sources {
     let mut sources = Sources::default();
     s.nodes = Arc::new(nodes());
     s.settings.override_yaml = Some(
-        "# Meridian · 全局覆写
+        "# Clearway · 全局覆写
 # 界面设置优先，其他选项可在这里调整。
 
 profile:

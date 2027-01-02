@@ -4,7 +4,7 @@ use super::{Control, Profile, Ui, action, column, icons, label, row, surface};
 use crate::{
     components::badge,
     model::{Key, Page},
-    shell::Meridian,
+    shell::Clearway,
     theme::mix,
     typography::caption,
 };
@@ -108,7 +108,7 @@ fn popup(ui: &Ui<'_, '_>) -> impl IntoElement + use<> {
         .aria_label("选择配置")
         .key_context("PipelinePicker")
         .track_focus(&ui.pipeline.picker_focus)
-        .on_key_down(ui.cx.listener(Meridian::picker_key))
+        .on_key_down(ui.cx.listener(Clearway::picker_key))
         .relative()
         .flex_none()
         .h(px(height))

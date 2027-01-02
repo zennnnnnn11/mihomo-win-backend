@@ -1,4 +1,4 @@
-//! Only execute-side Meridian MSI plans reach here. MSI rechecks every
+//! Only execute-side Clearway MSI plans reach here. MSI rechecks every
 //! privileged prerequisite independently under `LocalSystem`.
 use super::{
     Engine,
@@ -29,7 +29,7 @@ pub(super) struct Ui(bool);
 impl Ui {
     fn mode(engine: &Engine) -> Result<Self> {
         Ok(Self(
-            engine.flag(w!("MeridianFullDisplay"))? && engine.flag(w!("MeridianInteractive"))?,
+            engine.flag(w!("ClearwayFullDisplay"))? && engine.flag(w!("ClearwayInteractive"))?,
         ))
     }
 
@@ -43,7 +43,7 @@ impl Ui {
             MessageBoxW(
                 None,
                 text,
-                w!("Meridian 安装程序"),
+                w!("Clearway 安装程序"),
                 buttons | MB_SETFOREGROUND | MB_ICONWARNING,
             )
         };
@@ -51,7 +51,7 @@ impl Ui {
     }
 
     pub(super) fn retry(self) -> bool {
-        self.show(w!("Meridian 尚未退出，可能正在保存设置或恢复系统代理。请选择“重试”继续等待，或取消本次操作。"),true)
+        self.show(w!("Clearway 尚未退出，可能正在保存设置或恢复系统代理。请选择“重试”继续等待，或取消本次操作。"),true)
     }
 }
 
@@ -102,7 +102,7 @@ enum Operation {
 
 fn operation(bundle: i64, package: u32, keep: bool, upgrade: bool) -> Operation {
     // Bundle and MSI actions have distinct numeric values. Unsafe uninstall
-    // (bundle action 3) does not set MERIDIAN_PURGE in Bundle.wxs.
+    // (bundle action 3) does not set CLEARWAY_PURGE in Bundle.wxs.
     if bundle == 4 && package == 1 && !keep {
         Operation::Purge
     } else if bundle == 6 && package == 2 && !upgrade {
@@ -119,13 +119,13 @@ fn recovery_problem(outcome: Recovery) -> Option<PCWSTR> {
             "需要以原用户身份恢复系统代理。请关闭安装程序，直接双击运行，不要选择“以管理员身份运行”。"
         ),
         Recovery::MissingCli => {
-            w!("找不到系统代理恢复工具。请先修复 Meridian 再卸载，或选择保留用户数据。")
+            w!("找不到系统代理恢复工具。请先修复 Clearway 再卸载，或选择保留用户数据。")
         }
         Recovery::Timeout => {
             w!("系统代理恢复超时，恢复程序可能仍在运行。请稍后重试，或选择保留用户数据。")
         }
         Recovery::Failed => w!(
-            "系统代理恢复失败。请打开 Meridian，关闭系统代理并正常退出后重试，或选择保留用户数据。"
+            "系统代理恢复失败。请打开 Clearway，关闭系统代理并正常退出后重试，或选择保留用户数据。"
         ),
         Recovery::Remaining => w!(
             "系统代理恢复记录仍然存在，暂时无法清除用户数据。请关闭系统代理后重试，或选择保留用户数据。请勿手动删除恢复记录。"
@@ -172,17 +172,17 @@ pub(super) fn run(engine: &Engine, package: u32) -> Result<bool> {
     match maintenance::drain(ui) {
         Ok(()) => {}
         Err(Error::Timeout(_)) => {
-            engine.log(w!("等待 Meridian 退出超时或已取消。"))?;
+            engine.log(w!("等待 Clearway 退出超时或已取消。"))?;
             return Ok(false);
         }
         Err(Error::Denied(_)) => {
             return block(w!(
-                "无法安全确认 Meridian 进程的身份。请手动退出 Meridian 并关闭其他同名程序后重试。"
+                "无法安全确认 Clearway 进程的身份。请手动退出 Clearway 并关闭其他同名程序后重试。"
             ));
         }
         Err(_) => {
             return block(w!(
-                "无法确认 Meridian 已正常退出。请手动退出应用，确认系统代理已恢复后重试。"
+                "无法确认 Clearway 已正常退出。请手动退出应用，确认系统代理已恢复后重试。"
             ));
         }
     }

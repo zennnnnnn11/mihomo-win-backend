@@ -9,7 +9,7 @@
 
   <Window Width="532" Height="388" HexStyle="100a0000" FontId="Body" Caption="#(loc.Caption)">
     <ImageControl X="32" Y="28" Width="52" Height="52" ImageFile="logo.png" Visible="yes" />
-    <Label X="98" Y="27" Width="-32" Height="30" FontId="Title" Visible="yes">Meridian</Label>
+    <Label X="98" Y="27" Width="-32" Height="30" FontId="Title" Visible="yes">Clearway</Label>
     <Label X="99" Y="58" Width="-32" Height="22" FontId="Detail" Visible="yes">#(loc.Version)</Label>
 
     <Page Name="Loading">
@@ -61,7 +61,7 @@
     </Page>
     <Page Name="Progress">
       <Label X="32" Y="110" Width="-32" Height="28" FontId="Heading">#(loc.Progress)</Label>
-      <Label Name="OverallProgressPackageText" X="32" Y="162" Width="-32" Height="24" FontId="Detail">Meridian</Label>
+      <Label Name="OverallProgressPackageText" X="32" Y="162" Width="-32" Height="24" FontId="Detail">Clearway</Label>
       <Progressbar Name="OverallCalculatedProgressbar" X="32" Y="202" Width="-32" Height="10" />
       <Button Name="ProgressCancelButton" X="-32" Y="-28" Width="96" Height="36" TabStop="yes" FontId="Body">#(loc.Cancel)</Button>
     </Page>

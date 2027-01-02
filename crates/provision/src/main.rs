@@ -97,7 +97,7 @@ fn main() -> ExitCode {
             } else {
                 error.to_string()
             };
-            let message = format!("Meridian {phase} failed: {reason}");
+            let message = format!("Clearway {phase} failed: {reason}");
             mihomo_platform::report_provisioning_failure(&message);
             eprintln!("{message}");
             ExitCode::FAILURE

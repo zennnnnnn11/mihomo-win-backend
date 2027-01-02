@@ -1,4 +1,4 @@
-use super::Meridian;
+use super::Clearway;
 use crate::{
     bridge::{
         Command, Snapshot, State,
@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{Context, Window};
 
-impl Meridian {
+impl Clearway {
     fn provider_scope(&self) -> Option<Kind> {
         match self.model.page {
             Page::Rules if self.model.desk.rule_view == 1 => Some(Kind::Rules),

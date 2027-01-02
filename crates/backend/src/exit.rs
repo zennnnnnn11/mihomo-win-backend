@@ -161,7 +161,7 @@ fn client_builder(port: NonZeroU16) -> Result<ClientBuilder> {
         .no_zstd()
         .pool_max_idle_per_host(0)
         .timeout(TIMEOUT)
-        .user_agent("Meridian"))
+        .user_agent("Clearway"))
 }
 
 async fn read_body(mut response: Response) -> Option<Vec<u8>> {

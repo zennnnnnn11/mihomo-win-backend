@@ -50,7 +50,7 @@ pub fn report_provisioning_failure(message: &str) {
     };
     // SAFETY: Local machine and a static terminated source name. An unregistered
     // source uses the Application log, including before install and after removal.
-    let Ok(handle) = (unsafe { RegisterEventSourceW(None, w!("Meridian Provisioning")) }) else {
+    let Ok(handle) = (unsafe { RegisterEventSourceW(None, w!("Clearway Provisioning")) }) else {
         return;
     };
     let source = Source(handle);

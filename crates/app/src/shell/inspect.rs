@@ -1,4 +1,4 @@
-use super::Meridian;
+use super::Clearway;
 use crate::{
     bridge::{Command, Inspection, State},
     diagnostics::{self, Load, Lookup, Operation, Source, Viewer},
@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 const EXIT_DEBOUNCE: Duration = Duration::from_millis(350);
 
-impl Meridian {
+impl Clearway {
     pub(super) fn reconcile_dns(&mut self, state: State) {
         if state != self.model.snapshot.state
             && let Overlay::Dns(lookup) = &mut self.model.overlay

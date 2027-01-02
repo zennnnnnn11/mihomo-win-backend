@@ -86,7 +86,7 @@ impl Notices {
     }
 }
 
-pub(crate) struct Meridian {
+pub(crate) struct Clearway {
     pub(crate) model: AppModel,
     pub(crate) visible: bool,
     pub(crate) material: EffectiveMaterial,
@@ -105,7 +105,7 @@ pub(crate) struct Meridian {
     pub(crate) exit_task: Option<Task<()>>,
 }
 
-impl Meridian {
+impl Clearway {
     pub(crate) fn new(
         client: Client,
         mut metrics: tokio::sync::watch::Receiver<Metrics>,
@@ -635,7 +635,7 @@ impl Meridian {
 fn guard_drawer_input(ui: &Ui<'_, '_>) -> impl IntoElement {
     fn capture<E: gpui::MouseEvent>(
         window: &mut Window,
-        view: gpui::WeakEntity<Meridian>,
+        view: gpui::WeakEntity<Clearway>,
         generation: u64,
         switching: bool,
     ) {
@@ -666,7 +666,7 @@ fn guard_drawer_input(ui: &Ui<'_, '_>) -> impl IntoElement {
     .inset_0()
 }
 
-impl Render for Meridian {
+impl Render for Clearway {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.advance_motion(cx);
         let small = window.viewport_size().width < px(920.);

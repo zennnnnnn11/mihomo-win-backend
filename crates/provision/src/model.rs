@@ -224,13 +224,13 @@ const fn digest(byte: u8) -> Sha256Digest {
 fn release_install(release: Release) -> Installation {
     match release {
         Release::V1 => Installation {
-            product: "Meridian/v1".into(),
+            product: "Clearway/v1".into(),
             owner_sid: SID.into(),
             core: digest(0x11),
             country: digest(0x12),
         },
         Release::V2 => Installation {
-            product: "Meridian/v1".into(),
+            product: "Clearway/v1".into(),
             owner_sid: SID.into(),
             core: digest(0x21),
             country: digest(0x22),

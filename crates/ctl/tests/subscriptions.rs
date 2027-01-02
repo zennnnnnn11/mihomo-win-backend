@@ -45,8 +45,8 @@ async fn serve(listener: TcpListener) -> io::Result<()> {
 async fn ctl(dir: &Path, args: &[&str]) -> TestResult<Output> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mihomo-ctl"));
     cmd.env_remove("RUST_LOG")
-        .args(["--service-name", "MeridianIsolatedCliTest"])
-        .args(["--pipe-name", r"\\.\pipe\MeridianIsolatedCliTest"])
+        .args(["--service-name", "ClearwayIsolatedCliTest"])
+        .args(["--pipe-name", r"\\.\pipe\ClearwayIsolatedCliTest"])
         .arg("--data-dir")
         .arg(dir)
         .arg("--inbox-dir")

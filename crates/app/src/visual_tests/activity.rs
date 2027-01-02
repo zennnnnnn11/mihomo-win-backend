@@ -22,7 +22,7 @@ fn click_selector(cx: &mut VisualTestContext, selector: &'static str) -> Check {
 }
 
 fn finish_command(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
 ) -> Check {
@@ -36,7 +36,7 @@ fn finish_command(
     Ok(())
 }
 
-fn wait_for_connections(handle: WindowHandle<Meridian>, cx: &mut VisualTestContext) -> Check {
+fn wait_for_connections(handle: WindowHandle<Clearway>, cx: &mut VisualTestContext) -> Check {
     for _ in 0..100 {
         cx.run_until_parked();
         let ready = handle.update(cx, |view, _, _| {
@@ -51,7 +51,7 @@ fn wait_for_connections(handle: WindowHandle<Meridian>, cx: &mut VisualTestConte
 }
 
 fn check_row_close_and_detail_drawer(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
 ) -> Check {
@@ -133,7 +133,7 @@ fn check_row_close_and_detail_drawer(
 }
 
 fn check_closed_view_and_filtered_close(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
 ) -> Check {
@@ -207,7 +207,7 @@ fn check_closed_view_and_filtered_close(
     Ok(())
 }
 
-fn check_logs_copy(handle: WindowHandle<Meridian>, cx: &mut VisualTestContext) -> Check {
+fn check_logs_copy(handle: WindowHandle<Clearway>, cx: &mut VisualTestContext) -> Check {
     let long_payload = format!("[TCP] dial {} failed", "very-long-domain-".repeat(25));
     let mut log_data = Metrics::default();
     log_data.push_log(LogEntry {
@@ -262,7 +262,7 @@ fn activity_drawer_filtered_close_and_log_copy() -> Check {
     let mut app = TestAppContext::single();
     app.update(crate::keyboard);
     let handle = app.open_window(size(px(1080.), px(710.)), |w, cx| {
-        Meridian::new(
+        Clearway::new(
             connection.client,
             connection.metrics,
             Resume::default(),
@@ -297,7 +297,7 @@ fn activity_drawer_filtered_close_and_log_copy() -> Check {
 }
 
 fn check_responsive_layout_bounds(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
 ) -> Check {
     handle.update(cx, |view, w, cx| {
@@ -349,7 +349,7 @@ fn check_responsive_layout_bounds(
     Ok(())
 }
 
-pub(super) fn capture_activity_states(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+pub(super) fn capture_activity_states(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     handle.update(cx, |view, w, cx| {
         view.model.samples(Metrics::fixture(Stream::Connections));
         view.activate(Action::Desk(Task::Strip(Strip::ConnectionView, 1)), w, cx);

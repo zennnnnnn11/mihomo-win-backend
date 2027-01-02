@@ -51,7 +51,7 @@ use windows::Win32::{
 };
 
 /// Shared by the installed desktop and the pre-elevation maintenance client.
-pub const DESKTOP_INSTANCE: &str = "Meridian.MihomoBackend";
+pub const DESKTOP_INSTANCE: &str = "Clearway.MihomoBackend";
 
 /// Session-local GUI election and coalescing wake signal. Independent of the
 /// backend's thread-affine mutex, so a secondary never needs to open a backend.
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn maintenance_is_process_scoped_and_independent_of_activation() {
         use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW};
-        let name = format!("Meridian.Maintenance.Test.{}", std::process::id());
+        let name = format!("Clearway.Maintenance.Test.{}", std::process::id());
         let primary = Activation::claim(&name, false).unwrap().unwrap();
         assert!(maintenance_event(&name).is_err());
         let leaf = maintenance_name(&name, std::process::id()).unwrap();
@@ -161,7 +161,7 @@ mod tests {
     }
     #[test]
     fn isolated_wake_is_auto_reset_and_silent_launch_is_quiet() {
-        let name = format!("Meridian.Test.{}", std::process::id());
+        let name = format!("Clearway.Test.{}", std::process::id());
         let primary = Activation::claim(&name, false).unwrap().unwrap();
         let read = || {
             // SAFETY: Test owns this isolated event for the entire zero-time wait.

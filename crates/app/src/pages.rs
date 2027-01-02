@@ -421,7 +421,7 @@ fn core_hint(state: State) -> &'static str {
         State::Retrying => "将自动重试，立即启动会使用已保存的配置",
         State::Failed(reason) => match reason {
             CoreFailure::InvalidConfig => "请检查配置和全局覆写，或启用其他配置",
-            CoreFailure::IntegrityCheck => "请修复 Meridian 安装后再启动",
+            CoreFailure::IntegrityCheck => "请修复 Clearway 安装后再启动",
             CoreFailure::Spawn => "请检查内核文件和访问权限后重试",
             CoreFailure::HealthCheck => "请检查端口占用和 TUN 设置后重试",
             CoreFailure::CrashLoop => "已暂停自动重试，请检查配置或换用其他配置",

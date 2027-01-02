@@ -557,7 +557,7 @@ impl Client {
                 self.suspend();
                 if self.requests.send(Request::Exit).is_err() {
                     // A completed worker is joined by BackendBridge::shutdown.
-                    eprintln!("Meridian: backend already closed during exit");
+                    eprintln!("Clearway: backend already closed during exit");
                 }
             }
             Effect::ExitConfirmed => self.suspend(),
@@ -593,7 +593,7 @@ impl BackendBridge {
     pub(crate) fn start(options: Options) -> io::Result<(Self, Connection)> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("meridian-backend")
+            .thread_name("clearway-backend")
             .enable_all()
             .build()?;
         let (tx, events) = mpsc::unbounded_channel();

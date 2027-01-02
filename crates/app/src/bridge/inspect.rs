@@ -214,7 +214,7 @@ pub(super) fn fixture(name: &ConfigName) -> String {
         return "rules: ['MATCH,DIRECT']\n".into();
     }
     format!(
-        r"# Meridian  /  {name}
+        r"# Clearway  /  {name}
 mixed-port: 8080
 mode: rule
 allow-lan: false
@@ -238,7 +238,7 @@ proxy-groups:
     interval: 300
 
 rules:
-  - DOMAIN,download.assets.content-delivery.eu-central-1.production.meridian.example.org,自动选择
+  - DOMAIN,download.assets.content-delivery.eu-central-1.production.clearway.example.org,自动选择
   - DOMAIN-SUFFIX,example.org,DIRECT
   - MATCH,自动选择
 "

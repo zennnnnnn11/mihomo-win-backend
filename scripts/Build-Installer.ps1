@@ -36,9 +36,9 @@ function Get-Artifact($Name, $Url, $Digest) {
 }
 
 # Render the SVG mark at each native icon size.
-function New-MeridianIcon {
+function New-ClearwayIcon {
     Add-Type -AssemblyName PresentationCore, WindowsBase
-    [xml]$svg = Get-Content "$installer\branding\Meridian.svg" -Raw
+    [xml]$svg = Get-Content "$installer\branding\Clearway.svg" -Raw
     $visual = [Windows.Media.DrawingVisual]::new()
     $context = $visual.RenderOpen()
     $viewBox = [Windows.Rect]::Parse($svg.svg.viewBox)
@@ -63,7 +63,7 @@ function New-MeridianIcon {
     } finally { $context.Close() }
     $sizes = 16,20,24,28,32,40,48,64,128,256
     $offset = 6 + 16 * $sizes.Count
-    $icon = [IO.BinaryWriter]::new([IO.File]::Create("$stage\Meridian.ico"))
+    $icon = [IO.BinaryWriter]::new([IO.File]::Create("$stage\Clearway.ico"))
     try {
         $icon.Write([uint16]0); $icon.Write([uint16]1); $icon.Write([uint16]$sizes.Count)
         foreach ($size in $sizes) {
@@ -151,7 +151,7 @@ try {
         Copy-Item -LiteralPath $source -Destination "$stage\rules\$name"
         Assert-Digest "$stage\rules\$name" $rule.sha256
     }
-    New-MeridianIcon
+    New-ClearwayIcon
     New-ButtonImage Primary '#1D1D1F'
     New-ButtonImage Focus '#1D1D1F'
     New-ButtonImage Hover '#323236'
@@ -174,11 +174,11 @@ try {
         Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     if (!$rc) { throw 'Windows SDK resource compiler required' }
     # Include the icon digest in the linker argument so Cargo relinks after artwork edits.
-    $resource = "Meridian-$((Get-FileHash -LiteralPath "$stage\Meridian.ico").Hash).res"
+    $resource = "Clearway-$((Get-FileHash -LiteralPath "$stage\Clearway.ico").Hash).res"
     Push-Location $stage
     try {
-        '1 ICON "Meridian.ico"' | Set-Content -LiteralPath Meridian.rc -Encoding ascii
-        & $rc /nologo /fo $resource Meridian.rc
+        '1 ICON "Clearway.ico"' | Set-Content -LiteralPath Clearway.rc -Encoding ascii
+        & $rc /nologo /fo $resource Clearway.rc
     } finally { Pop-Location }
     cargo build --release --locked -p mihomo-service -p mihomo-ctl -p mihomo-provision
     cargo rustc --release --locked -p mihomo-app --bin mihomo-app -- -C "link-arg=$stage\$resource"
@@ -187,27 +187,27 @@ try {
         Set-ReleaseBinary "$stage\$name"
     }
     $icon = [System.Drawing.Icon]::ExtractIcon("$stage\mihomo-app.exe", -1, 32)
-    if (!$icon) { throw 'Missing Meridian window icon (resource ID 1) in mihomo-app.exe' }
+    if (!$icon) { throw 'Missing Clearway window icon (resource ID 1) in mihomo-app.exe' }
     $icon.Dispose()
     foreach ($feature in 'msi','burn') {
         cargo rustc --release --locked -p mihomo-platform --features $feature --crate-type cdylib
-        $dll = if ($feature -eq 'msi') { 'mihomo_platform.dll' } else { 'Meridian.BAFunctions.dll' }
+        $dll = if ($feature -eq 'msi') { 'mihomo_platform.dll' } else { 'Clearway.BAFunctions.dll' }
         Copy-Item -LiteralPath "$($metadata.target_directory)\release\mihomo_platform.dll" -Destination "$stage\$dll"
-        $entry = if ($feature -eq 'msi') { 'MeridianTransaction' } else { 'BAFunctionsCreate' }
+        $entry = if ($feature -eq 'msi') { 'ClearwayTransaction' } else { 'BAFunctionsCreate' }
         if (!((& $dumpbin /exports "$stage\$dll") -match $entry)) { throw "Missing export: $entry" }
         Set-ReleaseBinary "$stage\$dll"
     }
     Push-Location "$installer\package"
     try {
-        dotnet build Meridian.wixproj -c Release --no-incremental "-p:MeridianVersion=$version"
+        dotnet build Clearway.wixproj -c Release --no-incremental "-p:ClearwayVersion=$version"
     } finally { Pop-Location }
-    $msi = "$output\Meridian-$version-win-x64.msi"
+    $msi = "$output\Clearway-$version-win-x64.msi"
     Set-ReleaseSignature $msi
     Push-Location "$installer\bundle"
     try {
-        dotnet build Meridian.wixproj -c Release --no-incremental "-p:MeridianVersion=$version"
+        dotnet build Clearway.wixproj -c Release --no-incremental "-p:ClearwayVersion=$version"
     } finally { Pop-Location }
-    $setup = "$output\Meridian-$version-win-x64-Setup.exe"
+    $setup = "$output\Clearway-$version-win-x64-Setup.exe"
     if ($CertThumbprint) {
         $wix = "$env:NUGET_PACKAGES\wixtoolset.sdk\7.0.1\tools\net8.0\wix.dll"
         $engine = "$stage\Engine.exe"

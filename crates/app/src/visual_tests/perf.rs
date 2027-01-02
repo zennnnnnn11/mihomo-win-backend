@@ -2,7 +2,7 @@
 //! Run in Release mode for authentic CPU + DirectWrite timings:
 //! `cargo test --release --locked -p mihomo-app --features visual-tests visual_tests::perf -- --nocapture --test-threads=1`
 use super::{
-    Action, Meridian, Page, VisualTestContext, WindowHandle, drawers::with_app, point, px,
+    Action, Clearway, Page, VisualTestContext, WindowHandle, drawers::with_app, point, px,
 };
 use crate::{
     bridge::{
@@ -34,7 +34,7 @@ use std::{
 };
 
 type Check = Result<(), Box<dyn std::error::Error>>;
-type Handle = WindowHandle<Meridian>;
+type Handle = WindowHandle<Clearway>;
 
 struct Stats {
     p50: f64,

@@ -1,6 +1,6 @@
 use crate::{
     model::{Action, AppModel, Group, Key, Page, RowTarget, Setting},
-    shell::Meridian,
+    shell::Clearway,
     surface::{self, CONTROL},
     theme::{Palette, mix},
     typography::{caption, label, medium, number, title},
@@ -77,7 +77,7 @@ pub(crate) struct Ui<'a, 'b> {
     pub(crate) scroll: &'a crate::scroll::Scrolls,
     pub(crate) pipeline: &'a crate::shell::Pipeline,
     pub(crate) model: &'a AppModel,
-    pub(crate) cx: &'a Context<'b, Meridian>,
+    pub(crate) cx: &'a Context<'b, Clearway>,
     pub(crate) inert: bool,
     pub(crate) short: bool,
     pub(crate) wide: bool,
@@ -156,7 +156,7 @@ impl Ui<'_, '_> {
         control: Stateful<Div>,
         target: RowTarget,
         label: impl Into<gpui::SharedString>,
-        click: impl Fn(&mut Meridian, &mut gpui::Window, &mut Context<Meridian>) + 'static,
+        click: impl Fn(&mut Clearway, &mut gpui::Window, &mut Context<Clearway>) + 'static,
     ) -> Stateful<Div> {
         if self.inert {
             return control;
@@ -189,7 +189,7 @@ impl Ui<'_, '_> {
     fn bind_feedback(&self, el: Stateful<Div>, keys: [Key; 2]) -> Stateful<Div> {
         let [hover, press] = keys;
         let generation = self.model.interaction_generation;
-        let update = move |this: &mut Meridian, key, on, cx: &mut Context<Meridian>| {
+        let update = move |this: &mut Clearway, key, on, cx: &mut Context<Clearway>| {
             let model = &mut this.model;
             if model.interaction_generation != generation || !model.current_target(key) {
                 return;
@@ -203,10 +203,10 @@ impl Ui<'_, '_> {
                 cx.notify();
             }
         };
-        let release = move |this: &mut Meridian,
+        let release = move |this: &mut Clearway,
                             event: &gpui::MouseUpEvent,
                             _: &mut gpui::Window,
-                            cx: &mut Context<Meridian>| {
+                            cx: &mut Context<Clearway>| {
             if event.button == MouseButton::Left {
                 update(this, press, false, cx);
             }

@@ -123,7 +123,7 @@ impl Engine {
         unsafe {
             (self.methods().get_string)(
                 self,
-                w!("MeridianSid"),
+                w!("ClearwaySid"),
                 PWSTR(value.as_mut_ptr()),
                 &raw mut count,
             )
@@ -162,7 +162,7 @@ impl Engine {
         let interactive = command.display == 4;
         if pipe::validate_user_sid(&sid).is_ok() {
             let value = wide(sid)?;
-            self.text(w!("MeridianSid"), PCWSTR(value.as_ptr()))?;
+            self.text(w!("ClearwaySid"), PCWSTR(value.as_ptr()))?;
             // WixStdBA tests for existence. Never create LaunchTarget in an
             // elevated BA, even with an empty value. The ordinary BA keeps
             // the original token while a separate engine handles elevation.
@@ -177,9 +177,9 @@ impl Engine {
                 )?;
             }
         }
-        self.set(w!("MeridianInteractive"), interactive)?;
-        self.set(w!("MeridianOutgoing"), command.relation == 2)?;
-        self.set(w!("MeridianFullDisplay"), interactive)
+        self.set(w!("ClearwayInteractive"), interactive)?;
+        self.set(w!("ClearwayOutgoing"), command.relation == 2)?;
+        self.set(w!("ClearwayFullDisplay"), interactive)
     }
 }
 
@@ -222,13 +222,13 @@ extern "system" fn create(input: *const CreateArgs, output: *mut CreateResults) 
     })
 }
 
-fn meridian(package: PCWSTR) -> bool {
+fn clearway(package: PCWSTR) -> bool {
     // SAFETY: Both MSI callback contracts lend a terminated package ID through return.
     !package.is_null()
         && unsafe { package.as_wide() }
             .iter()
             .copied()
-            .eq("Meridian".encode_utf16())
+            .eq("Clearway".encode_utf16())
 }
 
 extern "system" fn callback(
@@ -247,7 +247,7 @@ extern "system" fn callback(
             }
             // SAFETY: Only ONDETECTRELATEDMSIPACKAGE reaches this branch.
             let related = unsafe { &*input.cast::<RelatedMsi>() };
-            if related.operation == 3 && meridian(related.package) {
+            if related.operation == 3 && clearway(related.package) {
                 engine.set(w!("Upgrading"), true)?;
             }
             Ok(())
@@ -268,7 +268,7 @@ extern "system" fn callback(
                 let engine = unsafe { &*context.cast::<Engine>() };
                 if message == PLAN_BEGIN {
                     // Burn sets WixBundleAction only after this callback.
-                    return engine.set(w!("MeridianChecked"), false);
+                    return engine.set(w!("ClearwayChecked"), false);
                 }
                 // SAFETY: ONPLANMSIPACKAGE supplies the pinned WiX 7 args.
                 let args = unsafe { &*input.cast::<MsiArgs>() };
@@ -277,14 +277,14 @@ extern "system" fn callback(
                 }
                 if !args.execute.as_bool()
                     || args.action == 0
-                    || !meridian(args.package)
-                    || engine.flag(w!("MeridianOutgoing"))?
-                    || engine.flag(w!("MeridianChecked"))?
+                    || !clearway(args.package)
+                    || engine.flag(w!("ClearwayOutgoing"))?
+                    || engine.flag(w!("ClearwayChecked"))?
                 {
                     return Ok(());
                 }
                 if preflight::run(engine, args.action)? {
-                    engine.set(w!("MeridianChecked"), true)?;
+                    engine.set(w!("ClearwayChecked"), true)?;
                 } else {
                     result.cancel = BOOL(1);
                 }
@@ -372,10 +372,10 @@ mod tests {
         let out = (&raw mut results).cast();
         assert_eq!(callback(PLAN_BEGIN, std::ptr::null_mut(), out, ctx), S_OK);
         for (package, execute, action) in [
-            (w!("Meridian"), 0, 1),
+            (w!("Clearway"), 0, 1),
             (w!("Other"), 1, 1),
-            (w!("Meridian"), 1, 0),
-            (w!("Meridian"), 1, 1),
+            (w!("Clearway"), 1, 0),
+            (w!("Clearway"), 1, 1),
         ] {
             let mut args = MsiArgs {
                 api: 5,

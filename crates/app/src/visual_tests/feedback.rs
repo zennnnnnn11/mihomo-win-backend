@@ -14,7 +14,7 @@ use crate::{
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, WindowAppearance};
 
 type Check = Result<(), Box<dyn std::error::Error>>;
-type Handle = WindowHandle<Meridian>;
+type Handle = WindowHandle<Clearway>;
 
 fn fixture(page: Page, check: impl FnOnce(Handle, &mut VisualTestContext) -> Check) -> Check {
     let (_feed, metrics) = tokio::sync::watch::channel(Metrics::default());

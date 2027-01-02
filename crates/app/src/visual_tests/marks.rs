@@ -54,7 +54,7 @@ impl Render for Sheet {
             .text_color(p.primary)
             .p(px(32.))
             .gap(px(13.))
-            .child(title("Meridian"))
+            .child(title("Clearway"))
             .child(resting)
             .children(
                 [
@@ -103,7 +103,7 @@ pub(super) async fn capture(cx: &mut AsyncApp) -> Result<(), Box<dyn std::error:
             window.draw(cx).clear(cx);
             window.render_to_image()
         })??;
-        if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
+        if let Some(dir) = std::env::var_os("CLEARWAY_FRAME_DIR") {
             image.save(PathBuf::from(dir).join(name))?;
         }
     }

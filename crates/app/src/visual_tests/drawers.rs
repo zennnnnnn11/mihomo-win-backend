@@ -6,7 +6,7 @@ use crate::{
 
 type Check = Result<(), Box<dyn std::error::Error>>;
 
-async fn read(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+async fn read(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     let task = handle
         .update(cx, |view, _, _| view.read_task.take())?
         .ok_or("no pending drawer read")?;
@@ -14,7 +14,7 @@ async fn read(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
     Ok(())
 }
 
-pub(super) async fn viewer(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+pub(super) async fn viewer(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     for (op, frame) in [
         (Op::View(2), "ConfigExtracted"),
         (Op::View(0), "ConfigEffective"),
@@ -69,7 +69,7 @@ pub(super) async fn viewer(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) ->
     Ok(())
 }
 
-pub(super) async fn dns(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+pub(super) async fn dns(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     let raw = AnyWindowHandle::from(handle);
     handle.update(cx, |view, w, cx| {
         view.activate(Action::Inspect(Op::Dns), w, cx);
@@ -107,7 +107,7 @@ pub(super) async fn dns(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Ch
     Ok(())
 }
 pub(super) fn review_assets(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::model::Form;
@@ -183,7 +183,7 @@ pub(super) fn review_assets(
     Ok(())
 }
 
-fn review_links(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+fn review_links(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     handle.update(cx, |view, w, cx| {
         view.activate(Action::Desk(Task::Strip(Strip::ImportSource, 1)), w, cx);
         assert!(view.fields.links.read(cx).focus.is_focused(w));
@@ -215,7 +215,7 @@ fn review_links(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
     capture(handle, "ImportLinksInvalid", cx)
 }
 
-fn review_profile_failures(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+fn review_profile_failures(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     use mihomo_backend::{SubscriptionError, SubscriptionRefreshIssue as Issue};
     let original = handle.update(cx, |view, _, cx| {
         let profiles = view.scroll.profiles.handle();
@@ -259,7 +259,7 @@ fn review_profile_failures(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) ->
     Ok(())
 }
 
-fn review_edit_url(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+fn review_edit_url(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     handle.update(cx, |view, w, cx| {
         let input = &view.fields.edit_url;
         assert!(input.read(cx).text().is_empty() && input.read(cx).is_secret());
@@ -295,7 +295,7 @@ fn review_edit_url(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
 }
 
 pub(super) fn review_profiles(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let raw = AnyWindowHandle::from(handle);
@@ -389,7 +389,7 @@ pub(super) fn review_profiles(
 }
 
 pub(super) fn search_input(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let raw = AnyWindowHandle::from(handle);
@@ -419,7 +419,7 @@ pub(super) fn search_input(
     }
     Ok(())
 }
-pub(super) fn providers(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Check {
+pub(super) fn providers(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
     let raw = AnyWindowHandle::from(handle);
     handle.update(cx, |view, w, cx| {
         view.activate(Action::Providers, w, cx);
@@ -470,7 +470,7 @@ pub(super) fn providers(handle: WindowHandle<Meridian>, cx: &mut AsyncApp) -> Ch
 // Use GPUI's controllable clock and in-memory window. The preview bridge never
 // dispatches to the service and completions are delivered explicitly.
 fn with_fixture(
-    check: impl FnOnce(WindowHandle<Meridian>, &mut VisualTestContext) -> Check,
+    check: impl FnOnce(WindowHandle<Clearway>, &mut VisualTestContext) -> Check,
 ) -> Check {
     with_app(gpui::TestAppContext::single(), None, check)
 }
@@ -478,7 +478,7 @@ fn with_fixture(
 pub(super) fn with_app(
     app: gpui::TestAppContext,
     metrics: Option<tokio::sync::watch::Receiver<crate::bridge::Metrics>>,
-    check: impl FnOnce(WindowHandle<Meridian>, &mut VisualTestContext) -> Check,
+    check: impl FnOnce(WindowHandle<Clearway>, &mut VisualTestContext) -> Check,
 ) -> Check {
     with_events(app, metrics, |handle, cx, _| check(handle, cx))
 }
@@ -487,7 +487,7 @@ pub(super) fn with_events(
     mut app: gpui::TestAppContext,
     metrics: Option<tokio::sync::watch::Receiver<crate::bridge::Metrics>>,
     check: impl FnOnce(
-        WindowHandle<Meridian>,
+        WindowHandle<Clearway>,
         &mut VisualTestContext,
         &mut tokio::sync::mpsc::UnboundedReceiver<crate::bridge::Event>,
     ) -> Check,
@@ -500,7 +500,7 @@ pub(super) fn with_events(
     let initial = events.blocking_recv().ok_or("missing preview state")?;
     app.update(crate::keyboard);
     let handle = app.open_window(size(px(760.), px(550.)), |w, cx| {
-        Meridian::new(
+        Clearway::new(
             connection.client,
             metrics.unwrap_or(connection.metrics),
             crate::desktop::Resume::default(),

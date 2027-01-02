@@ -15,7 +15,7 @@ use windows::{
 };
 
 const ITEMS: [&str; 11] = [
-    "打开 Meridian",
+    "打开 Clearway",
     "",
     "系统代理",
     "TUN 虚拟网卡",

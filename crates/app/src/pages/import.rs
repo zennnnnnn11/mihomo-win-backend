@@ -184,7 +184,7 @@ fn form_body(ui: &Ui<'_, '_>, form: &Presentation) -> gpui::Stateful<Div> {
                             "沿用原配置的分组与规则，可随时切换。"
                         }
                         mihomo_backend::ProfileMode::ExtractNodes => {
-                            "仅使用节点，分组、解析与分流由 Meridian 提供。原文件不变。"
+                            "仅使用节点，分组、解析与分流由 Clearway 提供。原文件不变。"
                         }
                     }),
             ),

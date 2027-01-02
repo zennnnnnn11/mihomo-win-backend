@@ -1,6 +1,6 @@
-# Meridian for Windows 11
+# Clearway for Windows 11
 
-Meridian is a GPUI 0.3.0 desktop client for mihomo v1.19.36. The desktop app and `mihomo-ctl` share a Rust backend in the user session. A `LocalSystem` service authenticates requests over a local named pipe, verifies the pinned core, runs `mihomo -t` and supervises the process in a kill-on-close Job Object. The user session owns profiles, subscription credentials and WinINet proxy settings.
+Clearway is a GPUI 0.3.0 desktop client for mihomo v1.19.36. The desktop app and `mihomo-ctl` share a Rust backend in the user session. A `LocalSystem` service authenticates requests over a local named pipe, verifies the pinned core, runs `mihomo -t` and supervises the process in a kill-on-close Job Object. The user session owns profiles, subscription credentials and WinINet proxy settings.
 
 **Upgrade together.** The desktop client, CLI and Windows service now use [IPC v2](docs/ARCHITECTURE.md#ipc-v2). Replace all three from the same build. A mixed v1/v2 pair rejects the handshake. Existing profile and preference files keep their formats.
 
@@ -16,9 +16,9 @@ cargo run -p mihomo-app -- --preview
 
 Preview uses in-memory fixtures. It skips service discovery, live profile storage, network requests, tray registration and single-instance election. Explore core controls and traffic, proxy groups and providers, profiles and YAML overrides, rules, connections and logs, and Windows preferences. DNS and subscription actions use offline examples.
 
-In Profiles, choose **从链接导入**. Use **远程订阅** for a subscription URL or **节点链接** to paste one proxy link per line or a Base64-encoded list. Pasted links are visible in the editor. Meridian generates a local YAML profile without fetching a URL or scheduling updates. Leave the display name blank to use the first node’s name.
+In Profiles, choose **从链接导入**. Use **远程订阅** for a subscription URL or **节点链接** to paste one proxy link per line or a Base64-encoded list. Pasted links are visible in the editor. Clearway generates a local YAML profile without fetching a URL or scheduling updates. Leave the display name blank to use the first node’s name.
 
-New desktop and CLI imports default to **Extract nodes**, which uses inline proxies with the [desktop base](crates/config/src/desktop.yaml). The desktop file picker retries in **Preserve** mode if there are no usable inline proxies. Older index entries without a mode also use **Preserve**. Meridian keeps local and downloaded YAML byte for byte. Switching modes reuses the stored source. Meridian checks which profile the service is running before reloading it.
+New desktop and CLI imports default to **Extract nodes**, which uses inline proxies with the [desktop base](crates/config/src/desktop.yaml). The desktop file picker retries in **Preserve** mode if there are no usable inline proxies. Older index entries without a mode also use **Preserve**. Clearway keeps local and downloaded YAML byte for byte. Switching modes reuses the stored source. Clearway checks which profile the service is running before reloading it.
 
 Open **配置组装** to follow a profile from source through global YAML, independent YAML, interface settings and security checks. **配置订阅 → 独立覆写** opens that profile directly. The selector inspects a profile without activating it. If you switch with unsaved changes, choose **保存并切换**, **放弃更改** or **取消**. A refresh retains the saved independent override. Deleting its profile removes it.
 
@@ -28,15 +28,15 @@ The CLI supports `profile set-override NAME FILE`, `profile show-override NAME` 
 
 The compiler gives independent YAML priority over global YAML, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
 
-Meridian saves the name, compilation mode and subscription options together. If a reload fails, the saved edit survives. Runtime controls and tray checkmarks show saved preferences. Overview and the tray tooltip report the confirmed port, routing mode and TUN state. You can switch TUN back immediately.
+Clearway saves the name, compilation mode and subscription options together. If a reload fails, the saved edit survives. Runtime controls and tray checkmarks show saved preferences. Overview and the tray tooltip report the confirmed port, routing mode and TUN state. You can switch TUN back immediately.
 
 To replace a remote subscription link, choose **编辑** and paste the new URL into **新订阅链接（可选）**. The field opens empty and masks input. Leave it blank to keep the current link. Saving keeps the downloaded profile. Choose **刷新** to fetch the new source immediately. The card shows the reason for a failed refresh and flags updates whose activation is still unconfirmed.
 
 In **实时连接**, each connection shows the matched rule and its payload, such as `RuleSet(google)`, followed by the proxy chain. Search also matches the payload.
 
-For **待应用**, choose **应用更改** in Overview, Preferences, the current profile card or the tray to apply the saved configuration. For **待确认**, Meridian could not compare the saved configuration with the running one. Check the local files and refresh status. **重启内核** uses the last accepted configuration.
+For **待应用**, choose **应用更改** in Overview, Preferences, the current profile card or the tray to apply the saved configuration. For **待确认**, Clearway could not compare the saved configuration with the running one. Check the local files and refresh status. **重启内核** uses the last accepted configuration.
 
-Meridian refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
+Clearway refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
 
 **Host safety.** Use `--preview` on the development host. Never launch `mihomo.exe`, run ignored tests or exercise live Windows integrations there. Use the isolated Windows 11 guest for those checks.
 
@@ -56,7 +56,7 @@ cargo doc --workspace --no-deps
 cargo build --release -p mihomo-app -p mihomo-service -p mihomo-ctl
 ```
 
-To save PNGs, set `$env:MERIDIAN_FRAME_DIR = Join-Path $PWD 'target\frames'` before running the visual suite. Release binaries go to `target\release\`.
+To save PNGs, set `$env:CLEARWAY_FRAME_DIR = Join-Path $PWD 'target\frames'` before running the visual suite. Release binaries go to `target\release\`.
 
 ### Offline Windows installer
 
@@ -66,7 +66,7 @@ Test Setup only in the isolated guest. Start as the intended user in an active l
 
 ### Optional MiSans fonts
 
-Meridian uses **MiSans by Xiaomi Inc.** Download the static TTFs from [Xiaomi's MiSans download and license page](https://hyperos.mi.com/font/en/download/). Keep the files local and untracked. Do not redistribute the font files with the binaries.
+Clearway uses **MiSans by Xiaomi Inc.** Download the static TTFs from [Xiaomi's MiSans download and license page](https://hyperos.mi.com/font/en/download/). Keep the files local and untracked. Do not redistribute the font files with the binaries.
 
 Place `MiSans-Regular.ttf`, `MiSans-Medium.ttf`, `MiSans-Semibold.ttf` and `MiSans-Bold.ttf` in the repository's `fonts\` directory for debug builds and tests. Stage them for a local release build with the following commands.
 
@@ -77,13 +77,13 @@ foreach ($face in 'Regular','Medium','Semibold','Bold') {
 }
 ```
 
-Meridian looks beside the executable in `fonts\` first. Only debug builds and tests also search the repository. Without private fonts it uses installed MiSans or falls back to Segoe UI Variable Text and Microsoft YaHei UI. Registration waits until the first window opens.
+Clearway looks beside the executable in `fonts\` first. Only debug builds and tests also search the repository. Without private fonts it uses installed MiSans or falls back to Segoe UI Variable Text and Microsoft YaHei UI. Registration waits until the first window opens.
 
 ## Workspace
 
 | Crate | Responsibility |
 | --- | --- |
-| [mihomo-app](crates/app) | Meridian desktop UI, tray lifecycle, preview and on-demand telemetry |
+| [mihomo-app](crates/app) | Clearway desktop UI, tray lifecycle, preview and on-demand telemetry |
 | [mihomo-backend](crates/backend) | Shared client API, profile activation, monitoring and proxy recovery |
 | [mihomo-ctl](crates/ctl) | Headless client and JSON output |
 | [mihomo-service](crates/service) | SCM, authorization, core lifecycle and watchdog |
@@ -103,16 +103,16 @@ See the [current contract](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTU
 In the isolated guest, follow [service provisioning](docs/ARCHITECTURE.md#service-provisioning-and-updates) as an administrator. Use a separate user-readable directory for the clients. In that directory, run one of these commands as the enrolled user in the interactive console session.
 
 ```powershell
-.\mihomo-app.exe             # Open Meridian or focus the running instance
+.\mihomo-app.exe             # Open Clearway or focus the running instance
 .\mihomo-app.exe --silent    # Start in the tray or leave an existing instance alone
 ```
 
 `--silent` and `--preview` are mutually exclusive. With a registered tray, closing the window suspends graphics and telemetry. Monitoring and scheduled subscription refresh continue. User data defaults to `%LOCALAPPDATA%\Mihomo` or an existing `data\` directory beside the client.
 
-The tray offers two ways to exit. Both restore the system proxy if Meridian owns it and leave the Windows service running.
+The tray offers two ways to exit. Both restore the system proxy if Clearway owns it and leave the Windows service running.
 
-- **仅退出应用** closes Meridian and leaves the core running. An active TUN interface stays up.
-- **停止内核并退出** stops the core, including TUN, then closes Meridian once the service confirms the stop. If the stop fails or cannot be confirmed, Meridian shows the error and stays open for a retry.
+- **仅退出应用** closes Clearway and leaves the core running. An active TUN interface stays up.
+- **停止内核并退出** stops the core, including TUN, then closes Clearway once the service confirms the stop. If the stop fails or cannot be confirmed, Clearway shows the error and stays open for a retry.
 
 For the automated backend run, follow the [guest prerequisites and harness build](docs/ARCHITECTURE.md#milestone-5-guest-verification) first. In elevated Hyper-V PowerShell on the host, run [`.\scripts\Invoke-M5Vm.ps1 -Release -Credential (Get-Credential)`](scripts/Invoke-M5Vm.ps1). The script stages the service, CLI and test harness and runs the full-stack test in the running `mihomo` guest (`DESKTOP-1RDAL33`). Only the guest sets `MIHOMO_VM_OS_TESTS=1`. [Desktop checks](docs/ARCHITECTURE.md#verification) and [subscription kernel checks](docs/ARCHITECTURE.md#subscription-layer-2-guest-verification) run separately.
 

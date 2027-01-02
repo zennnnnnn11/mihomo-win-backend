@@ -1,45 +1,45 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
-    <Property Id="MERIDIAN_SID" Secure="yes" />
-    <Property Id="MERIDIAN_PURGE" Secure="yes" />
+    <Property Id="CLEARWAY_SID" Secure="yes" />
+    <Property Id="CLEARWAY_PURGE" Secure="yes" />
     <Binary Id="Session" SourceFile="$(Stage)\mihomo_platform.dll" />
     <Binary Id="Provisioner" SourceFile="$(Stage)\mihomo-provision.exe" />
-    <CustomAction Id="BeginTransaction" BinaryRef="Session" DllEntry="MeridianTransaction" Execute="immediate" Return="check" />
+    <CustomAction Id="BeginTransaction" BinaryRef="Session" DllEntry="ClearwayTransaction" Execute="immediate" Return="check" />
 
     <!-- Type 2 targets are formatted when MSI writes the script. No path arguments. -->
-    <CustomAction Id="UndoMeridian" BinaryRef="Provisioner" ExeCommand="rollback [MeridianTransaction]" Execute="rollback" Impersonate="no" Return="check" />
-    <CustomAction Id="EnrollMeridian" BinaryRef="Provisioner" ExeCommand='prepare-stop [MeridianTransaction] install "[MERIDIAN_SID]"' Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="MaintainMeridian" BinaryRef="Provisioner" ExeCommand="prepare-stop [MeridianTransaction] maintain" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="RemoveMeridian" BinaryRef="Provisioner" ExeCommand="uninstall [MeridianTransaction]" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="PurgeMeridian" BinaryRef="Provisioner" ExeCommand="uninstall [MeridianTransaction] --purge" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="PublishMeridian" BinaryRef="Provisioner" ExeCommand="provision [MeridianTransaction]" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="CheckMeridian" BinaryRef="Provisioner" ExeCommand="verify-ready [MeridianTransaction]" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="CommitMeridian" BinaryRef="Provisioner" ExeCommand="commit [MeridianTransaction]" Execute="commit" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoClearway" BinaryRef="Provisioner" ExeCommand="rollback [ClearwayTransaction]" Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="EnrollClearway" BinaryRef="Provisioner" ExeCommand='prepare-stop [ClearwayTransaction] install "[CLEARWAY_SID]"' Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="MaintainClearway" BinaryRef="Provisioner" ExeCommand="prepare-stop [ClearwayTransaction] maintain" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="RemoveClearway" BinaryRef="Provisioner" ExeCommand="uninstall [ClearwayTransaction]" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="PurgeClearway" BinaryRef="Provisioner" ExeCommand="uninstall [ClearwayTransaction] --purge" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="PublishClearway" BinaryRef="Provisioner" ExeCommand="provision [ClearwayTransaction]" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="CheckClearway" BinaryRef="Provisioner" ExeCommand="verify-ready [ClearwayTransaction]" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="CommitClearway" BinaryRef="Provisioner" ExeCommand="commit [ClearwayTransaction]" Execute="commit" Impersonate="no" Return="check" />
     <!-- An irreversible cleanup failure must leave a retryable journal. -->
-    <CustomAction Id="CleanupMeridian" BinaryRef="Provisioner" ExeCommand="commit [MeridianTransaction]" Execute="commit" Impersonate="no" Return="ignore" />
+    <CustomAction Id="CleanupClearway" BinaryRef="Provisioner" ExeCommand="commit [ClearwayTransaction]" Execute="commit" Impersonate="no" Return="ignore" />
 
     <!-- Outgoing major-upgrade session. Drain before native StopServices,
          retain enrollment and pair the previous running state with its own rollback. -->
-    <CustomAction Id="UndoHandoff" BinaryRef="Provisioner" ExeCommand="rollback [MeridianTransaction] handoff" Execute="rollback" Impersonate="no" Return="check" />
-    <CustomAction Id="DrainHandoff" BinaryRef="Provisioner" ExeCommand="prepare-stop [MeridianTransaction] handoff" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="FinishHandoff" BinaryRef="Provisioner" ExeCommand="commit [MeridianTransaction] handoff" Execute="commit" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoHandoff" BinaryRef="Provisioner" ExeCommand="rollback [ClearwayTransaction] handoff" Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="DrainHandoff" BinaryRef="Provisioner" ExeCommand="prepare-stop [ClearwayTransaction] handoff" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="FinishHandoff" BinaryRef="Provisioner" ExeCommand="commit [ClearwayTransaction] handoff" Execute="commit" Impersonate="no" Return="check" />
 
     <InstallExecuteSequence>
       <Custom Action="UndoHandoff" Sequence="1555" Condition="UPGRADINGPRODUCTCODE" />
       <Custom Action="DrainHandoff" Sequence="1556" Condition="UPGRADINGPRODUCTCODE" />
-      <Custom Action="FinishHandoff" Before="CleanupMeridian" Condition="UPGRADINGPRODUCTCODE" />
+      <Custom Action="FinishHandoff" Before="CleanupClearway" Condition="UPGRADINGPRODUCTCODE" />
       <!-- The helper owns directory lifetime, including empty protected roots. -->
       <RemoveFolders Condition="0" />
       <Custom Action="BeginTransaction" Before="InstallInitialize" />
-      <Custom Action="UndoMeridian" Sequence="1550" Condition="NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="EnrollMeridian" Sequence="1551" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE" />
-      <Custom Action="MaintainMeridian" Sequence="1552" Condition='(Installed OR WIX_UPGRADE_DETECTED) AND NOT (REMOVE = "ALL")' />
-      <Custom Action="RemoveMeridian" Sequence="1553" Condition='Installed AND REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT (MERIDIAN_PURGE = "1")' />
-      <Custom Action="PurgeMeridian" Sequence="1554" Condition='Installed AND REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE AND MERIDIAN_PURGE = "1"' />
-      <Custom Action="PublishMeridian" After="InstallServices" Condition='NOT (REMOVE = "ALL")' />
-      <Custom Action="CheckMeridian" After="StartServices" Condition='NOT (REMOVE = "ALL")' />
-      <Custom Action="CommitMeridian" Before="InstallFinalize" Condition='NOT (REMOVE = "ALL")' />
-      <Custom Action="CleanupMeridian" Before="CommitMeridian" Condition='Installed AND REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="UndoClearway" Sequence="1550" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="EnrollClearway" Sequence="1551" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE" />
+      <Custom Action="MaintainClearway" Sequence="1552" Condition='(Installed OR WIX_UPGRADE_DETECTED) AND NOT (REMOVE = "ALL")' />
+      <Custom Action="RemoveClearway" Sequence="1553" Condition='Installed AND REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT (CLEARWAY_PURGE = "1")' />
+      <Custom Action="PurgeClearway" Sequence="1554" Condition='Installed AND REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE AND CLEARWAY_PURGE = "1"' />
+      <Custom Action="PublishClearway" After="InstallServices" Condition='NOT (REMOVE = "ALL")' />
+      <Custom Action="CheckClearway" After="StartServices" Condition='NOT (REMOVE = "ALL")' />
+      <Custom Action="CommitClearway" Before="InstallFinalize" Condition='NOT (REMOVE = "ALL")' />
+      <Custom Action="CleanupClearway" Before="CommitClearway" Condition='Installed AND REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE' />
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

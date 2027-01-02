@@ -1,9 +1,9 @@
 <Project Sdk="WixToolset.Sdk/7.0.1">
   <PropertyGroup>
     <OutputType>Bundle</OutputType>
-    <OutputName>Meridian-$(MeridianVersion)-win-x64-Setup</OutputName>
+    <OutputName>Clearway-$(ClearwayVersion)-win-x64-Setup</OutputName>
     <OutputPath>$(MSBuildThisFileDirectory)..\..\target\installer\release\</OutputPath>
-    <DefineConstants>Version=$(MeridianVersion);Release=$(OutputPath);Stage=$(MSBuildThisFileDirectory)..\..\target\installer\stage</DefineConstants>
+    <DefineConstants>Version=$(ClearwayVersion);Release=$(OutputPath);Stage=$(MSBuildThisFileDirectory)..\..\target\installer\stage</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Remove="zh-CN.wxl" />

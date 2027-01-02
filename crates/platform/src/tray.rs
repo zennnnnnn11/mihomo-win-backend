@@ -185,14 +185,14 @@ impl Tray {
             changed,
             stop: AtomicBool::new(false),
             state: Mutex::new(Summary {
-                tooltip: "Meridian · 正在连接".into(),
+                tooltip: "Clearway · 正在连接".into(),
                 ..Default::default()
             }),
         });
         let owner = shared.clone();
         let (send, receive) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
-            .name("meridian-tray".into())
+            .name("clearway-tray".into())
             .spawn(move || {
                 let result = run(&activation, &owner, &actions, &send);
                 if let Err(error) = result {
@@ -367,12 +367,12 @@ mod tests {
     #[ignore = "native notification area, VM only with MIHOMO_VM_OS_TESTS=1"]
     fn native_tray_activation_and_cleanup() {
         assert_eq!(std::env::var("MIHOMO_VM_OS_TESTS").as_deref(), Ok("1"));
-        let name = format!("Meridian.VM.{}", std::process::id());
+        let name = format!("Clearway.VM.{}", std::process::id());
         let primary = Arc::new(Activation::claim(&name, false).unwrap().unwrap());
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let tray = Tray::start(primary, sender).unwrap();
         tray.updater().update(Summary {
-            tooltip: "Meridian · VM".into(),
+            tooltip: "Clearway · VM".into(),
             ..Default::default()
         });
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,7 +1,7 @@
 use crate::{
     bridge::{Command, Edit, bypass},
     model::Form,
-    shell::Meridian,
+    shell::Clearway,
     text_field::TextField,
 };
 use gpui::{App, AppContext, Context, Entity, Window};
@@ -36,7 +36,7 @@ pub(crate) struct Fields {
     pub(crate) search: Entity<TextField>,
 }
 impl Fields {
-    fn proxy_filter(w: &mut Window, cx: &mut Context<Meridian>) -> Entity<TextField> {
+    fn proxy_filter(w: &mut Window, cx: &mut Context<Clearway>) -> Entity<TextField> {
         let filter = cx.new(|cx| TextField::new("搜索线路或协议", w, cx));
         cx.observe(&filter, |view, e, cx| {
             let text = e.read(cx).text();
@@ -52,7 +52,7 @@ impl Fields {
 
     fn editors(
         w: &mut Window,
-        cx: &mut Context<Meridian>,
+        cx: &mut Context<Clearway>,
     ) -> (Entity<TextField>, Entity<TextField>) {
         let yaml = cx.new(|cx| TextField::yaml(w, cx));
         let profile_yaml = cx.new(|cx| TextField::profile_yaml(w, cx));
@@ -68,7 +68,7 @@ impl Fields {
         (yaml, profile_yaml)
     }
 
-    pub(crate) fn new(w: &mut Window, cx: &mut Context<Meridian>) -> Self {
+    pub(crate) fn new(w: &mut Window, cx: &mut Context<Clearway>) -> Self {
         let rules = cx.new(|cx| TextField::new("搜索规则、策略或序号", w, cx));
         let connections = cx.new(|cx| TextField::new("搜索主机、进程或线路", w, cx));
         let logs = cx.new(|cx| TextField::new("搜索日志", w, cx));
@@ -177,7 +177,7 @@ impl Fields {
             field.update(cx, |f, cx| f.reset(String::new(), cx));
         }
     }
-    fn domain(w: &mut Window, cx: &mut Context<Meridian>) -> Entity<TextField> {
+    fn domain(w: &mut Window, cx: &mut Context<Clearway>) -> Entity<TextField> {
         let domain = cx.new(|cx| TextField::new("输入域名 · example.org", w, cx));
         cx.observe(&domain, |view, field, cx| {
             if let crate::model::Overlay::Dns(lookup) = &mut view.model.overlay {

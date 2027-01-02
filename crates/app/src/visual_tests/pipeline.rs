@@ -18,7 +18,7 @@ mod picker;
 mod targets;
 
 type Check = Result<(), Box<dyn std::error::Error>>;
-type Handle = WindowHandle<Meridian>;
+type Handle = WindowHandle<Clearway>;
 type Feed = tokio::sync::mpsc::UnboundedReceiver<Event>;
 
 pub(super) async fn review_scope(h: Handle, cx: &mut AsyncApp) -> Check {

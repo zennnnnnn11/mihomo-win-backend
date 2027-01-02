@@ -22,12 +22,12 @@ fn brand(ui: &Ui<'_, '_>) -> Div {
         .flex_none()
         .gap(px(4.))
         .child(
-            ui.button("brand", "Meridian", Action::Pulse)
+            ui.button("brand", "Clearway", Action::Pulse)
                 .size(px(36.))
                 .child(ui.model.mark.logo(hover)),
         )
         .child(
-            body_strong("Meridian")
+            body_strong("Clearway")
                 .flex_1()
                 .window_control_area(WindowControlArea::Drag),
         )

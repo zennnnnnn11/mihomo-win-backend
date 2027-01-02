@@ -1,32 +1,32 @@
 <WixLocalization Culture="zh-CN" Language="2052" xmlns="http://wixtoolset.org/schemas/v4/wxl">
-  <String Id="Caption" Value="Meridian 安装程序" />
+  <String Id="Caption" Value="Clearway 安装程序" />
   <String Id="Version" Value="版本 [WixBundleVersion]" />
   <String Id="Loading" Value="正在检查已安装的版本…" />
   <String Id="Help" Value="命令行选项" />
   <String Id="Options" Value="/install　安装或升级&#10;/repair　修复安装&#10;/uninstall　卸载&#10;/quiet　静默运行，默认保留个人配置" />
-  <String Id="Welcome" Value="安装 Meridian" />
+  <String Id="Welcome" Value="安装 Clearway" />
   <String Id="InstallDetail" Value="将为当前用户配置桌面客户端，并安装系统服务与离线数据库。" />
-  <String Id="UpgradeTitle" Value="升级到 Meridian [WixBundleVersion]" />
-  <String Id="UpgradeDetail" Value="升级将关闭正在运行的 Meridian，保留你的配置、订阅与偏好设置。" />
+  <String Id="UpgradeTitle" Value="升级到 Clearway [WixBundleVersion]" />
+  <String Id="UpgradeDetail" Value="升级将关闭正在运行的 Clearway，保留你的配置、订阅与偏好设置。" />
   <String Id="Location" Value="　安装位置　　 [ProgramFiles64Folder]Mihomo" />
   <String Id="User" Value="　当前用户　　 [LogonUser]" />
   <String Id="Desktop" Value="在桌面创建快捷方式" />
   <String Id="Notices" Value="&lt;a href=&quot;#&quot;&gt;第三方软件声明&lt;/a&gt;" />
   <String Id="Install" Value="开始安装" />
   <String Id="Upgrade" Value="立即升级" />
-  <String Id="Maintenance" Value="修复或卸载 Meridian" />
-  <String Id="RepairDetail" Value="修复会重新安装程序文件与系统服务，保留所有个人设置。&#10;卸载会移除程序和服务。两项操作都会先关闭 Meridian。" />
+  <String Id="Maintenance" Value="修复或卸载 Clearway" />
+  <String Id="RepairDetail" Value="修复会重新安装程序文件与系统服务，保留所有个人设置。&#10;卸载会移除程序和服务。两项操作都会先关闭 Clearway。" />
   <String Id="Keep" Value="保留我的配置与偏好设置" />
-  <String Id="RemoveDetail" Value="仅在卸载时生效。取消勾选后，将永久删除 Meridian 管理的配置、订阅和偏好设置。其他文件会保留。" />
+  <String Id="RemoveDetail" Value="仅在卸载时生效。取消勾选后，将永久删除 Clearway 管理的配置、订阅和偏好设置。其他文件会保留。" />
   <String Id="Remove" Value="卸载" />
   <String Id="Repair" Value="修复安装" />
   <String Id="Progress" Value="正在应用更改…" />
   <String Id="Cancel" Value="取消" />
   <String Id="Success" Value="安装完成" />
-  <String Id="Removed" Value="已卸载 Meridian" />
-  <String Id="Repaired" Value="已修复 Meridian" />
-  <String Id="Upgraded" Value="已升级到 Meridian [WixBundleVersion]" />
-  <String Id="Launch" Value="启动 Meridian" />
+  <String Id="Removed" Value="已卸载 Clearway" />
+  <String Id="Repaired" Value="已修复 Clearway" />
+  <String Id="Upgraded" Value="已升级到 Clearway [WixBundleVersion]" />
+  <String Id="Launch" Value="启动 Clearway" />
   <String Id="RestartDetail" Value="请重新启动 Windows 以完成更改。" />
   <String Id="Restart" Value="立即重启" />
   <String Id="Close" Value="关闭" />

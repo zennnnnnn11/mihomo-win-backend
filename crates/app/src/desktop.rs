@@ -6,7 +6,7 @@ use crate::{
     bridge::{Appearance, Command, Connection, Edit, Event, Snapshot, exit},
     model::{Action, AppModel, ExitCheck, Page},
     motion::Frame,
-    shell::Meridian,
+    shell::Clearway,
     window_options,
 };
 use gpui::{
@@ -55,8 +55,8 @@ impl Resume {
 pub(crate) fn summary(snapshot: &Snapshot) -> Summary {
     let title = snapshot.state.title();
     let mut tooltip = match snapshot.endpoint() {
-        Some(address) => format!("Meridian · {title} ({address})"),
-        None => format!("Meridian · {title}"),
+        Some(address) => format!("Clearway · {title} ({address})"),
+        None => format!("Clearway · {title}"),
     };
     if let Some(applied) = snapshot.applied {
         tooltip.push_str(" · ");
@@ -115,7 +115,7 @@ pub(crate) struct Desktop {
     connection: Connection,
     pub(crate) resume: Resume,
     snapshot: Option<Snapshot>,
-    window: Option<WindowHandle<Meridian>>,
+    window: Option<WindowHandle<Clearway>>,
     updater: Option<Updater>,
     closed: mpsc::UnboundedReceiver<()>,
     preview: bool,
@@ -162,7 +162,7 @@ impl Desktop {
         &mut self,
         cx: &mut AsyncApp,
         hidden: bool,
-    ) -> Result<WindowHandle<Meridian>, String> {
+    ) -> Result<WindowHandle<Clearway>, String> {
         if let Some(handle) = self.window {
             if !hidden {
                 let _ = handle.update(cx, |_, window, _| {
@@ -194,7 +194,7 @@ impl Desktop {
         let handle = cx
             .update(|cx| {
                 cx.open_window(options, move |window, cx| {
-                    cx.new(|cx| Meridian::new(client, metrics, resume, preview, window, cx))
+                    cx.new(|cx| Clearway::new(client, metrics, resume, preview, window, cx))
                 })
             })
             .await
@@ -415,7 +415,7 @@ impl Desktop {
                         resident = false;
                         if action.is_none() { self.updater = None; }
                         self.show(cx, false).await?;
-                        self.receive(Event::Warning("托盘不可用，关闭窗口将退出 Meridian"), cx);
+                        self.receive(Event::Warning("托盘不可用，关闭窗口将退出 Clearway"), cx);
                     }
                     Some(TrayAction::Show) => { self.show(cx, false).await?; }
                     Some(_) if !self.connection.client.accepts_commands() => {}
@@ -472,7 +472,7 @@ pub(crate) fn launch(
     cx.spawn(async move |cx| {
         if let Err(error) = desktop.run(actions, silent, cx).await {
             failed.set(true);
-            eprintln!("Meridian: {error}");
+            eprintln!("Clearway: {error}");
         }
         drop(emergency);
         desktop.connection.client.close();
@@ -517,14 +517,14 @@ mod tests {
     fn tray_edits_preferences_and_reports_confirmed_runtime() {
         use mihomo_backend::lifecycle::{AppliedConfig, LiveRuntime};
         let mut snapshot = Snapshot::empty(State::Stopped);
-        assert_eq!(summary(&snapshot).tooltip, "Meridian · 内核已停止");
+        assert_eq!(summary(&snapshot).tooltip, "Clearway · 内核已停止");
         snapshot.state = State::Running;
         snapshot.port = Some(7890);
         snapshot.settings.runtime.tun.enable = true;
         snapshot.settings.runtime.mode = RoutingMode::Global;
         snapshot.settings.system_proxy_enabled = true;
         let projected = summary(&snapshot);
-        assert_eq!(projected.tooltip, "Meridian · 已连接 (127.0.0.1:7890)");
+        assert_eq!(projected.tooltip, "Clearway · 已连接 (127.0.0.1:7890)");
         assert!(!projected.proxy && projected.tun.checked);
         assert!(!projected.tun.pending);
         assert_eq!(projected.mode, RoutingMode::Global);

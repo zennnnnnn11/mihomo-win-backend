@@ -1,5 +1,5 @@
 //! Test focus and visibility in memory. Render preview frames only on a hidden D3D target.
-//! Set `MERIDIAN_FRAME_DIR` to an output directory to retain PNGs for review.
+//! Set `CLEARWAY_FRAME_DIR` to an output directory to retain PNGs for review.
 mod activity;
 mod drawers;
 mod feedback;
@@ -20,7 +20,7 @@ use crate::{
     BackendBridge,
     desktop::Desktop,
     model::{Action, Page, Setting},
-    shell::Meridian,
+    shell::Clearway,
     workspace::{ImportSource, Strip, Task},
 };
 use drawers::{review_assets, review_profiles, search_input};
@@ -50,7 +50,7 @@ fn visible_unfocused_window_keeps_telemetry() -> Result<(), Box<dyn std::error::
     let desktop = app.update(|cx| Desktop::new(cx, connection, None, true));
     let resume = desktop.resume.clone();
     let handle = app
-        .add_window(|window, cx| Meridian::new(client.clone(), metrics, resume, true, window, cx));
+        .add_window(|window, cx| Clearway::new(client.clone(), metrics, resume, true, window, cx));
     let mut cx = VisualTestContext::from_window(handle.into(), &app);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -114,7 +114,7 @@ fn check_import_sources(
 }
 
 fn check_import_drafts(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
     handle.update(cx, |view, w, cx| {
@@ -174,7 +174,7 @@ fn check_import_drafts(
 }
 
 fn submit_paste(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::bridge::Event>,
     text: &str,
@@ -203,7 +203,7 @@ fn submit_paste(
 }
 
 fn check_profile_edits(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
     local: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -262,7 +262,7 @@ fn import_drawer_isolates_share_links() -> Result<(), Box<dyn std::error::Error>
     let mut app = gpui::TestAppContext::single();
     // Render the keyboard and accessibility trees on GPUI's in-memory platform.
     let handle = app.open_window(size(px(760.), px(550.)), |w, cx| {
-        Meridian::new(
+        Clearway::new(
             connection.client,
             connection.metrics,
             Resume::default(),
@@ -357,7 +357,7 @@ fn import_drawer_isolates_share_links() -> Result<(), Box<dyn std::error::Error>
 }
 
 fn check_edit_dismissal(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut VisualTestContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::bridge::{CommandError, Event};
@@ -439,7 +439,7 @@ fn remote_edit_replaces_only_the_url_and_clears_secret_drafts()
     let mut app = gpui::TestAppContext::single();
     app.update(crate::keyboard);
     let handle = app.open_window(size(px(760.), px(550.)), |w, cx| {
-        Meridian::new(
+        Clearway::new(
             connection.client,
             connection.metrics,
             Resume::default(),
@@ -543,7 +543,7 @@ fn click(window: &mut Window, cx: &mut App, x: f32, y: f32) {
 }
 
 async fn review(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     compact: bool,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -635,7 +635,7 @@ async fn review(
 const EXIT_IPV6: &str = "2001:db8:abcd:ffff:1234:5678:90ab:cdef";
 
 async fn review_exit(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::model::Exit;
@@ -665,7 +665,7 @@ async fn review_exit(
 }
 
 fn review_sync(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     page: Page,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -714,7 +714,7 @@ fn review_sync(
     Ok(())
 }
 async fn review_preferences(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     compact: bool,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -788,7 +788,7 @@ async fn review_preferences(
     Ok(())
 }
 fn review_wheel(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     page: Page,
     compact: bool,
     cx: &mut AsyncApp,
@@ -832,7 +832,7 @@ fn review_wheel(
     Ok(())
 }
 
-fn seed(view: &mut Meridian, page: Page) {
+fn seed(view: &mut Clearway, page: Page) {
     view.model.notice = None;
     if page == Page::Activity {
         view.model.samples(crate::bridge::Metrics::fixture(
@@ -853,7 +853,7 @@ fn seed(view: &mut Meridian, page: Page) {
     }
 }
 fn review_rules(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     handle.update(cx, |view, window, cx| {
@@ -873,7 +873,7 @@ fn review_rules(
     Ok(())
 }
 fn review_activity(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::bridge::{Metrics, Stream};
@@ -918,7 +918,7 @@ fn review_activity(
     Ok(())
 }
 fn capture(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     page: &str,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -938,7 +938,7 @@ fn capture(
 }
 
 fn capture_frame(
-    handle: WindowHandle<Meridian>,
+    handle: WindowHandle<Clearway>,
     page: &str,
     cx: &mut AsyncApp,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1012,7 +1012,7 @@ fn capture_frame(
         }),
         "{page} missing foreground"
     );
-    if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
+    if let Some(dir) = std::env::var_os("CLEARWAY_FRAME_DIR") {
         let width = image.width();
         image.save(PathBuf::from(dir).join(format!("{page}-{width}.png")))?;
     }
@@ -1022,7 +1022,7 @@ fn capture_frame(
 async fn cycle(
     desktop: &mut Desktop,
     cx: &mut AsyncApp,
-) -> Result<WindowHandle<Meridian>, Box<dyn std::error::Error>> {
+) -> Result<WindowHandle<Clearway>, Box<dyn std::error::Error>> {
     let mut reference = None;
     for pass in 0..3 {
         let handle = desktop.show(cx, true).await?;
@@ -1060,7 +1060,7 @@ async fn cycle(
 
 #[test]
 fn preview_frames() {
-    if let Some(dir) = std::env::var_os("MERIDIAN_FRAME_DIR") {
+    if let Some(dir) = std::env::var_os("CLEARWAY_FRAME_DIR") {
         std::fs::create_dir_all(dir).unwrap();
     }
     let complete = Rc::new(Cell::new(false));

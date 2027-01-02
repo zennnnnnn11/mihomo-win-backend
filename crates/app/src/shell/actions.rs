@@ -1,4 +1,4 @@
-use super::Meridian;
+use super::Clearway;
 use crate::{
     bridge::{
         Command,
@@ -64,7 +64,7 @@ fn subscription_patch(
     Ok(changed.then_some(patch))
 }
 
-impl Meridian {
+impl Clearway {
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.model.drawer() {
             self.model.reset_overlay();
@@ -432,7 +432,7 @@ impl Meridian {
         }
     }
 }
-impl Meridian {
+impl Clearway {
     pub(super) fn monitor(
         &mut self,
         control: crate::monitor::Control,

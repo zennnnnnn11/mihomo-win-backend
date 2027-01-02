@@ -10,7 +10,7 @@ use windows::Win32::{
     },
 };
 
-// Flatten the Rule pose once per icon, in the same 48-unit space as Meridian.svg.
+// Flatten the Rule pose once per icon, in the same 48-unit space as Clearway.svg.
 // The tray thread has no GPUI window or graphics session.
 type Point = (f32, f32);
 

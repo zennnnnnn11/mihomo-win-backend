@@ -1,4 +1,4 @@
-Meridian for Windows
+Clearway for Windows
 
 Mihomo v1.19.36 (MetaCubeX and contributors)
 Distributed as a separate, unmodified executable under GNU GPL version 3.

@@ -2,10 +2,10 @@
   <Fragment>
     <Component Id="Service" Directory="AppDir">
       <File Source="$(Stage)\mihomo-service.exe" KeyPath="yes" />
-      <ServiceInstall Id="InstallMeridian" Name="MihomoWinService" DisplayName="Meridian Service"
+      <ServiceInstall Id="InstallClearway" Name="MihomoWinService" DisplayName="Clearway Service"
                       Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
                       Account="LocalSystem" Arguments='run-service --policy "[DataDir]private\policy.json"' />
-      <ServiceControl Id="ControlMeridian" Name="MihomoWinService" Start="install"
+      <ServiceControl Id="ControlClearway" Name="MihomoWinService" Start="install"
                       Stop="both" Remove="uninstall" Wait="yes" />
     </Component>
   </Fragment>

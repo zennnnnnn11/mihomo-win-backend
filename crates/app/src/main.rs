@@ -1,4 +1,4 @@
-//! Meridian desktop shell. No service or system proxy access in preview mode.
+//! Clearway desktop shell. No service or system proxy access in preview mode.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -84,9 +84,9 @@ fn window_options(cx: &App, preview: bool) -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(
                 if preview {
-                    "Meridian · 预览"
+                    "Clearway · 预览"
                 } else {
-                    "Meridian"
+                    "Clearway"
                 }
                 .into(),
             ),

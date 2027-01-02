@@ -1,14 +1,14 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Meridian" Manufacturer="Meridian" Version="$(Version)"
+  <Package Name="Clearway" Manufacturer="Clearway" Version="$(Version)"
            UpgradeCode="4C679871-3169-492A-B96A-256BB9762380"
            Language="2052" Codepage="936" Scope="perMachine" InstallerVersion="500">
-    <SummaryInformation Description="Meridian" />
-    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装更新版本的 Meridian。" />
+    <SummaryInformation Description="Clearway" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装更新版本的 Clearway。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-    <Launch Condition="Installed OR (VersionNT64 AND MsiNTProductType = 1)" Message="Meridian 需要 64 位 Windows 桌面系统。" />
+    <Launch Condition="Installed OR (VersionNT64 AND MsiNTProductType = 1)" Message="Clearway 需要 64 位 Windows 桌面系统。" />
     <Launch Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK" Message="请启用 Windows Installer 回滚功能。" />
-    <Icon Id="Meridian.ico" SourceFile="$(Stage)\Meridian.ico" />
-    <Property Id="ARPPRODUCTICON" Value="Meridian.ico" />
+    <Icon Id="Clearway.ico" SourceFile="$(Stage)\Clearway.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Clearway.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
     <SetProperty Id="REINSTALLMODE" Value="amus" Before="CostInitialize" Sequence="execute" Condition="Installed AND REINSTALL" />
@@ -25,7 +25,7 @@
         </Directory>
       </Directory>
     </StandardDirectory>
-    <Feature Id="Meridian" Title="Meridian" Level="1" AllowAbsent="no">
+    <Feature Id="Clearway" Title="Clearway" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="Payload" />
       <ComponentRef Id="Service" />
       <ComponentGroupRef Id="Shortcuts" />

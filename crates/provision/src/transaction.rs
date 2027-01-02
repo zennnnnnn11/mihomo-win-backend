@@ -57,7 +57,7 @@ impl ArtifactLock {
 
     fn installation(&self, owner_sid: String) -> Installation {
         Installation {
-            product: "Meridian/v1".into(),
+            product: "Clearway/v1".into(),
             owner_sid,
             core: self.core.sha256,
             country: self.country.sha256,

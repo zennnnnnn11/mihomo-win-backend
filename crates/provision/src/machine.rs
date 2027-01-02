@@ -37,7 +37,7 @@ impl Backup {
     pub(super) fn validate(&self) -> Result<Installation> {
         let installed: Installation = serde_json::from_str(&self.installation)?;
         validate_user_sid(&installed.owner_sid)?;
-        if installed.product != "Meridian/v1" {
+        if installed.product != "Clearway/v1" {
             return Err("unrecognized installation".into());
         }
         // Policy is rollback data. Only the protected installation record

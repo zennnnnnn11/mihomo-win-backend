@@ -149,11 +149,11 @@ fn check_runtime(model: &mut AppModel, live: Option<(RoutingMode, bool)>) {
     };
     let title = s.state.title();
     let tooltip = match live {
-        None => format!("Meridian · {title}{suffix}"),
+        None => format!("Clearway · {title}{suffix}"),
         Some((mode, on)) => {
             let mode = route(mode).0;
             let tun = if on { "开启" } else { "关闭" };
-            format!("Meridian · {title} (127.0.0.1:7890) · {mode}模式 · TUN 已{tun}{suffix}")
+            format!("Clearway · {title} (127.0.0.1:7890) · {mode}模式 · TUN 已{tun}{suffix}")
         }
     };
     assert_eq!(tray.tooltip, tooltip);

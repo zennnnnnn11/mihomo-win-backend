@@ -114,7 +114,7 @@ fn ownership_survives_policy_drift_but_rejects_foreign_installations() -> Result
     old.pin = Some("bogus".into());
     assert!(old.validate().is_err());
     old.pin = None;
-    old.installation = old.installation.replace("Meridian/v1", "foreign");
+    old.installation = old.installation.replace("Clearway/v1", "foreign");
     assert!(old.validate().is_err());
     old.installation = String::new();
     assert!(old.validate().is_err());
@@ -280,7 +280,7 @@ fn only_verified_cleaning_can_cross_transactions() -> Result<()> {
     assert!(recover(&journal).is_err());
     journal.owner = SID.into();
     journal.previous.as_mut().unwrap().installation =
-        backup()?.installation.replace("Meridian/v1", "other");
+        backup()?.installation.replace("Clearway/v1", "other");
     assert!(recover(&journal).is_err());
     journal.previous = None;
     journal.running = false;

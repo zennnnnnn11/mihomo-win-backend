@@ -9,7 +9,7 @@ use windows::{
 };
 
 // SAFETY: Unique export in the packaging DLL, matching MSI's UINT __stdcall ABI.
-#[unsafe(export_name = "MeridianTransaction")]
+#[unsafe(export_name = "ClearwayTransaction")]
 extern "system" fn transaction(session: MSIHANDLE) -> u32 {
     const FAILURE: u32 = 1603;
     match std::panic::catch_unwind(|| {
@@ -22,7 +22,7 @@ extern "system" fn transaction(session: MSIHANDLE) -> u32 {
         };
         // SAFETY: MSI lends its active session for this call. Both strings are
         // terminated and remain live until the property value has been copied.
-        unsafe { MsiSetPropertyW(session, w!("MeridianTransaction"), PCWSTR(value.as_ptr())) }
+        unsafe { MsiSetPropertyW(session, w!("ClearwayTransaction"), PCWSTR(value.as_ptr())) }
     }) {
         Ok(status) => status,
         Err(payload) => {

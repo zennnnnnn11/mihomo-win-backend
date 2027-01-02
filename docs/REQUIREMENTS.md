@@ -1,4 +1,4 @@
-# Meridian architectural contract
+# Clearway architectural contract
 
 This contract covers the Windows 11 desktop client, CLI and backend for mihomo v1.19.36. The first backend milestone accepted only local YAML. The current workspace also owns the GPUI interface, remote subscriptions, share-link conversion and scheduled refresh. See the [workspace and build instructions](../README.md) and [implementation boundaries](ARCHITECTURE.md#dependency-graph).
 
@@ -6,7 +6,7 @@ This contract covers the Windows 11 desktop client, CLI and backend for mihomo v
 
 | Owner | Required behavior |
 | --- | --- |
-| Meridian (`mihomo-app`) | Run as the enrolled user. Keep blocking work off GPUI, serialize mutations and display confirmed state. Support isolated preview, silent sign-in, single-instance activation and close to tray. |
+| Clearway (`mihomo-app`) | Run as the enrolled user. Keep blocking work off GPUI, serialize mutations and display confirmed state. Support isolated preview, silent sign-in, single-instance activation and close to tray. |
 | `mihomo-ctl` | Expose the shared backend through typed commands, JSON output and bounded stream samples. Return a failing exit code for failed operations, including partial batch failure. |
 | `mihomo-backend` | Own user settings, profile storage, subscription credentials, controller requests through the service, monitoring, WinINet recovery and per-user autostart. Resolve portable `data` or Known Folder LocalAppData independently of protected service paths. |
 | `mihomo-service` | Run under SCM as `LocalSystem`. Authorize operations, supervise the pinned core, broker the private controller and own privileged Windows changes and verified updates. |
@@ -34,7 +34,7 @@ This contract covers the Windows 11 desktop client, CLI and backend for mihomo v
 - Keep subscription transport and parsing in the user session. Bound redirects, wire bodies and decoded content. Mask URLs in summaries and keep credentials out of diagnostics. Convert proxy fragments and share links into runnable profiles without requiring a GeoIP database.
 - Commit profiles and subscription metadata with recoverable writes. Reject stale refresh results. Keep the last good profile after fetch failure and report a saved profile separately from a failed reload.
 - Limit a batch to three downloads in flight, then commit results in configuration name order. Recheck eligibility when starting each automatic request and revalidate the source before publishing. A successful same-name local replacement detaches the old subscription.
-- Use one scheduler per monitored session. Meridian owns the earliest due deadline, including while suspended in the tray. An empty schedule needs no subscription timer.
+- Use one scheduler per monitored session. Clearway owns the earliest due deadline, including while suspended in the tray. An empty schedule needs no subscription timer.
 
 ## Desktop behavior
 

@@ -1,6 +1,6 @@
 //! Window-owned drafts, cancellable reads and short-lived compiler diagnostics.
 //! Only serial mutations go through the ordinary pending/Done path.
-use super::{Action, Command, Meridian, Page};
+use super::{Action, Clearway, Command, Page};
 use crate::{
     bridge::{
         CommandError, CommandResult, EditorData, Inspection, Snapshot,
@@ -101,7 +101,7 @@ impl Pipeline {
     }
 }
 
-impl Meridian {
+impl Clearway {
     pub(crate) fn yaml_changed(&mut self, cx: &mut Context<Self>) {
         let local = self.fields.profile_yaml.read(cx);
         let revisions = [self.fields.yaml.read(cx).revision(), local.revision()];
