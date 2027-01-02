@@ -881,3 +881,286 @@ proxies:
     assert_eq!(proxies, vec!["节点选择-1", "自动测速-1"]);
     Ok(())
 }
+
+#[test]
+fn controller_credentials_and_mixed_port_boundaries() -> Result<()> {
+    let pipe = ControllerInjection::named_pipe()?;
+    assert!(pipe.pipe_name().is_some());
+    assert!(pipe.http_credentials().is_none());
+
+    let port = std::num::NonZeroU16::new(9090).ok_or(ConfigError::Policy("port"))?;
+    let http = ControllerInjection::loopback(port)?;
+    assert!(http.pipe_name().is_none());
+    let (actual_port, secret) = http
+        .http_credentials()
+        .ok_or(ConfigError::Policy("credentials"))?;
+    assert_eq!(actual_port, port);
+    assert_eq!(secret.len(), 64);
+    assert!(secret.bytes().all(|b| b.is_ascii_hexdigit()));
+    let staged = compile_for_service(b"dns: {nameserver: [1.1.1.1]}", &http, Policy::default())?;
+    let map = yaml::parse(staged.as_bytes())?;
+    assert_eq!(map["external-controller"], "127.0.0.1:9090");
+    assert_eq!(map["secret"], secret);
+
+    assert_eq!(compiler::mixed_port("mixed-port: 7890")?.get(), 7890);
+    for invalid in [
+        "{}",
+        "mixed-port: 0",
+        "mixed-port: 70000",
+        "mixed-port: '7890'",
+    ] {
+        assert!(matches!(
+            compiler::mixed_port(invalid),
+            Err(ConfigError::Policy("mixed-port"))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_enforces_path_length_nested_arrays_scopes_urls_and_hosts() {
+    let allow_files = Policy {
+        allow_file_providers: true,
+    };
+    let make_path = |total: usize| format!("providers/{}.yaml", "a".repeat(total - 15));
+    let provider_at = |len: usize| {
+        format!(
+            "dns: {{nameserver: [1.1.1.1]}}\nproxy-providers: {{p: {{type: file, path: '{}'}}}}",
+            make_path(len)
+        )
+    };
+    assert!(
+        compile_with_policy(provider_at(200).as_bytes(), &settings(), None, allow_files).is_ok()
+    );
+    for len in [201, 202] {
+        assert!(matches!(
+            compile_with_policy(provider_at(len).as_bytes(), &settings(), None, allow_files),
+            Err(ConfigError::Policy("provider.path"))
+        ));
+    }
+
+    let array_ref = br"
+proxies:
+  - name: n
+    type: socks5
+    server: 192.0.2.1
+    port: 1080
+    nested:
+      - ca-file: /etc/ssl/cert.pem
+";
+    assert!(matches!(
+        compile(array_ref, &settings(), None),
+        Err(ConfigError::Policy("local file reference"))
+    ));
+
+    let inline_rules = br"
+rule-providers:
+  r:
+    type: inline
+    behavior: domain
+    payload: ['+.example.com']
+";
+    assert!(compile(inline_rules, &settings(), None).is_ok());
+
+    let smuggled_payload = br"
+proxy-groups:
+  - name: g
+    type: select
+    payload:
+      - {type: wireguard, private-key: secret}
+";
+    assert!(matches!(
+        compile(smuggled_payload, &settings(), None),
+        Err(ConfigError::Policy("private-key"))
+    ));
+
+    let bad_scheme = br"
+rule-providers:
+  r:
+    type: http
+    url: 'ftp://example.com/list.yaml'
+";
+    assert!(matches!(
+        compile(bad_scheme, &settings(), None),
+        Err(ConfigError::Policy("provider.url"))
+    ));
+
+    assert!(
+        compile(
+            b"dns: {nameserver: ['https://dns.google/dns-query']}",
+            &settings(),
+            None
+        )
+        .is_ok()
+    );
+    for bad_host in ["tls://1.2.3", "tls://12345"] {
+        let input = format!("dns: {{nameserver: ['{bad_host}']}}");
+        assert!(matches!(
+            compile(input.as_bytes(), &settings(), None),
+            Err(ConfigError::Policy("dns.nameserver"))
+        ));
+    }
+
+    for key in ["tls", "geox-url"] {
+        let input = format!("{key}: {{}}");
+        assert!(matches!(
+            compile(input.as_bytes(), &settings(), None),
+            Err(ConfigError::Policy("tls/geox-url"))
+        ));
+    }
+}
+
+#[test]
+fn diagnostics_enforces_path_limit_exact_rule_shadow_and_ntp_guard() {
+    // 5 nested segments of 700 bytes each (3,500) + leaf key (596) == exact 4,096
+    // (while product 3,500 * 596 >> 4,096 and each key stays under YAML's 1,024-char implicit limit).
+    let seg = "a".repeat(700);
+    let build = |leaf: &str, value: u8| {
+        format!(
+            "{seg}:\n  {seg}:\n    {seg}:\n      {seg}:\n        {seg}:\n          {leaf}: {value}\n"
+        )
+    };
+    let exact_key = "b".repeat(596);
+    let hints = override_diagnostics(
+        Some(&build(&exact_key, 1)),
+        Some(&build(&exact_key, 2)),
+        &settings(),
+    );
+    assert!(!hints.truncated);
+    assert_eq!(hints.shadows.len(), 1);
+
+    for over in [597, 598] {
+        let long_key = "b".repeat(over);
+        let hints = override_diagnostics(
+            Some(&build(&long_key, 1)),
+            Some(&build(&long_key, 2)),
+            &settings(),
+        );
+        assert!(hints.truncated);
+        assert_eq!(hints.shadows, []);
+    }
+
+    let hints = override_diagnostics(
+        Some("prepend-rules: ['DOMAIN,a.example,DIRECT']"),
+        Some("rules: ['MATCH,DIRECT']"),
+        &settings(),
+    );
+    assert_eq!(hints.shadows.len(), 1);
+    assert_eq!(hints.shadows[0].path, vec!["prepend-rules"]);
+
+    let hints = override_diagnostics(Some("ntp: {enable: true}"), None, &settings());
+    assert_eq!(hints.shadows, []);
+}
+
+#[test]
+fn store_enforces_bounded_reads_metadata_timestamps_errors_and_exact_index_limit()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let home = tempfile::tempdir()?;
+    let store = ProfileStore::open(home.path())?;
+    let name: ConfigName = "exact.yaml".parse()?;
+    let exact_raw = format!("{{}} #{}", "x".repeat(MAX_CONFIG_BYTES - 4));
+    assert_eq!(exact_raw.len(), MAX_CONFIG_BYTES);
+    let meta = store.import(&name, "Exact", exact_raw.as_bytes())?;
+    assert!(meta.modified_at_unix_ms > 1_000_000_000_000);
+    assert_eq!(store.metadata(&name)?, Some(meta.clone()));
+    assert_eq!(store.metadata(&"absent.yaml".parse()?)?, None);
+    assert_eq!(store.read_raw(&name)?.len(), MAX_CONFIG_BYTES);
+
+    let content_path = home
+        .path()
+        .join("profiles")
+        .join(format!("{}.yaml", meta.sha256));
+    for extra in [1, 2] {
+        let mut oversized = vec![b'x'; MAX_CONFIG_BYTES + extra];
+        oversized[0] = b'#';
+        fs::write(&content_path, &oversized)?;
+        assert!(matches!(store.read_raw(&name), Err(ConfigError::TooLarge)));
+    }
+
+    let cap_home = tempfile::tempdir()?;
+    let cap_store = ProfileStore::open(cap_home.path())?;
+    let cap_name: ConfigName = "cap.yaml".parse()?;
+    cap_store.import(&cap_name, "Cap", b"{}")?;
+    let index_path = cap_home.path().join("profiles/index.json");
+    let base_len = fs::read(&index_path)?.len();
+    let pad = MAX_CONFIG_BYTES - base_len;
+    cap_store.update_display_name(&cap_name, &format!("Cap{}", "a".repeat(pad)))?;
+    assert_eq!(fs::read(&index_path)?.len(), MAX_CONFIG_BYTES);
+    assert!(matches!(
+        cap_store.update_display_name(&cap_name, &format!("Cap{}", "a".repeat(pad + 1))),
+        Err(ConfigError::IndexCapacity)
+    ));
+
+    let bad_home = tempfile::tempdir()?;
+    fs::create_dir_all(bad_home.path().join("profiles/index.json"))?;
+    let bad_store = ProfileStore::open(bad_home.path())?;
+    assert!(matches!(bad_store.list(), Err(ConfigError::Io(_))));
+    Ok(())
+}
+
+#[test]
+fn yaml_enforces_exact_budgets_depths_anchored_keys_and_output_limits() -> Result<()> {
+    let exact_input = format!("{{}} #{}", "a".repeat(MAX_CONFIG_BYTES - 4));
+    assert_eq!(exact_input.len(), MAX_CONFIG_BYTES);
+    assert!(yaml::parse(exact_input.as_bytes()).is_ok());
+
+    // Exact Budget::node limit: key "a" (1) + value scalar (X) + anchor reserve (X)
+    // + key "b" (1) + alias reserve (X) == MAX_CONFIG_BYTES (8_388_608).
+    let x = (MAX_CONFIG_BYTES - 2) / 3;
+    assert_eq!(2 + 3 * x, MAX_CONFIG_BYTES);
+    let exact_nodes = format!("a: &s {}\nb: *s\n", "a".repeat(x));
+    assert!(yaml::parse(exact_nodes.as_bytes()).is_ok());
+    let over_nodes = format!("a: &s {}\nb: *s\n", "a".repeat(x + 1));
+    assert!(matches!(
+        yaml::parse(over_nodes.as_bytes()),
+        Err(ConfigError::TooLarge)
+    ));
+
+    let anchored_keys = b"a:\n  &k host: 1\nb:\n  *k : 2\n";
+    let map = yaml::parse(anchored_keys)?;
+    assert_eq!(map["a"]["host"], 1);
+    assert_eq!(map["b"]["host"], 2);
+
+    // Build a 2-level anchored object and reference it at exact DEPTH (32) vs DEPTH + 1 (33),
+    // both as a normal value and via YAML `<<` merge.
+    let nested_doc = |levels: usize, via_merge: bool| {
+        let mut s = String::from("anchor: &a\n  x:\n    y: 1\n");
+        for i in 0..levels {
+            let indent = "  ".repeat(i);
+            s.push_str(&indent);
+            s.push('k');
+            s.push_str(&i.to_string());
+            s.push_str(":\n");
+        }
+        let indent = "  ".repeat(levels);
+        s.push_str(&indent);
+        s.push_str(if via_merge { "<<: *a\n" } else { "m: *a\n" });
+        s
+    };
+    // Root is depth 1; `levels` keys put the final mapping at depth `levels + 1`,
+    // `m`/`<<` passes `depth + 1` = `levels + 2` into reserve_tree, and `y` is +2 deeper.
+    // So `levels = 28` => max depth 32 (ok), `levels = 29` => max depth 33 (Err).
+    assert!(yaml::parse(nested_doc(28, false).as_bytes()).is_ok());
+    assert!(matches!(
+        yaml::parse(nested_doc(29, false).as_bytes()),
+        Err(ConfigError::InvalidYaml)
+    ));
+    assert!(yaml::parse(nested_doc(28, true).as_bytes()).is_ok());
+    assert!(matches!(
+        yaml::parse(nested_doc(29, true).as_bytes()),
+        Err(ConfigError::InvalidYaml)
+    ));
+
+    let empty_out = yaml::emit(yaml::parse(b"a: ''")?)?;
+    let payload_len = MAX_CONFIG_BYTES - empty_out.len();
+    let mut exact_map = yaml::Mapping::new();
+    exact_map.insert("a".into(), json!("a".repeat(payload_len)));
+    let emitted = yaml::emit(exact_map)?;
+    assert_eq!(emitted.len(), MAX_CONFIG_BYTES);
+    for extra in [1, 2] {
+        let mut over_map = yaml::Mapping::new();
+        over_map.insert("a".into(), json!("a".repeat(payload_len + extra)));
+        assert!(matches!(yaml::emit(over_map), Err(ConfigError::TooLarge)));
+    }
+    Ok(())
+}

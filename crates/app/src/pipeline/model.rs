@@ -77,6 +77,40 @@ fn check(before: &Editor, input: &Input, after: &Editor, effect: &Effect) {
         Effect::Accept => assert!(accepted),
         Effect::Keep | Effect::Reset => {}
     }
+    if let Input::Select(name) = input
+        && !before.saving()
+        && !before.dirty
+    {
+        let should_read = before.target.as_ref() != Some(name) || before.load == Load::Failed;
+        assert_eq!(
+            matches!(effect, Effect::Read(t) if &t.name == name),
+            should_read
+        );
+        if !should_read {
+            assert_eq!(before, after);
+            assert_eq!(*effect, Effect::Keep);
+        }
+    }
+    if matches!(input, Input::Cancel) {
+        assert_eq!(*effect, Effect::Keep);
+        if before.saving() {
+            assert_eq!(before, after);
+        } else {
+            assert!(after.switch.is_none());
+        }
+    }
+    if matches!(input, Input::Changed) {
+        if before.saving() || before.target.is_none() {
+            assert_eq!(before, after);
+            assert_eq!(*effect, Effect::Keep);
+        } else if before.dirty {
+            assert_eq!(after.load, Load::Stale);
+            assert_eq!(*effect, Effect::Keep);
+        } else {
+            assert_eq!(after.load, Load::Loading);
+            assert!(matches!(effect, Effect::Read(t) if Some(&t.name) == before.target.as_ref()));
+        }
+    }
     if let Input::Loaded(t, _) | Input::Saved(t, _) = input
         && !before.matches(t)
     {
