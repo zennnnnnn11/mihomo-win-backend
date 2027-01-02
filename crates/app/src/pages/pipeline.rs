@@ -1,16 +1,18 @@
 //! A single scrolling document. Both editor entities stay alive, but only
 //! the expanded, interactive layer is ever mounted.
+pub(crate) mod connector;
 use crate::{
     bridge::{ConfigSync, State, catalog::Profile},
     components::{
         ActionButton as Button, Card, InfoBar, PageHeader, Ui, badge, column, divider, row,
     },
+    icons::{self, NodeIcon},
     model::{Action, Group, Page, route_label},
-    pipeline::{Control, Layer, Load},
+    pipeline::{Control, Layer, Load, ModeGate},
     surface,
-    typography::{body_strong, label, number},
+    typography::{body_strong, caption, label},
 };
-use gpui::{Div, div, prelude::*, px};
+use gpui::{Div, div, img, prelude::*, px};
 use mihomo_backend::ProfileMode;
 use mihomo_config::diagnostics::{Owner, Problem};
 
@@ -103,143 +105,209 @@ fn note(ui: &Ui<'_, '_>, text: impl Into<gpui::SharedString>) -> Div {
         .line_height(px(20.))
 }
 
-fn heading(ui: &Ui<'_, '_>, index: &'static str, title: &'static str) -> Div {
-    row()
-        .gap(px(12.))
-        .flex_none()
-        .child(
-            number(index, 12.)
-                .text_color(ui.colors.accent)
-                .font(crate::typography::semibold())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .rounded(px(surface::OVERLAY))
-                .bg(ui.colors.attention_bg),
-        )
-        .child(body_strong(title).text_size(px(16.)).line_height(px(24.)))
+const FLOW_DETAIL: &str = "从配置来源到最终输出，越靠下的设置优先级越高。";
+
+fn header(ui: &Ui<'_, '_>, gate: ModeGate) -> Div {
+    let dirty = gate.drafts.contains(&true);
+    let text = if dirty {
+        crate::pipeline::DIRTY_MODE
+    } else {
+        FLOW_DETAIL
+    };
+    PageHeader::with_actions(ui, Page::Pipeline, text, div())
+        .when(dirty && ui.short, |el| el.child(note(ui, text)))
 }
 
-fn stage(ui: &Ui<'_, '_>) -> Div {
-    Card::panel(ui)
-        .px(ui.fit(20., 16.))
-        .py(ui.fit(16., 12.))
-        .gap(px(12.))
-}
-
-fn connector(ui: &Ui<'_, '_>, text: &'static str) -> Div {
-    row()
-        .h(ui.fit(36., 32.))
-        .flex_none()
-        .pl(ui.fit(28., 24.))
-        .gap(px(12.))
-        .child(body_strong("↓").text_color(ui.colors.accent))
-        .child(crate::typography::caption(text).text_color(ui.colors.secondary))
-}
-
-fn branch(ui: &Ui<'_, '_>, mode: ProfileMode, selected: Option<&Profile>, small: bool) -> Div {
-    let active = selected.is_some_and(|p| p.mode == mode);
-    let (title, detail) = match mode {
-        ProfileMode::Preserve => ("保留原配置", "沿用来源的规则与策略组"),
-        ProfileMode::ExtractNodes => ("黄金配置 + 仅提取节点", "使用桌面规则与策略组"),
+fn source_card(
+    ui: &Ui<'_, '_>,
+    active: bool,
+    image: std::sync::Arc<gpui::Image>,
+    title: &'static str,
+    detail: String,
+    footer: Div,
+) -> Div {
+    let p = ui.colors;
+    let surface = if active {
+        surface::card(p)
+    } else {
+        surface::card(p)
+            .bg(p.card.opacity(0.35))
+            .border_color(p.stroke_elevated)
+            .border_dashed()
     };
     column()
         .relative()
         .flex_1()
         .min_w_0()
-        .p(px(12.))
-        .gap(px(4.))
-        .rounded(px(surface::OVERLAY))
-        .border_1()
-        .border_color(ui.colors.card_stroke)
-        .bg(ui.colors.control)
-        .when(active, |el| {
-            el.bg(ui.colors.attention_bg)
-                .child(surface::indicator(ui.colors, 28.))
-        })
+        .px(px(12.))
+        .py(ui.fit(12., 8.))
+        .child(surface)
+        .when(active, |el| el.child(surface::indicator(p, 24.)))
         .child(
             row()
+                .h(px(24.))
                 .gap(px(8.))
-                .justify_between()
-                .child(body_strong(title).when(active, |el| el.text_color(ui.colors.accent)))
-                .when(active && !small, |el| {
-                    el.child(badge(ui, "当前使用").text_color(ui.colors.accent))
-                }),
+                .child(img(image).size(px(24.)).flex_none())
+                .child(
+                    body_strong(title)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if active { p.primary } else { p.secondary }),
+                ),
         )
-        .child(note(
-            ui,
-            if small && active {
-                "当前使用"
-            } else {
-                detail
-            },
-        ))
+        .child(
+            label(detail)
+                .truncate()
+                .mt(ui.fit(4., 0.))
+                .text_size(ui.fit(14., 12.))
+                .line_height(ui.fit(20., 16.))
+                .text_color(p.secondary),
+        )
+        .child(footer.h(px(32.)).justify_between().gap(px(4.)))
 }
 
-fn source(ui: &Ui<'_, '_>, selected: Option<&Profile>, small: bool) -> Div {
-    let s = &ui.model.snapshot;
-    let quick = if s.library.is_empty() {
+#[derive(Clone, Copy)]
+struct BranchSpec {
+    mode: ProfileMode,
+    title: &'static str,
+    idle: &'static str,
+    card_id: &'static str,
+    switch_id: &'static str,
+    index: usize,
+}
+
+fn source_branch(
+    ui: &Ui<'_, '_>,
+    spec: BranchSpec,
+    image: std::sync::Arc<gpui::Image>,
+    selected: Option<&Profile>,
+    gate: ModeGate,
+    status: &'static str,
+    summary: &str,
+) -> Div {
+    let p = ui.colors;
+    let quick = if ui.model.snapshot.library.is_empty() {
         "前往配置订阅"
     } else {
         "配置订阅"
     };
-    stage(ui)
-        .debug_selector(|| "pipeline-source".into())
-        .child(
-            row()
-                .justify_between()
-                .child(heading(ui, "01", "配置来源"))
-                .child(
+    let active = selected.is_some() && gate.current == Some(spec.mode);
+    let switchable = selected.is_some() && gate.current != Some(spec.mode);
+    let footer = if active {
+        row()
+            .child(caption(status).min_w_0().truncate().text_color(p.secondary))
+            .child(
+                Button::Ghost
+                    .render_in(ui, spec.index, quick, Action::ChooseProfile)
+                    .map(Button::trailing)
+                    .text_color(p.accent),
+            )
+    } else if switchable {
+        let enabled = gate.allows(spec.mode);
+        row()
+            .child(caption("未参与").text_color(p.secondary))
+            .child(
+                Button::Ghost
+                    .enabled(ui, "启用", action(Control::SetMode(spec.mode)), enabled)
+                    .debug_selector(move || spec.switch_id.into())
+                    .map(Button::trailing)
+                    .when(enabled, |b| b.text_color(p.accent)),
+            )
+    } else {
+        row().child(caption("未参与").text_color(p.secondary)).when(
+            spec.mode == ProfileMode::Preserve,
+            |el| {
+                el.child(
                     Button::Ghost
-                        .render(ui, quick, Action::ChooseProfile)
-                        .map(Button::trailing),
-                ),
+                        .render_in(ui, spec.index, quick, Action::ChooseProfile)
+                        .map(Button::trailing)
+                        .text_color(p.accent),
+                )
+            },
         )
-        .child(row().gap(px(8.)).when_else(
-            selected.is_some(),
-            |el| {
-                el.when_some(selected, |el, p| {
-                    let active = s.settings.active_profile.as_ref() == Some(&p.name);
-                    let status = if active {
-                        super::profiles::profile_status(s)
-                    } else {
-                        "非当前配置"
-                    };
-                    el.child(body_strong(p.display.clone()).min_w_0().truncate())
-                        .child(badge(ui, status))
-                        .child(div().flex_1())
-                        .child(
-                            note(
-                                ui,
-                                ui.pipeline.summary.clone().unwrap_or_else(|| {
-                                    if ui.pipeline.editor.load == Load::Loading {
-                                        "正在统计节点…".into()
-                                    } else {
-                                        "节点数未知".into()
-                                    }
-                                }),
-                            )
-                            .flex_none(),
-                        )
-                })
-            },
-            |el| {
-                el.child(note(
-                    ui,
-                    if s.library.is_empty() {
-                        "导入配置后即可组装规则与节点。"
-                    } else {
-                        "原配置已删除，请选择其他配置。"
-                    },
-                ))
-            },
-        ))
+    };
+    let detail = if let Some(profile) = selected.filter(|_| active) {
+        format!("{} · {summary}", profile.display)
+    } else if selected.is_none() && spec.mode == ProfileMode::Preserve {
+        summary.to_owned()
+    } else {
+        spec.idle.to_owned()
+    };
+    source_card(ui, active, image, spec.title, detail, footer)
+        .debug_selector(move || spec.card_id.into())
+}
+
+fn sources(ui: &Ui<'_, '_>, selected: Option<&Profile>, gate: ModeGate) -> Div {
+    let s = &ui.model.snapshot;
+    let status = selected.map_or("未参与", |profile| {
+        if s.settings.active_profile.as_ref() == Some(&profile.name) {
+            super::profiles::profile_status(s)
+        } else {
+            "非当前配置"
+        }
+    });
+    let summary = match ui.pipeline.editor.load {
+        Load::Empty => "导入配置后即可组装",
+        Load::Missing => "原配置已删除",
+        Load::Failed | Load::Stale => "节点数未知",
+        Load::Loading => "正在统计节点…",
+        Load::Ready if ui.pipeline.switching_mode() => "正在切换模式…",
+        Load::Ready => ui.pipeline.summary.as_deref().unwrap_or("节点数未知"),
+    };
+    let left = source_branch(
+        ui,
+        BranchSpec {
+            mode: ProfileMode::Preserve,
+            title: "保留原配置",
+            idle: "沿用来源的规则、策略组与 DNS",
+            card_id: "pipeline-profile-source",
+            switch_id: "pipeline-preserve",
+            index: 1,
+        },
+        icons::nav_image(Page::Profiles),
+        selected,
+        gate,
+        status,
+        summary,
+    );
+    let right = source_branch(
+        ui,
+        BranchSpec {
+            mode: ProfileMode::ExtractNodes,
+            title: "黄金配置 + 仅提取节点",
+            idle: "内置桌面规则、DNS 与策略组",
+            card_id: "pipeline-desktop-source",
+            switch_id: "pipeline-enable",
+            index: 2,
+        },
+        NodeIcon::Library.image(),
+        selected,
+        gate,
+        status,
+        summary,
+    );
+    let cards = row()
+        .w_full()
+        .flex_none()
+        .gap(px(16.))
+        .debug_selector(|| "pipeline-source".into())
+        .child(left)
+        .child(right);
+    connector::sources(ui, cards, gate.current)
+}
+
+fn centered(content: impl IntoElement, expanded: bool) -> Div {
+    column()
+        .w_full()
+        .flex_none()
+        .items_center()
+        .when(!expanded, |el| el.px(px(16.)))
         .child(
-            row()
-                .gap(px(12.))
-                .child(branch(ui, ProfileMode::Preserve, selected, small))
-                .child(branch(ui, ProfileMode::ExtractNodes, selected, small)),
+            column()
+                .w_full()
+                .flex_none()
+                .when(!expanded, |el| el.max_w(px(560.)))
+                .child(content),
         )
 }
 
@@ -456,7 +524,15 @@ fn editor(ui: &Ui<'_, '_>, layer: Layer, projection: &Projection) -> Div {
                 .h(ui.fit(240., 180.))
                 .flex_none()
                 .debug_selector(|| "pipeline-editor".into())
-                .when(!ui.inert, |el| el.child(field.clone())),
+                .when(!ui.inert, |el| {
+                    if layer == Layer::Profile && ui.pipeline.switching_mode() {
+                        el.child(
+                            note(ui, "正在切换模式…").debug_selector(|| "pipeline-locked".into()),
+                        )
+                    } else {
+                        el.child(field.clone())
+                    }
+                }),
         )
         .when_some(field.read(ui.cx).limit_error(), |el, error| {
             el.child(InfoBar::Critical.render(ui, error))
@@ -470,52 +546,64 @@ fn disclosure(
     layer: Layer,
     selected: Option<&Profile>,
     projection: &Projection,
-) -> gpui::Stateful<Div> {
+) -> Div {
     let expanded = ui.pipeline.expanded == Some(layer);
-    let (index, title, detail, id) = match layer {
+    let (title, id, image) = match layer {
         Layer::Global => (
-            "02",
-            "全局覆写",
-            "为所有配置提供通用设置。",
+            "全局覆写".to_owned(),
             "pipeline-global",
+            icons::nav_image(Page::Proxies),
         ),
         Layer::Profile => (
-            "03",
-            "独立覆写",
-            "仅作用于所选配置，订阅刷新后保留。",
+            selected.map_or_else(
+                || "独立覆写".to_owned(),
+                |p| format!("独立覆写 · {}", p.display),
+            ),
             "pipeline-local",
+            NodeIcon::Edit.image(),
         ),
     };
-    let header = row()
-        .justify_between()
-        .child(row().gap(px(12.)).child(heading(ui, index, title)).child(
-            badge(ui, projection.status).when(projection.status == "未保存", |el| {
-                el.text_color(ui.colors.caution).bg(ui.colors.caution_bg)
-            }),
-        ))
-        .child(
-            Button::Ghost
-                .render_in(
-                    ui,
-                    layer as usize,
-                    if expanded { "收起" } else { "展开" },
-                    action(Control::Toggle(layer)),
-                )
-                .aria_expanded(expanded)
-                .map(Button::trailing),
-        );
-    stage(ui)
+    let p = ui.colors;
+    let status = match projection.status {
+        "未保存" | "待应用" | "配置已更新" => p.caution,
+        "读取失败" | "配置已删除" => p.critical,
+        _ => p.secondary,
+    };
+    let header = ui
+        .button_in(
+            "pipeline-disclose",
+            layer as usize,
+            format!("{title}，{}", projection.status),
+            action(Control::Toggle(layer)),
+        )
+        .aria_expanded(expanded)
+        .w_full()
+        .flex_none()
+        .h(ui.fit(56., 48.))
+        .px(ui.fit(20., 16.))
+        .gap(px(12.))
+        .rounded(px(surface::OVERLAY))
+        .bg(p
+            .subtle_hover
+            .opacity(ui.highlight_in("pipeline-disclose", layer as usize)))
+        .child(img(image).size(px(24.)).flex_none())
+        .child(body_strong(title).flex_1().min_w_0().truncate())
+        .child(caption(projection.status).text_color(status).flex_none())
+        .child(icons::chevron(expanded));
+    let card = Card::panel(ui)
         .id(id)
         .debug_selector(move || id.into())
         .anchor_scroll(Some(ui.pipeline.anchor(layer)))
         .child(header)
-        .when_else(
-            expanded,
-            |el| {
-                let body = el.child(divider(ui));
-                if layer == Layer::Global {
-                    return body.child(editor(ui, layer, projection));
-                }
+        .when(expanded, |el| {
+            let body = column()
+                .px(ui.fit(20., 16.))
+                .pb(ui.fit(16., 12.))
+                .gap(px(12.))
+                .child(divider(ui));
+            el.child(if layer == Layer::Global {
+                body.child(editor(ui, layer, projection))
+            } else {
                 let body = body.when(!ui.model.snapshot.library.is_empty(), |el| {
                     el.child(selector(ui, selected))
                 });
@@ -546,132 +634,183 @@ fn disclosure(
                         body.child(editor(ui, layer, projection))
                     }
                 }
-            },
-            |el| el.child(note(ui, detail).pl(px(40.))),
-        )
+            })
+        });
+    centered(card, expanded)
 }
 
-fn settings(ui: &Ui<'_, '_>) -> Div {
+fn runtime_values(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let r = &s.settings.runtime;
     let on = |enabled| if enabled { "开启" } else { "关闭" };
-    let live = s.applied.map(|a| a.runtime);
-    let values = [
-        (
-            "混合端口",
-            live.map_or(r.mixed_port, |a| a.mixed_port).to_string(),
-        ),
-        ("路由模式", route_label(s.mode()).to_owned()),
-        (
-            "TUN",
-            format!(
-                "{} · {}",
-                on(live.map_or(r.tun.enable, |a| a.tun_enabled)),
-                Group::Stack.label(s)
+    let mut summary = column().gap(ui.fit(4., 0.));
+    if s.settings_readable {
+        let values = [
+            ("混合端口", r.mixed_port.to_string()),
+            ("路由模式", route_label(r.mode).to_owned()),
+            (
+                "TUN",
+                format!("{} · {}", on(r.tun.enable), Group::Stack.label(s)),
             ),
-        ),
-        ("IPv6", on(r.ipv6).to_owned()),
-        (
-            "域名嗅探",
-            if r.sniffer.enable {
-                "开启"
-            } else {
-                "沿用配置"
-            }
-            .to_owned(),
-        ),
-        ("日志级别", Group::Log.label(s).to_owned()),
-    ];
-    let caption = if live.is_some() {
-        "端口、路由模式和 TUN 开关为运行值，其余为已保存设置。"
+            ("IPv6", on(r.ipv6).to_owned()),
+            (
+                "域名嗅探",
+                if r.sniffer.enable {
+                    "开启"
+                } else {
+                    "沿用配置"
+                }
+                .to_owned(),
+            ),
+            ("日志级别", Group::Log.label(s).to_owned()),
+        ];
+        summary = summary.children(values.chunks(3).map(|group| {
+            row().gap(px(8.)).children(group.iter().map(|(key, value)| {
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .h(ui.fit(20., 16.))
+                    .child(caption(key).text_color(ui.colors.secondary))
+                    .child(
+                        label(value.clone())
+                            .text_size(ui.fit(14., 12.))
+                            .line_height(ui.fit(20., 16.))
+                            .truncate(),
+                    )
+            }))
+        }));
     } else {
-        "显示已保存的设置。"
-    };
-    stage(ui)
+        summary = summary.child(note(ui, "无法读取已保存的设置。"));
+    }
+    if let Some(live) = s.applied.map(|a| a.runtime)
+        && (!s.settings_readable
+            || (r.mixed_port, r.mode, r.tun.enable)
+                != (live.mixed_port, live.mode, live.tun_enabled))
+    {
+        summary = summary.child(
+            note(
+                ui,
+                format!(
+                    "当前运行配置 · 混合端口 {} · 路由模式 {} · TUN {}",
+                    live.mixed_port,
+                    route_label(live.mode),
+                    on(live.tun_enabled)
+                ),
+            )
+            .debug_selector(|| "pipeline-live".into()),
+        );
+    }
+    summary
+}
+
+fn settings(ui: &Ui<'_, '_>) -> Div {
+    let card = Card::panel(ui)
         .debug_selector(|| "pipeline-settings".into())
+        .px(ui.fit(20., 16.))
+        .py(px(8.))
+        .gap(ui.fit(4., 0.))
         .child(
             row()
-                .justify_between()
-                .child(heading(ui, "04", "界面设置"))
+                .gap(px(8.))
+                .h(px(32.))
+                .child(
+                    img(icons::nav_image(Page::Preferences))
+                        .size(px(24.))
+                        .flex_none(),
+                )
+                .child(body_strong("界面设置"))
+                .when(ui.model.snapshot.settings_readable, |el| {
+                    el.child(caption("已保存").text_color(ui.colors.secondary))
+                })
+                .child(div().flex_1())
                 .child(
                     Button::Ghost
                         .render(ui, "前往偏好设置", Action::Navigate(Page::Preferences))
-                        .map(Button::trailing),
+                        .map(Button::trailing)
+                        .text_color(ui.colors.accent),
                 ),
         )
-        .children(values.chunks(3).map(|group| {
-            row()
-                .gap(px(12.))
-                .children(group.iter().map(|(key, value)| {
-                    column()
-                        .min_w_0()
-                        .flex_1()
-                        .gap(px(4.))
-                        .child(note(ui, *key))
-                        .child(body_strong(value.clone()))
-                }))
-        }))
-        .child(divider(ui))
-        .child(note(ui, caption))
+        .child(runtime_values(ui));
+    centered(card, false)
 }
 
-pub(super) fn render(ui: &Ui<'_, '_>, small: bool) -> Div {
+fn terminal(ui: &Ui<'_, '_>, view: Option<&'static str>, dirty: bool) -> Div {
+    let id = "pipeline-output";
+    let p = ui.colors;
+    let viewer = if dirty {
+        "查看已保存配置"
+    } else {
+        view.unwrap_or("查看编译配置")
+    };
+    let text = format!("最终输出 · active.yaml · {viewer}");
+    let icon = if viewer == "查看生效配置" {
+        NodeIcon::Confirmed
+    } else {
+        NodeIcon::Document
+    };
+    let button = if view.is_some() {
+        ui.button_in(id, 0, text.clone(), action(Control::View))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .bg(p.subtle_hover.opacity(ui.highlight_in(id, 0))),
+            )
+    } else {
+        row()
+            .id(id)
+            .role(gpui::Role::Button)
+            .aria_label(text.clone())
+            .text_color(p.disabled)
+    };
+    let button = button.relative().debug_selector(move || id.into())
+        .aria_description("安全策略校验与命名管道注入后生成 active.yaml。查看器展示注入私有控制参数之前的编译结果。")
+        .h(ui.fit(40., 36.)).max_w(px(420.)).flex_none().px(px(16.)).gap(px(8.))
+        .bg(p.card).border_1().border_color(p.card_stroke).rounded_full()
+        .child(img(icon.image()).size(px(20.)).flex_none())
+        .child(body_strong(text).whitespace_nowrap())
+        .child(icons::forward());
+    column()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .child(button)
+        .when(dirty, |el| {
+            el.child(note(ui, "预览仅包含已保存的更改，未保存的草稿不会显示。"))
+        })
+}
+
+pub(super) fn render(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let selected = ui.pipeline.selected(s);
     let active = selected.is_some_and(|p| s.settings.active_profile.as_ref() == Some(&p.name));
-    let global_dirty = ui.fields.yaml.read(ui.cx).dirty();
-    let local_dirty = ui.pipeline.editor.dirty;
-    let global = global_projection(s, global_dirty);
+    let gate = ui.pipeline.mode_gate(ui.model, ui.fields, ui.cx);
+    let global = global_projection(s, gate.drafts[0]);
     let local = project(
         s.state,
         s.sync,
         active,
         selected.is_some_and(|p| p.has_override),
-        local_dirty,
-        ui.pipeline.editor.load,
+        gate.drafts[1],
+        gate.load,
     );
-    let dirty = global_dirty || local_dirty;
-    let viewer = if dirty {
-        "查看已保存配置"
-    } else {
-        local.view.unwrap_or("查看编译配置")
-    };
     column()
-        .child(PageHeader::render(
-            ui,
-            Page::Pipeline,
-            "从配置来源到最终输出，越靠下的设置优先级越高。",
-        ))
-        .children(super::sync_banner(ui).map(|el| el.mb(px(12.))))
-        .child(source(ui, selected, small))
-        .child(connector(ui, "深度合并 · 通用基线"))
+        .child(header(ui, gate))
+        .when(active, |el| {
+            el.children(super::sync_banner(ui).map(|b| b.mb(px(12.))))
+        })
+        .child(sources(ui, selected, gate))
         .child(disclosure(ui, Layer::Global, selected, &global))
-        .child(connector(ui, "深度合并 · 局部优先"))
+        .child(connector::step(ui, "局部优先"))
         .child(disclosure(ui, Layer::Profile, selected, &local))
-        .child(connector(ui, "强制接管 · 界面开关"))
+        .child(connector::step(ui, "界面接管"))
         .child(settings(ui))
-        .child(connector(ui, "安全校验 · 编译输出"))
-        .child(
-            stage(ui)
-                .debug_selector(|| "pipeline-output".into())
-                .child(
-                    row()
-                        .justify_between()
-                        .child(heading(ui, "05", "最终配置"))
-                        .child(Button::Secondary.enabled(
-                            ui,
-                            viewer,
-                            action(Control::View),
-                            selected.is_some() && local.view.is_some(),
-                        )),
-                )
-                .child(note(ui, "安全策略校验与命名管道注入 → active.yaml"))
-                .child(note(ui, "查看器展示注入私有控制参数之前的编译结果。"))
-                .when(dirty, |el| {
-                    el.child(
-                        InfoBar::Information
-                            .render(ui, "预览仅包含已保存的更改，未保存的草稿不会显示。"),
-                    )
-                }),
-        )
+        .child(connector::step(ui, "安全校验"))
+        .child(terminal(
+            ui,
+            selected.and(local.view),
+            gate.drafts.contains(&true),
+        ))
 }

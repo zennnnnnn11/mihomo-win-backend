@@ -1,7 +1,44 @@
 //! The editor owns one named draft at a time. No text or I/O enters this core.
 //! Tickets distinguish even A -> B -> A. A save can acknowledge only the
 //! submitted draft, never edits typed while the worker was applying it.
-use mihomo_backend::ConfigName;
+use crate::bridge::State;
+use mihomo_backend::{ConfigName, ProfileMode};
+
+pub(crate) const DIRTY_MODE: &str = "请先保存或放弃未保存的覆写，再切换组装模式。";
+
+/// Admission uses the confirmed recipe, never the import drawer's segmented selection.
+/// Both field dirty flags include an in-progress IME mark.
+#[derive(Clone, Copy)]
+pub(crate) struct ModeGate {
+    pub(crate) current: Option<ProfileMode>,
+    pub(crate) state: State,
+    pub(crate) load: Load,
+    pub(crate) bound: bool,
+    pub(crate) drafts: [bool; 2],
+    pub(crate) busy: bool,
+    pub(crate) confirming: bool,
+}
+
+impl ModeGate {
+    pub(crate) fn allows(self, next: ProfileMode) -> bool {
+        let stable = match self.state {
+            State::Offline | State::Stopped | State::Running | State::Failed(_) => true,
+            State::Connecting
+            | State::Starting
+            | State::Retrying
+            | State::Reloading
+            | State::Stopping => false,
+        };
+        stable
+            && self.current.is_some_and(|mode| mode != next)
+            && self.load == Load::Ready
+            && self.bound
+            && !self.busy
+            && !self.confirming
+            && !self.drafts.contains(&true)
+    }
+}
+
 pub(crate) use mihomo_config::diagnostics::Layer;
 
 #[cfg(test)]
@@ -9,6 +46,7 @@ mod model;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
+    SetMode(ProfileMode),
     Toggle(Layer),
     Open(usize),
     Picker,

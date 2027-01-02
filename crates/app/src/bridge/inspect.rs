@@ -198,6 +198,10 @@ fn example(
 }
 
 pub(super) fn fixture(name: &ConfigName) -> String {
+    #[cfg(all(test, feature = "visual-tests"))]
+    if name.to_string() == "direct-only.yaml" {
+        return "rules: ['MATCH,DIRECT']\n".into();
+    }
     format!(
         r"# Meridian  /  {name}
 mixed-port: 8080

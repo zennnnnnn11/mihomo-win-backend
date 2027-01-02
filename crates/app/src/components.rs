@@ -395,13 +395,15 @@ impl PageHeader {
                     .child(title(page.title()))
                     .child(actions),
             )
-            .child(
-                div()
-                    .text_color(ui.colors.secondary)
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .child(description),
-            )
+            .when(page != Page::Pipeline || !ui.short, |el| {
+                el.child(
+                    div()
+                        .text_color(ui.colors.secondary)
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .child(description),
+                )
+            })
     }
 }
 

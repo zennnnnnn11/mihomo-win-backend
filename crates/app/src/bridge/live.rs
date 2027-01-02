@@ -399,6 +399,7 @@ impl Service for Live<'_> {
         let mut s = Snapshot::empty(state(core.as_ref()));
         let settings = b.settings();
         let readable = settings.is_ok();
+        s.settings_readable = readable;
         s.settings = settings.unwrap_or_default();
         if let Some(CoreState::Running {
             pid,

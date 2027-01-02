@@ -304,7 +304,14 @@ impl Meridian {
                 self.model.snapshot.update_known = true;
             }
             Event::Done(result) => {
-                self.finish_pipeline(result, cx);
+                if self.pipeline.switching_mode() {
+                    self.finish_mode(cx);
+                } else if matches!(
+                    self.model.pending,
+                    Some(Action::Pipeline(crate::pipeline::Control::Save(_)))
+                ) {
+                    self.finish_pipeline(result, cx);
+                }
                 self.finish_maintenance(self.model.pending, result.is_ok(), window, cx);
                 match self.model.complete(result) {
                     Some(DraftChange::Accept(form)) => {
@@ -582,12 +589,14 @@ fn guard_drawer_input(ui: &Ui<'_, '_>) -> impl IntoElement {
         window: &mut Window,
         view: gpui::WeakEntity<Meridian>,
         generation: u64,
+        switching: bool,
     ) {
         window.on_mouse_event(move |_: &E, phase, w, cx| {
             if phase.capture()
                 && w.mouse_position().y >= px(TITLE_HEIGHT)
                 && let Some(view) = view.upgrade()
-                && view.read(cx).model.drawer_motion.generation != generation
+                && (view.read(cx).model.drawer_motion.generation != generation
+                    || view.read(cx).pipeline.switching_mode() != switching)
             {
                 w.prevent_default();
                 cx.stop_propagation();
@@ -596,12 +605,13 @@ fn guard_drawer_input(ui: &Ui<'_, '_>) -> impl IntoElement {
     }
     let view = ui.cx.weak_entity();
     let generation = ui.model.drawer_motion.generation;
+    let switching = ui.pipeline.switching_mode();
     gpui::canvas(
         |_, _, _| (),
         move |_, (), window, _| {
-            capture::<gpui::MouseDownEvent>(window, view.clone(), generation);
-            capture::<gpui::MouseUpEvent>(window, view.clone(), generation);
-            capture::<gpui::ScrollEvent>(window, view, generation);
+            capture::<gpui::MouseDownEvent>(window, view.clone(), generation, switching);
+            capture::<gpui::MouseUpEvent>(window, view.clone(), generation, switching);
+            capture::<gpui::ScrollEvent>(window, view, generation, switching);
         },
     )
     .absolute()

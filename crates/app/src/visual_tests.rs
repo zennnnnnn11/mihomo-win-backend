@@ -760,7 +760,7 @@ fn review_wheel(
         Page::Pipeline => view.scroll.pipeline.handle(),
         _ => view.scroll.rules.handle(),
     })?;
-    let fits = page == Page::Overview && !compact;
+    let fits = page == Page::Pipeline || page == Page::Overview && !compact;
     let limit = scroll.max_offset().y;
     assert_eq!(
         limit == px(0.),

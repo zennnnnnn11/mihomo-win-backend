@@ -417,3 +417,51 @@ fn pipeline_projection_truth_table() {
     }
     assert_eq!(rows, 2016);
 }
+
+#[test]
+fn pipeline_mode_admission_truth_table() {
+    use crate::pipeline::{Load, ModeGate};
+    use ProfileMode::{ExtractNodes, Preserve};
+    let mut rows = 0;
+    let mut admitted = 0;
+    for state in STATES {
+        for load in [
+            Load::Empty,
+            Load::Loading,
+            Load::Ready,
+            Load::Stale,
+            Load::Missing,
+            Load::Failed,
+        ] {
+            for current in [None, Some(Preserve), Some(ExtractNodes)] {
+                for next in [Preserve, ExtractNodes] {
+                    for mask in 0..32 {
+                        let gate = ModeGate {
+                            current,
+                            state,
+                            load,
+                            bound: mask & 1 == 0,
+                            drafts: [mask & 2 != 0, mask & 4 != 0],
+                            busy: mask & 8 != 0,
+                            confirming: mask & 16 != 0,
+                        };
+                        let expected = mask == 0
+                            && load == Load::Ready
+                            && matches!(
+                                state,
+                                State::Offline | State::Stopped | State::Running | State::Failed(_)
+                            )
+                            && matches!(
+                                (current, next),
+                                (Some(Preserve), ExtractNodes) | (Some(ExtractNodes), Preserve)
+                            );
+                        assert_eq!(gate.allows(next), expected);
+                        rows += 1;
+                        admitted += usize::from(expected);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!((rows, admitted), (16_128, 18));
+}

@@ -17,7 +17,17 @@ https://github.com/MetaCubeX/meta-rules-dat/tree/59a27ca9d64050847ac56c25456c859
 For upstream sources and build details see https://github.com/MetaCubeX/meta-rules-dat
 
 Microsoft Fluent UI System Icons (Color)
+Apps (ic_fluent_apps_24_color.svg), rendered as ic_fluent_apps_24_color.png
+CheckmarkCircle (ic_fluent_checkmark_circle_24_color.svg), rendered as ic_fluent_checkmark_circle_24_color.png
+DocumentEdit (ic_fluent_document_edit_24_color.svg), rendered as ic_fluent_document_edit_24_color.png
+DocumentFolder (ic_fluent_document_folder_24_color.svg), rendered as ic_fluent_document_folder_24_color.png
+DocumentText (ic_fluent_document_text_24_color.svg), rendered as ic_fluent_document_text_24_color.png
+Globe (ic_fluent_globe_24_color.svg), rendered as ic_fluent_globe_24_color.png
+History (ic_fluent_history_24_color.svg), rendered as ic_fluent_history_24_color.png
+Library (ic_fluent_library_24_color.svg), rendered as ic_fluent_library_24_color.png
+Options (ic_fluent_options_24_color.svg), rendered as ic_fluent_options_24_color.png
 Org (ic_fluent_org_24_color.svg), rendered as ic_fluent_org_24_color.png
+Settings (ic_fluent_settings_24_color.svg), rendered as ic_fluent_settings_24_color.png
 https://github.com/microsoft/fluentui-system-icons
 
 MIT License

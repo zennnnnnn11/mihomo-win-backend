@@ -172,6 +172,15 @@ impl Meridian {
             .iter()
             .find(|p| p.name == target.name && p.remote.is_some() == target.remote)
             .ok_or("配置已变化，请重新打开")?;
+        if p.mode != d.mode && self.pipeline.editor.target.as_ref() == Some(&p.name) {
+            let gate = self.pipeline.mode_gate(&self.model, &self.fields, cx);
+            if gate.drafts.contains(&true) {
+                return Err(crate::pipeline::DIRTY_MODE);
+            }
+            if !gate.allows(d.mode) {
+                return Err("配置状态尚未确认，请稍后重试");
+            }
+        }
         if display.is_empty() {
             return Err("请输入显示名称");
         }
@@ -415,7 +424,7 @@ impl Meridian {
             _ => None,
         };
         if let Some(op) = op {
-            self.dispatch(action, Command::Profile(Box::new(op)), cx);
+            self.dispatch_profile(action, op, w, cx);
         }
     }
 }

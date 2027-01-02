@@ -88,6 +88,29 @@ pub(crate) fn nav_image(page: Page) -> Arc<Image> {
     NAV[page as usize].clone()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NodeIcon {
+    Library,
+    Edit,
+    Confirmed,
+    Document,
+}
+
+impl NodeIcon {
+    pub(crate) fn image(self) -> Arc<Image> {
+        static ICONS: LazyLock<[Arc<Image>; 4]> = LazyLock::new(|| {
+            let pngs: [&[u8]; 4] = [
+                include_bytes!("../assets/icons/ic_fluent_library_24_color.png"),
+                include_bytes!("../assets/icons/ic_fluent_document_edit_24_color.png"),
+                include_bytes!("../assets/icons/ic_fluent_checkmark_circle_24_color.png"),
+                include_bytes!("../assets/icons/ic_fluent_document_text_24_color.png"),
+            ];
+            pngs.map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())))
+        });
+        ICONS[self as usize].clone()
+    }
+}
+
 pub(crate) fn nav(page: Page, dark: bool) -> Div {
     div()
         .relative()
@@ -215,16 +238,33 @@ fn fluent_color_icons_are_distinct_transparent_64px_pngs() -> Result<(), Box<dyn
 {
     assert_eq!(Page::ALL.len(), 7);
     let mut ids = std::collections::HashSet::new();
-    for page in Page::ALL {
-        let image = nav_image(page);
-        assert!(Arc::ptr_eq(&image, &nav_image(page)));
-        assert!(ids.insert(image.id()), "{page:?}");
+    let nodes = [
+        NodeIcon::Library,
+        NodeIcon::Edit,
+        NodeIcon::Confirmed,
+        NodeIcon::Document,
+    ];
+    let images = Page::ALL
+        .map(nav_image)
+        .into_iter()
+        .chain(nodes.map(NodeIcon::image));
+    let mut pixels = std::collections::HashSet::new();
+    for image in images {
+        assert!(ids.insert(image.id()));
         let rgba = image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Png)?
             .into_rgba8();
         assert_eq!(rgba.dimensions(), (64, 64));
         assert!(rgba.pixels().any(|p| p[3] == 0));
         assert!(rgba.pixels().any(|p| p[3] == 255));
         assert!(rgba.pixels().any(|p| (1..255).contains(&p[3])));
+        assert!(pixels.insert(rgba.into_raw()));
+    }
+    assert_eq!(ids.len(), 11);
+    for page in Page::ALL {
+        assert!(Arc::ptr_eq(&nav_image(page), &nav_image(page)));
+    }
+    for icon in nodes {
+        assert!(Arc::ptr_eq(&icon.image(), &icon.image()));
     }
     Ok(())
 }

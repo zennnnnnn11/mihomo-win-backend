@@ -52,6 +52,7 @@ impl Presentation {
 impl Preview {
     pub(super) fn new() -> Self {
         let mut s = Snapshot::empty(State::Running);
+        s.settings_readable = true;
         s.settings.runtime.tun.stack = TunStack::System;
         s.settings.runtime.tun.auto_route = true;
         s.settings.system_proxy_enabled = true;

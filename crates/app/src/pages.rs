@@ -3,7 +3,7 @@ pub(crate) mod connection;
 mod import;
 mod inspect;
 mod overview;
-mod pipeline;
+pub(crate) mod pipeline;
 mod preferences;
 mod profiles;
 #[cfg(test)]
@@ -236,7 +236,7 @@ pub(crate) fn sheet(
     let content = match page {
         Page::Proxies => proxies::render(ui),
         Page::Profiles => profiles::render(ui),
-        Page::Pipeline => pipeline::render(ui, small),
+        Page::Pipeline => pipeline::render(ui),
         Page::Overview => overview::render(ui, small),
         Page::Preferences => preferences::render(ui),
         Page::Activity => activity::render(ui),
@@ -284,11 +284,16 @@ pub(crate) fn sheet(
             },
             |el| el.pt(ui.fit(32., 16.)).pb(ui.fit(32., 16.)),
         )
-        .child(content.w_full().max_w(px(992.)).when_else(
-            fixed,
-            |e| e.flex_1().min_h_0().overflow_hidden(),
-            gpui::Styled::flex_none,
-        ))
+        .child(
+            content
+                .w_full()
+                .max_w(px(if page == Page::Pipeline { 860. } else { 992. }))
+                .when_else(
+                    fixed,
+                    |e| e.flex_1().min_h_0().overflow_hidden(),
+                    gpui::Styled::flex_none,
+                ),
+        )
 }
 
 fn sync_action(sync: ConfigSync) -> Option<(&'static str, Action)> {

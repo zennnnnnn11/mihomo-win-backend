@@ -7,7 +7,7 @@ use crate::{
         catalog::{Profile, ProfileOp},
     },
     diagnostics::Operation,
-    pipeline::{Control, Editor, Effect, Input, Layer, Load, Ticket},
+    pipeline::{Control, Editor, Effect, Input, Layer, Load, ModeGate, Ticket},
 };
 use gpui::{App, Context, ScrollAnchor, Task, Window};
 use mihomo_backend::ProfileRevision;
@@ -30,6 +30,7 @@ pub(crate) struct Pipeline {
     pub(crate) hints: OverrideDiagnostics,
     anchors: [ScrollAnchor; 2],
     bound: Option<Arc<ProfileRevision>>,
+    mode_flight: Option<Arc<ProfileRevision>>,
     read: Option<Task<()>>,
     check: Option<Task<()>>,
     observed: [u64; 2],
@@ -47,10 +48,44 @@ impl Pipeline {
             hints: OverrideDiagnostics::default(),
             anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(region.handle())),
             bound: None,
+            mode_flight: None,
             read: None,
             check: None,
             observed: [0; 2],
             submitted: None,
+        }
+    }
+
+    pub(crate) fn switching_mode(&self) -> bool {
+        self.mode_flight.is_some()
+    }
+
+    pub(crate) fn mode_gate(
+        &self,
+        model: &crate::model::AppModel,
+        fields: &crate::fields::Fields,
+        cx: &App,
+    ) -> ModeGate {
+        let selected = self.selected(&model.snapshot);
+        let revision = selected.and_then(|p| p.revision.as_ref());
+        ModeGate {
+            current: selected.map(|p| p.mode),
+            state: model.snapshot.state,
+            load: self.editor.load,
+            bound: revision.is_some_and(|r| {
+                Some(r) == self.bound.as_ref()
+                    && Some(&r.metadata.config) == self.editor.target.as_ref()
+            }),
+            drafts: [
+                fields.yaml.read(cx).dirty(),
+                self.editor.dirty || fields.profile_yaml.read(cx).dirty(),
+            ],
+            busy: model.pending.is_some()
+                || self.editor.saving()
+                || self.switching_mode()
+                || model.snapshot.profiles.is_none()
+                || !model.snapshot.settings_readable,
+            confirming: self.clear.is_some() || self.editor.switch.is_some(),
         }
     }
 
@@ -140,6 +175,7 @@ impl Meridian {
         match effect {
             Effect::Reset => self.reset_editor(cx),
             Effect::Read(ticket) => {
+                self.model.clear_feedback();
                 self.reset_editor(cx);
                 self.pipeline.bound = self
                     .pipeline
@@ -192,7 +228,7 @@ impl Meridian {
 
     pub(super) fn reconcile_pipeline(&mut self, cx: &mut Context<Self>) {
         let s = &self.model.snapshot;
-        if self.pipeline.editor.saving() || s.profiles.is_none() {
+        if self.pipeline.switching_mode() || self.pipeline.editor.saving() || s.profiles.is_none() {
             return;
         }
         if let Some(name) = &self.pipeline.editor.switch
@@ -235,8 +271,68 @@ impl Meridian {
         });
     }
 
+    // Freeze the binding through the worker's snapshot-before-Done interval.
+    // The revision includes the stable name. Never accept a YAML draft here.
+    pub(super) fn dispatch_profile(
+        &mut self,
+        action: Action,
+        op: ProfileOp,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let binding = match &op {
+            ProfileOp::Edit {
+                name,
+                mode: Some(_),
+                ..
+            } => self
+                .pipeline
+                .bound
+                .clone()
+                .filter(|r| r.metadata.config == *name),
+            _ => None,
+        };
+        if binding.is_some() {
+            w.blur(cx);
+            self.pipeline.picker = false;
+        }
+        self.dispatch(action, Command::Profile(Box::new(op)), cx);
+        if self.model.pending == Some(action) {
+            self.pipeline.mode_flight = binding;
+        }
+    }
+
+    pub(super) fn finish_mode(&mut self, cx: &mut Context<Self>) {
+        // Account for any queued text-service delivery before a changed
+        // revision can reset the editor.
+        self.yaml_changed(cx);
+        self.pipeline.mode_flight = None;
+        self.reconcile_pipeline(cx);
+    }
+
     pub(super) fn pipeline_control(&mut self, op: Control, w: &mut Window, cx: &mut Context<Self>) {
         self.yaml_changed(cx);
+        if let Control::SetMode(next) = op {
+            let gate = self.pipeline.mode_gate(&self.model, &self.fields, cx);
+            if self.model.page == Page::Pipeline
+                && !self.model.blocks_page()
+                && gate.allows(next)
+                && let Some(name) = self.pipeline.editor.target.clone()
+            {
+                self.dispatch_profile(
+                    Action::Pipeline(op),
+                    ProfileOp::Edit {
+                        name,
+                        display: None,
+                        mode: Some(next),
+                        patch: None,
+                    },
+                    w,
+                    cx,
+                );
+            }
+            return;
+        }
         let clear = self.pipeline.clear.take();
         self.pipeline.picker = op == Control::Picker && !self.pipeline.picker;
         match op {
@@ -290,7 +386,7 @@ impl Meridian {
             }
             Control::Clear(layer) => self.pipeline.clear = Some(layer),
             Control::ConfirmClear(layer) if clear == Some(layer) => self.save_yaml(layer, true, cx),
-            Control::Picker | Control::ConfirmClear(_) => {}
+            Control::Picker | Control::ConfirmClear(_) | Control::SetMode(_) => {}
             Control::Save(layer) => self.save_yaml(layer, false, cx),
             Control::SaveAndSwitch => self.save_yaml(Layer::Profile, false, cx),
         }
