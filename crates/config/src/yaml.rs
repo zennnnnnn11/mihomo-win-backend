@@ -1,10 +1,16 @@
-//! Resolve anchors and shallow YAML merges here. Only plain JSON-compatible
-//! values reach layering, validation and serialization for the Go reader.
+//! Resolve anchors and shallow YAML merges here. Scalar spelling is retained
+//! through expansion so destination-aware resolution only converts values into
+//! JSON-compatible types once their final field position is known.
 
-use std::{collections::BTreeMap, fmt};
+mod scalar;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use granit_parser::{Event, Parser, ScalarStyle, StrInput};
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
 use crate::{
     ConfigError::{Encoding, InvalidYaml, TooLarge},
@@ -12,6 +18,13 @@ use crate::{
 };
 
 pub(crate) type Mapping = Map<String, Value>;
+
+#[derive(Clone)]
+enum Node {
+    Scalar { text: String, plain: bool },
+    Sequence(Vec<Node>),
+    Mapping(Vec<(String, Node)>),
+}
 
 const DEPTH: usize = 32;
 const MAX_NODES: usize = 200_000;
@@ -37,6 +50,26 @@ impl Budget {
         }
         self.nodes += 1;
         self.bytes += bytes;
+        Ok(())
+    }
+
+    fn reserve_node(&mut self, node: &Node, depth: usize) -> Result<()> {
+        match node {
+            Node::Scalar { text, .. } => self.node(depth, text.len())?,
+            Node::Sequence(items) => {
+                self.node(depth, 0)?;
+                for item in items {
+                    self.reserve_node(item, depth + 1)?;
+                }
+            }
+            Node::Mapping(entries) => {
+                self.node(depth, 0)?;
+                for (key, item) in entries {
+                    self.node(depth + 1, key.len())?;
+                    self.reserve_node(item, depth + 1)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -82,20 +115,20 @@ impl Budget {
             return Err(InvalidYaml);
         }
         let first = doc.next()?;
-        let Value::Object(root) = doc.value(first, 1)? else {
+        let Node::Mapping(root) = doc.value(first, 1)? else {
             return Err(InvalidYaml);
         };
         if doc.next()? != Event::DocumentEnd || doc.next()? != Event::StreamEnd {
             return Err(InvalidYaml);
         }
-        Ok(root)
+        Ok(scalar::resolve_root(root))
     }
 }
 
 struct Document<'input, 'budget> {
     parser: Parser<'input, StrInput<'input>>,
     events_left: usize,
-    anchors: BTreeMap<usize, Value>,
+    anchors: BTreeMap<usize, Node>,
     budget: &'budget mut Budget,
 }
 
@@ -110,8 +143,9 @@ impl<'a> Document<'a, '_> {
         Ok(event)
     }
 
-    fn mapping(&mut self, depth: usize) -> Result<Mapping> {
-        let mut explicit = Mapping::new();
+    fn mapping(&mut self, depth: usize) -> Result<Vec<(String, Node)>> {
+        let mut explicit = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut inherited = None;
         loop {
             let key = self.next()?;
@@ -126,11 +160,11 @@ impl<'a> Document<'a, '_> {
                 }
                 _ => {
                     let key = self.key(key, depth + 1)?;
-                    if key == "<<" || explicit.contains_key(&key) {
+                    if key == "<<" || !seen.insert(key.clone()) {
                         return Err(InvalidYaml);
                     }
                     let first = self.next()?;
-                    explicit.insert(key, self.value(first, depth + 1)?);
+                    explicit.push((key, self.value(first, depth + 1)?));
                 }
             }
         }
@@ -138,12 +172,12 @@ impl<'a> Document<'a, '_> {
         // Defer until all explicit keys are known. Move entries without
         // cloning, filling only holes, in YAML 1.1 merge source order.
         match inherited {
-            Some(Value::Array(sources)) => {
+            Some(Node::Sequence(sources)) => {
                 for source in sources {
-                    inherit(&mut explicit, source)?;
+                    inherit(&mut explicit, &mut seen, source)?;
                 }
             }
-            Some(source) => inherit(&mut explicit, source)?,
+            Some(source) => inherit(&mut explicit, &mut seen, source)?,
             None => {}
         }
         Ok(explicit)
@@ -155,30 +189,37 @@ impl<'a> Document<'a, '_> {
                 self.budget.node(depth, key.len())?;
                 if id != 0 {
                     self.budget.node(depth, key.len())?;
-                    self.anchors.insert(id, Value::String(key.to_string()));
+                    self.anchors.insert(
+                        id,
+                        Node::Scalar {
+                            text: key.to_string(),
+                            plain: false,
+                        },
+                    );
                 }
                 Ok(key.into_owned())
             }
             Event::Alias(id) => {
-                let key = self
-                    .anchors
-                    .get(&id)
-                    .and_then(Value::as_str)
-                    .ok_or(InvalidYaml)?;
+                let key = match self.anchors.get(&id) {
+                    Some(Node::Scalar { text, plain }) if scalar::is_key_scalar(text, *plain) => {
+                        text
+                    }
+                    _ => return Err(InvalidYaml),
+                };
                 self.budget.node(depth, key.len())?;
-                Ok(key.to_owned())
+                Ok(key.clone())
             }
             _ => Err(InvalidYaml),
         }
     }
 
-    fn value(&mut self, event: Event<'a>, depth: usize) -> Result<Value> {
+    fn value(&mut self, event: Event<'a>, depth: usize) -> Result<Node> {
         let anchor = event.anchor_id();
         if let Event::Alias(id) = event {
             // Only completed nodes are registered, so a reference to an
             // ancestor (including self) fails without following a cycle.
             let target = self.anchors.get(&id).ok_or(InvalidYaml)?;
-            self.budget.reserve_tree(target, depth)?;
+            self.budget.reserve_node(target, depth)?;
             return Ok(target.clone());
         }
         let bytes = match &event {
@@ -187,7 +228,7 @@ impl<'a> Document<'a, '_> {
         };
         self.budget.node(depth, bytes)?;
         let value = match event {
-            Event::MappingStart(_, _, None) => Value::Object(self.mapping(depth)?),
+            Event::MappingStart(_, _, None) => Node::Mapping(self.mapping(depth)?),
             Event::SequenceStart(_, _, None) => {
                 let mut values = Vec::new();
                 loop {
@@ -197,42 +238,36 @@ impl<'a> Document<'a, '_> {
                     }
                     values.push(self.value(first, depth + 1)?);
                 }
-                Value::Array(values)
+                Node::Sequence(values)
             }
-            Event::Scalar(s, style, _, None) => scalar(s, style),
+            Event::Scalar(s, style, _, None) => Node::Scalar {
+                text: s.into_owned(),
+                plain: style == ScalarStyle::Plain,
+            },
             _ => return Err(InvalidYaml),
         };
         if let Some(id) = anchor {
-            self.budget.reserve_tree(&value, depth)?;
+            self.budget.reserve_node(&value, depth)?;
             self.anchors.insert(id, value.clone());
         }
         Ok(value)
     }
 }
 
-fn inherit(map: &mut Mapping, source: Value) -> Result<()> {
-    let Value::Object(source) = source else {
+fn inherit(
+    entries: &mut Vec<(String, Node)>,
+    seen: &mut BTreeSet<String>,
+    source: Node,
+) -> Result<()> {
+    let Node::Mapping(source) = source else {
         return Err(InvalidYaml);
     };
     for (key, value) in source {
-        map.entry(key).or_insert(value);
+        if seen.insert(key.clone()) {
+            entries.push((key, value));
+        }
     }
     Ok(())
-}
-
-fn scalar(s: std::borrow::Cow<'_, str>, style: ScalarStyle) -> Value {
-    if style == ScalarStyle::Plain {
-        match s.as_ref() {
-            "" | "~" | "null" | "Null" | "NULL" => return Value::Null,
-            "true" | "True" | "TRUE" => return Value::Bool(true),
-            "false" | "False" | "FALSE" => return Value::Bool(false),
-            _ => {}
-        }
-        if let Ok(n) = s.parse::<Number>() {
-            return Value::Number(n);
-        }
-    }
-    Value::String(s.into_owned())
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Mapping> {

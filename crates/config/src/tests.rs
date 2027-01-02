@@ -1176,3 +1176,208 @@ fn yaml_enforces_exact_budgets_depths_anchored_keys_and_output_limits() -> Resul
     }
     Ok(())
 }
+
+const TEXTUAL_SCALAR_TEMPLATE: &[u8] = b"x-id: &sid 48e5
+x-dual: &dual 4430
+x-base: &base
+  type: vless
+  server: edge.example
+  port: *dual
+  tls: true
+  udp: false
+  reality-opts:
+    public-key: pubkey
+    short-id: *sid
+    support-x25519mlkem768: true
+proxies:
+  - <<: *base
+    name: 101
+    uuid: 12e3
+    xhttp-opts:
+      headers:
+        X-Ver: 1.00
+      download-settings:
+        port: *dual
+        reality-opts:
+          public-key: pubkey
+          short-id: *dual
+  - name: 102
+    type: trojan
+    server: edge.example
+    port: 443
+    password: 12e3
+    dialer-proxy: 101
+    alpn: [h2, 1.1]
+  - name: 103
+    type: sudoku
+    server: edge.example
+    port: 443
+    padding-rate: 0.375
+proxy-providers:
+  inline-set:
+    type: inline
+    filter: 101
+    payload:
+      - name: 201
+        type: vless
+        server: edge.example
+        port: 443
+        uuid: 00001234
+        reality-opts:
+          public-key: pubkey
+          short-id: *sid
+proxy-groups:
+  - name: 999
+    type: select
+    filter: 12e3
+    proxies: [101, 102, 103]
+    use: [inline-set]
+rules:
+  - MATCH,999
+";
+
+#[test]
+fn yaml_preserves_reality_short_ids_and_dual_use_anchors() -> Result<()> {
+    let matrix = b"proxies:
+  - {name: p0, type: vless, server: a.example, port: 443, uuid: 48e5, reality-opts: {public-key: pk, short-id: 48e5}}
+  - {name: p1, type: vless, server: a.example, port: 443, uuid: 12345678, reality-opts: {public-key: pk, short-id: 48E5}}
+  - {name: p2, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: 0e12}}
+  - {name: p3, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: 12e34}}
+  - {name: p4, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: 12345678}}
+  - {name: p5, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: 01234567}}
+  - {name: p6, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: 00000000}}
+  - {name: p7, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: deadbeef}}
+  - {name: p8, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: '48e5'}}
+  - {name: p9, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: ''}}
+  - {name: p10, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk, short-id: null}}
+  - {name: p11, type: vless, server: a.example, port: 443, uuid: u, reality-opts: {public-key: pk}}
+";
+    let parsed = yaml::parse(matrix)?;
+    let proxies = parsed["proxies"]
+        .as_array()
+        .ok_or(ConfigError::InvalidYaml)?;
+    let expected = [
+        json!("48e5"),
+        json!("48E5"),
+        json!("0e12"),
+        json!("12e34"),
+        json!("12345678"),
+        json!("01234567"),
+        json!("00000000"),
+        json!("deadbeef"),
+        json!("48e5"),
+        json!(""),
+        serde_json::Value::Null,
+    ];
+    for (idx, exp) in expected.iter().enumerate() {
+        assert_eq!(proxies[idx]["reality-opts"]["short-id"], *exp);
+    }
+    assert!(proxies[11]["reality-opts"].get("short-id").is_none());
+    assert_eq!(proxies[0]["uuid"], json!("48e5"));
+    assert_eq!(proxies[1]["uuid"], json!("12345678"));
+    assert_eq!(proxies[0]["port"], json!(443));
+
+    // Verify numeric anchor still cannot be used as a YAML mapping key.
+    assert!(matches!(
+        yaml::parse(b"x: &n 123\nmap:\n  *n: 1\n"),
+        Err(ConfigError::InvalidYaml)
+    ));
+
+    let doc = yaml::parse(TEXTUAL_SCALAR_TEMPLATE)?;
+    let p = doc["proxies"].as_array().ok_or(ConfigError::InvalidYaml)?;
+    assert_eq!(p[0]["name"], json!("101"));
+    assert_eq!(p[0]["port"], json!(4430));
+    assert_eq!(p[0]["tls"], json!(true));
+    assert_eq!(p[0]["udp"], json!(false));
+    assert_eq!(p[0]["uuid"], json!("12e3"));
+    assert_eq!(p[0]["reality-opts"]["short-id"], json!("48e5"));
+    assert_eq!(p[0]["reality-opts"]["support-x25519mlkem768"], json!(true));
+    assert_eq!(p[0]["xhttp-opts"]["headers"]["X-Ver"], json!("1.00"));
+    assert_eq!(p[0]["xhttp-opts"]["download-settings"]["port"], json!(4430));
+    assert_eq!(
+        p[0]["xhttp-opts"]["download-settings"]["reality-opts"]["short-id"],
+        json!("4430")
+    );
+    assert_eq!(p[1]["name"], json!("102"));
+    assert_eq!(p[1]["password"], json!("12e3"));
+    assert_eq!(p[1]["dialer-proxy"], json!("101"));
+    assert_eq!(p[1]["alpn"], json!(["h2", "1.1"]));
+    assert_eq!(p[2]["padding-rate"], json!(0.375));
+    assert_eq!(doc["proxy-providers"]["inline-set"]["filter"], json!("101"));
+    assert_eq!(
+        doc["proxy-providers"]["inline-set"]["payload"][0]["reality-opts"]["short-id"],
+        json!("48e5")
+    );
+    assert_eq!(doc["proxy-groups"][0]["name"], json!("999"));
+    assert_eq!(doc["proxy-groups"][0]["filter"], json!("12e3"));
+    assert_eq!(
+        doc["proxy-groups"][0]["proxies"],
+        json!(["101", "102", "103"])
+    );
+    Ok(())
+}
+
+#[test]
+fn yaml_textual_scalars_survive_golden_overrides_and_service_recompile() -> Result<()> {
+    use compiler::{prepare_for_service, with_routing_mode};
+    use mihomo_contract::config::RoutingMode;
+
+    let pipe = ControllerInjection::named_pipe()?;
+    for mode in [ProfileMode::Preserve, ProfileMode::ExtractNodes] {
+        let compiled = compile_profile_layered(
+            TEXTUAL_SCALAR_TEMPLATE,
+            mode,
+            false,
+            &settings(),
+            Overrides {
+                global: Some(b"dns:\n  enable: true\n"),
+                profile: None,
+            },
+        )?;
+        let patched = with_routing_mode(compiled.as_bytes(), RoutingMode::Global)?;
+        let (service_yaml, _) = prepare_for_service(patched.as_bytes(), &pipe, Policy::default())?;
+        assert!(service_yaml.contains("48e5"));
+        assert!(!service_yaml.contains("4800000"));
+        let final_doc = yaml::parse(service_yaml.as_bytes())?;
+        let final_proxies = final_doc["proxies"]
+            .as_array()
+            .ok_or(ConfigError::InvalidYaml)?;
+        assert_eq!(final_proxies[0]["name"], json!("101"));
+        assert_eq!(final_proxies[0]["port"], json!(4430));
+        assert_eq!(final_proxies[0]["reality-opts"]["short-id"], json!("48e5"));
+        assert_eq!(
+            final_proxies[0]["xhttp-opts"]["download-settings"]["reality-opts"]["short-id"],
+            json!("4430")
+        );
+        assert_eq!(final_proxies[1]["password"], json!("12e3"));
+        assert_eq!(final_proxies[1]["dialer-proxy"], json!("101"));
+    }
+
+    let override_with_short_id = b"proxies:
+  - name: 777
+    type: vless
+    server: edge.example
+    port: 443
+    uuid: 48e5
+    reality-opts:
+      public-key: pubkey
+      short-id: 0e12
+";
+    let compiled_ov = compile_profile_layered(
+        b"rules:\n  - MATCH,DIRECT\n",
+        ProfileMode::Preserve,
+        false,
+        &settings(),
+        Overrides {
+            global: None,
+            profile: Some(override_with_short_id),
+        },
+    )?;
+    let ov_doc = yaml::parse(compiled_ov.as_bytes())?;
+    assert_eq!(ov_doc["proxies"][0]["name"], json!("777"));
+    assert_eq!(
+        ov_doc["proxies"][0]["reality-opts"]["short-id"],
+        json!("0e12")
+    );
+    Ok(())
+}
