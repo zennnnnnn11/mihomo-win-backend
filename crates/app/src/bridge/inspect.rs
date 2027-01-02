@@ -131,6 +131,7 @@ impl Inspection {
                         .and_then(|bytes| {
                             String::from_utf8(bytes).map_err(|_| "原始文件不是有效的 UTF-8 文本。")
                         }),
+                    Source::Base => Ok(mihomo_config::DESKTOP_BASE_YAML.to_owned()),
                 };
                 super::catalog::acknowledge(reply, result.map(Document::new));
             }
@@ -200,12 +201,13 @@ fn example(
         .iter()
         .find(|p| p.name == *name)
         .ok_or(READ_ERROR)?;
-    if source == Source::Raw {
-        return Ok(sources.raw(name));
+    match source {
+        Source::Base => Ok(mihomo_config::DESKTOP_BASE_YAML.to_owned()),
+        Source::Raw => Ok(sources.raw(name)),
+        Source::Effective => sources
+            .compile(profile, &snapshot.settings, sources.local(name))
+            .map_err(|e| compile_error(&e)),
     }
-    sources
-        .compile(profile, &snapshot.settings, sources.local(name))
-        .map_err(|e| compile_error(&e))
 }
 
 pub(super) fn fixture(name: &ConfigName) -> String {

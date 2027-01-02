@@ -353,7 +353,7 @@ fn foreground_and_drawer_priority() -> Result<(), Box<dyn std::error::Error>> {
         (Source::Effective, Load::Idle, Symbol::Working),
     ] {
         model.overlay = Overlay::Viewer(Viewer {
-            name: "profile.yaml".parse()?,
+            name: Some("profile.yaml".parse()?),
             display: String::new(),
             source,
             data,

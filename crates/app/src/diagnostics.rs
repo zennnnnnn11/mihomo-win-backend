@@ -10,11 +10,40 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) enum Source {
     Effective,
     Raw,
+    Base,
+}
+
+impl Source {
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Effective => 0,
+            Self::Raw => 1,
+            Self::Base => 2,
+        }
+    }
+
+    pub(crate) const fn pos(self) -> f32 {
+        match self {
+            Self::Effective => 0.,
+            Self::Raw => 1.,
+            Self::Base => 2.,
+        }
+    }
+
+    pub(crate) const fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::Effective,
+            1 => Self::Raw,
+            _ => Self::Base,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     View(usize),
+    ViewSource(usize, Source),
+    ViewBase,
     Source(Source),
     Dns,
     Kind(Kind),
@@ -39,7 +68,7 @@ impl<T> From<Result<T, &'static str>> for Load<T> {
 }
 
 pub(crate) struct Viewer {
-    pub(crate) name: ConfigName,
+    pub(crate) name: Option<ConfigName>,
     pub(crate) display: String,
     pub(crate) source: Source,
     pub(crate) data: Load<Document>,
@@ -299,7 +328,7 @@ mod tests {
         use crate::model::{AppModel, Overlay};
         let mut model = AppModel::new(true, false);
         model.overlay = Overlay::Viewer(Viewer {
-            name: "profile.yaml".parse().unwrap(),
+            name: Some("profile.yaml".parse().unwrap()),
             display: "sample".into(),
             source: Source::Raw,
             data: Load::Ready(Document::new("secret".into())),

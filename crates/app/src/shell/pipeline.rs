@@ -461,6 +461,19 @@ impl Clearway {
                     self.inspect(Operation::View(i), w, cx);
                 }
             }
+            Control::ViewSource(source) => {
+                if let Some(i) = self
+                    .model
+                    .snapshot
+                    .library
+                    .iter()
+                    .position(|p| Some(&p.name) == self.pipeline.editor.target.as_ref())
+                {
+                    self.inspect(Operation::ViewSource(i, source), w, cx);
+                } else if source == crate::diagnostics::Source::Base {
+                    self.inspect(Operation::ViewBase, w, cx);
+                }
+            }
             Control::Cancel => {
                 if clear.is_none() {
                     self.pipeline.editor.step(Input::Cancel);

@@ -181,16 +181,28 @@ impl Clearway {
         if old == source && matches!(viewer.data, Load::Loading | Load::Ready(_)) {
             return;
         }
+        let target = viewer.name.clone();
+        if source != Source::Base && target.is_none() {
+            return;
+        }
         viewer.source = source;
+        if source == Source::Base {
+            viewer.data = Load::Ready(diagnostics::Document::new(
+                mihomo_config::DESKTOP_BASE_YAML.to_owned(),
+            ));
+            self.cancel_read();
+            self.model
+                .glide(Key::Source, Pace::Control, old.pos(), source.pos());
+            return;
+        }
+        let Some(name) = target else {
+            return;
+        };
         viewer.data = Load::Loading;
         let (tx, rx) = oneshot::channel();
-        let request = Inspection::Config(viewer.name.clone(), source, tx);
-        self.model.glide(
-            Key::Source,
-            Pace::Control,
-            f32::from(old == Source::Raw),
-            f32::from(source == Source::Raw),
-        );
+        let request = Inspection::Config(name, source, tx);
+        self.model
+            .glide(Key::Source, Pace::Control, old.pos(), source.pos());
         self.read(
             request,
             rx,
@@ -203,6 +215,26 @@ impl Clearway {
             },
             cx,
         );
+    }
+
+    fn open_viewer(
+        &mut self,
+        index: usize,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.model.snapshot.library.get(index) else {
+            return;
+        };
+        self.model.open_overlay(Overlay::Viewer(Viewer {
+            name: Some(profile.name.clone()),
+            display: profile.display.clone(),
+            source,
+            data: Load::Idle,
+        }));
+        self.fields.viewer_focus.focus(window, cx);
+        self.load_config(source, cx);
     }
 
     fn query(&mut self, cx: &mut Context<Self>) {
@@ -234,18 +266,17 @@ impl Clearway {
 
     pub(super) fn inspect(&mut self, op: Operation, window: &mut Window, cx: &mut Context<Self>) {
         match op {
-            Operation::View(index) => {
-                let Some(profile) = self.model.snapshot.library.get(index) else {
-                    return;
-                };
+            Operation::View(index) => self.open_viewer(index, Source::Effective, window, cx),
+            Operation::ViewSource(index, source) => self.open_viewer(index, source, window, cx),
+            Operation::ViewBase => {
                 self.model.open_overlay(Overlay::Viewer(Viewer {
-                    name: profile.name.clone(),
-                    display: profile.display.clone(),
-                    source: Source::Effective,
+                    name: None,
+                    display: "黄金配置底座".into(),
+                    source: Source::Base,
                     data: Load::Idle,
                 }));
                 self.fields.viewer_focus.focus(window, cx);
-                self.load_config(Source::Effective, cx);
+                self.load_config(Source::Base, cx);
             }
             Operation::Source(source) => self.load_config(source, cx),
             Operation::Dns => {

@@ -193,7 +193,7 @@ pub(super) fn extract(mut root: Mapping) -> Result<Mapping> {
             }
         }
     }
-    let mut base = yaml::parse(include_bytes!("desktop.yaml"))?;
+    let mut base = yaml::parse(crate::DESKTOP_BASE_YAML.as_bytes())?;
     base.insert("proxies".into(), Value::Array(nodes));
     Ok(base)
 }

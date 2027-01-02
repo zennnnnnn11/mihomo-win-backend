@@ -23,24 +23,22 @@ fn note(ui: &Ui<'_, '_>, text: &'static str, error: bool) -> Div {
 }
 
 pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
-    let buttons = SegmentedControl::buttons(
-        ui,
-        &["最终配置", "原始文件"],
-        92.,
-        Key::Source,
-        usize::from(viewer.source == Source::Raw),
-        |i| {
-            Action::Inspect(Op::Source(if i == 0 {
-                Source::Effective
-            } else {
-                Source::Raw
-            }))
-        },
-    );
     let tools = row()
         .justify_between()
         .flex_none()
-        .child(buttons)
+        .child(if viewer.name.is_some() {
+            SegmentedControl::buttons(
+                ui,
+                &["最终配置", "原始文件", "黄金底座"],
+                84.,
+                Key::Source,
+                viewer.source.index(),
+                |i| Action::Inspect(Op::Source(Source::from_index(i))),
+            )
+            .into_any_element()
+        } else {
+            crate::components::badge(ui, "黄金底座").into_any_element()
+        })
         .when(matches!(viewer.data, Load::Ready(_)), |bar| {
             bar.child(Button::Secondary.render(ui, "复制", Action::Inspect(Op::Copy)))
         });
@@ -49,9 +47,40 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
         Load::Error(error) => note(ui, error, true),
         Load::Ready(doc) => yaml(ui, doc.len()),
     };
+    let (footer_left, footer_right) = if viewer.source == Source::Base {
+        (
+            "desktop.yaml · 内置黄金底座".to_owned(),
+            "只读  ·  仅提取节点时套用",
+        )
+    } else {
+        (
+            viewer
+                .name
+                .as_ref()
+                .map_or_else(String::new, ToString::to_string),
+            "只读  ·  可能包含敏感信息",
+        )
+    };
     super::panel(ui)
         .track_focus(&ui.fields.viewer_focus)
         .child(tools)
+        .when(viewer.source == Source::Base, |panel| {
+            panel.child(
+                div()
+                    .debug_selector(|| "viewer-base-summary".into())
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(crate::surface::CONTROL))
+                    .bg(ui.colors.subtle_hover)
+                    .border_1()
+                    .border_color(ui.colors.card_stroke)
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(ui.colors.secondary)
+                    .child("内置底座 · 2 组策略（节点选择 / 自动测速）· 国内/海外分流 DoH · 11 套 .mrs 规则 · Fake-IP 与嗅探"),
+            )
+        })
         .child(
             column()
                 .relative()
@@ -69,8 +98,8 @@ pub(super) fn viewer(ui: &Ui<'_, '_>, viewer: &Viewer) -> Div {
                 .justify_between()
                 .text_color(ui.colors.secondary)
                 .text_size(px(12.))
-                .child(number(viewer.name.to_string(), 12.).min_w_0().truncate())
-                .child("只读  ·  可能包含敏感信息"),
+                .child(number(footer_left, 12.).min_w_0().truncate())
+                .child(footer_right),
         )
 }
 

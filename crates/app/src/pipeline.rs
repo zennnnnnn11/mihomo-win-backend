@@ -59,6 +59,7 @@ pub(crate) enum Control {
     Discard,
     Retry,
     View,
+    ViewSource(crate::diagnostics::Source),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]

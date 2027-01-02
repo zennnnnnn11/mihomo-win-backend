@@ -800,7 +800,7 @@ fn nightmare_n6_n7_overview_sparkline_and_inspect_viewer() -> Check {
         let name: ConfigName = "big.yaml".parse()?;
         h.update(cx, |v, _, _| {
             v.model.open_overlay(Overlay::Viewer(Viewer {
-                name,
+                name: Some(name),
                 display: "Big".into(),
                 source: DiagSource::Effective,
                 data: DiagLoad::Ready(doc),

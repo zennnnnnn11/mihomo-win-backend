@@ -487,8 +487,11 @@ fn pipeline_viewer_and_editor_reads_are_independent() -> Check {
             if h.update(cx,|v,_,_|{
                 let Overlay::Viewer(viewer)=&v.model.overlay else {return false};
                 assert_eq!(viewer.source,Source::Effective);
-                assert_eq!(Some(&viewer.name),v.pipeline.editor.target.as_ref());
-                assert_eq!(viewer.name,v.model.snapshot.library[1].name);
+                assert_eq!(viewer.name.as_ref(), v.pipeline.editor.target.as_ref());
+                assert_eq!(
+                    viewer.name.as_ref(),
+                    Some(&v.model.snapshot.library[1].name)
+                );
                 matches!(&viewer.data, diagnostics::Load::Ready(doc) if doc.text.contains("Zürich 01"))
             })?{return Ok(());}
             std::thread::sleep(Duration::from_millis(2));
@@ -822,7 +825,70 @@ fn pipeline_runtime_difference_and_output_terminal() -> Check {
         press(cx, "pipeline-output")?;
         h.update(cx, |v, _, _| {
             assert!(matches!(&v.model.overlay, Overlay::Viewer(viewer)
-                if viewer.source == Source::Effective && Some(&viewer.name) == v.pipeline.editor.target.as_ref()));
+                if viewer.source == Source::Effective && viewer.name.as_ref() == v.pipeline.editor.target.as_ref()));
+        })?;
+        Ok(())
+    })
+}
+
+#[test]
+fn pipeline_source_cards_open_raw_and_desktop_base_viewers() -> Check {
+    fixture(|h, cx, _| {
+        assert!(cx.debug_bounds("pipeline-view-raw").is_some());
+        assert!(cx.debug_bounds("pipeline-view-base").is_some());
+        press(cx, "pipeline-view-raw")?;
+        let mut raw_ready = false;
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if h.update(cx, |v, _, _| {
+                matches!(
+                    &v.model.overlay,
+                    Overlay::Viewer(viewer)
+                        if viewer.source == Source::Raw
+                            && matches!(viewer.data, diagnostics::Load::Ready(_))
+                )
+            })? {
+                raw_ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(raw_ready, "raw viewer read timed out");
+        h.update(cx, |v, w, cx| v.activate(Action::Drawer(false), w, cx))?;
+        frames(cx);
+
+        press(cx, "pipeline-view-base")?;
+        frames(cx);
+        assert!(cx.debug_bounds("viewer-base-summary").is_some());
+        h.update(cx, |v, _, _| {
+            let Overlay::Viewer(viewer) = &v.model.overlay else {
+                return Err("expected viewer overlay".to_owned());
+            };
+            assert_eq!(viewer.source, Source::Base);
+            let diagnostics::Load::Ready(doc) = &viewer.data else {
+                return Err("expected ready desktop base document".to_owned());
+            };
+            assert!(doc.text.contains("cn-domains"));
+            assert!(doc.text.contains("enhanced-mode: fake-ip"));
+            Ok::<_, String>(())
+        })??;
+
+        // Standalone Golden Base viewing still works when no profile is selected.
+        h.update(cx, |v, w, cx| {
+            v.activate(Action::Drawer(false), w, cx);
+            v.model.snapshot.library.clear();
+            v.pipeline.editor.target = None;
+            v.activate(Action::Pipeline(Control::ViewSource(Source::Base)), w, cx);
+        })?;
+        frames(cx);
+        h.update(cx, |v, _, _| {
+            assert!(matches!(
+                &v.model.overlay,
+                Overlay::Viewer(viewer)
+                    if viewer.name.is_none()
+                        && viewer.source == Source::Base
+                        && matches!(viewer.data, diagnostics::Load::Ready(_))
+            ));
         })?;
         Ok(())
     })

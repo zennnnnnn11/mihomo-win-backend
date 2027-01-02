@@ -256,8 +256,8 @@ fn source_branch(
     };
     let active = selected.is_some() && gate.current == Some(spec.mode);
     let switchable = selected.is_some() && gate.current != Some(spec.mode);
-    let footer = if active {
-        row().child(badge(ui, status)).child(
+    let trailing = if active {
+        Some(
             Button::Ghost
                 .render_in(ui, spec.index, quick, Action::ChooseProfile)
                 .map(Button::trailing)
@@ -265,25 +265,55 @@ fn source_branch(
         )
     } else if switchable {
         let enabled = gate.allows(spec.mode);
-        row().child(badge(ui, "未参与")).child(
+        Some(
             Button::Ghost
                 .enabled(ui, "启用", action(Control::SetMode(spec.mode)), enabled)
                 .debug_selector(move || spec.switch_id.into())
                 .map(Button::trailing)
                 .when(enabled, |b| b.text_color(p.accent)),
         )
+    } else if spec.mode == ProfileMode::Preserve {
+        Some(
+            Button::Ghost
+                .render_in(ui, spec.index, quick, Action::ChooseProfile)
+                .map(Button::trailing)
+                .text_color(p.accent),
+        )
     } else {
-        row()
-            .child(badge(ui, "未参与"))
-            .when(spec.mode == ProfileMode::Preserve, |el| {
-                el.child(
-                    Button::Ghost
-                        .render_in(ui, spec.index, quick, Action::ChooseProfile)
-                        .map(Button::trailing)
-                        .text_color(p.accent),
-                )
-            })
+        None
     };
+    let trailing_empty = trailing.is_none();
+    let inspect = match spec.mode {
+        ProfileMode::Preserve if selected.is_some() => Some(
+            Button::Ghost
+                .render_in(
+                    ui,
+                    spec.index,
+                    "查看原文",
+                    action(Control::ViewSource(crate::diagnostics::Source::Raw)),
+                )
+                .debug_selector(|| "pipeline-view-raw".into())
+                .when(trailing_empty, Button::trailing)
+                .text_color(p.secondary),
+        ),
+        ProfileMode::ExtractNodes => Some(
+            Button::Ghost
+                .render_in(
+                    ui,
+                    spec.index,
+                    "查看底座",
+                    action(Control::ViewSource(crate::diagnostics::Source::Base)),
+                )
+                .debug_selector(|| "pipeline-view-base".into())
+                .when(trailing_empty, Button::trailing)
+                .text_color(p.secondary),
+        ),
+        ProfileMode::Preserve => None,
+    };
+    let actions = row().gap(px(4.)).children(inspect).children(trailing);
+    let footer = row()
+        .child(badge(ui, if active { status } else { "未参与" }))
+        .child(actions);
     let detail = if active || selected.is_none() && spec.mode == ProfileMode::Preserve {
         summary.to_owned()
     } else {

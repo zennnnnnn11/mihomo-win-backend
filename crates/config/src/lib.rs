@@ -23,6 +23,7 @@ use thiserror::Error;
 pub use tun::{EffectiveTun, LocalDnsTarget, TunInterface, effective_tun};
 
 pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
+pub const DESKTOP_BASE_YAML: &str = include_str!("desktop.yaml");
 
 #[derive(Debug, Error)]
 pub enum ConfigError {

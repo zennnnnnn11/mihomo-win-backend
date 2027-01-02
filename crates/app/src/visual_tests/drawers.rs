@@ -15,13 +15,16 @@ async fn read(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
 }
 
 pub(super) async fn viewer(handle: WindowHandle<Clearway>, cx: &mut AsyncApp) -> Check {
-    for (op, frame) in [
-        (Op::View(2), "ConfigExtracted"),
-        (Op::View(0), "ConfigEffective"),
-        (Op::Source(Source::Raw), "ConfigRaw"),
+    for (op, frame, async_read) in [
+        (Op::View(2), "ConfigExtracted", true),
+        (Op::View(0), "ConfigEffective", true),
+        (Op::Source(Source::Raw), "ConfigRaw", true),
+        (Op::Source(Source::Base), "ConfigBase", false),
     ] {
         handle.update(cx, |view, w, cx| view.activate(Action::Inspect(op), w, cx))?;
-        read(handle, cx).await?;
+        if async_read {
+            read(handle, cx).await?;
+        }
         capture(handle, frame, cx)?;
         handle.update(cx, |view, _, _| {
             assert!(view.model.pending.is_none());
