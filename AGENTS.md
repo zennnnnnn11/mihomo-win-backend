@@ -1,6 +1,6 @@
 # Clearway Agent & Maintainer Guide
 
-Concise map and non-negotiable rules for working on `mihomo-win-backend` (Clearway for Windows 11, Rust Edition 2024, GPUI 0.3.0, mihomo v1.19.36).
+Concise map and non-negotiable rules for working on `clearway` (Clearway for Windows 11, Rust Edition 2024, GPUI 0.3.0, mihomo v1.19.36).
 
 Read `docs/REQUIREMENTS.md`, `docs/ARCHITECTURE.md`, and `docs/PITFALLS.md` before changing trust boundaries, IPC, WinINet, or GPUI internals.
 
