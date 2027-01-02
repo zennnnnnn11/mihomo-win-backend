@@ -9,7 +9,7 @@ use crate::{
     bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
-    model::{Action, AppModel, DraftChange, Key, Page, Setting},
+    model::{Action, AppModel, DraftChange, Page, Setting},
     motion::{Countdown, Frame, NOTICE_LIFETIME, Pace, Presence},
     pages, surface,
     theme::{EffectiveMaterial, Palette},
@@ -22,21 +22,43 @@ use gpui::{
     px,
 };
 use mihomo_platform::backdrop;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const PROGRESS_DELAY: Duration = Duration::from_millis(150);
+const BUSY_NOTICE: &str = "请稍候，上一项操作仍在进行";
+
+fn progress_message(action: Action) -> &'static str {
+    match action {
+        Action::Desk(Desk::Test | Desk::Single(_))
+        | Action::Maintain(crate::bridge::providers::Job::Health(_)) => "正在测速…",
+        Action::Maintain(_) => "正在更新集合…",
+        Action::Collect => "正在释放内存…",
+        Action::Desk(Desk::Load) => "正在读取线路…",
+        Action::Monitor(crate::monitor::Control::RefreshRules) => "正在读取规则…",
+        Action::Monitor(crate::monitor::Control::CloseFiltered) => "正在断开匹配连接…",
+        Action::Start => "正在启动内核…",
+        Action::Reload => "正在应用配置…",
+        Action::Stop => "正在停止内核…",
+        Action::Drawer(true) => "正在读取应用列表…",
+        _ => "正在应用更改…",
+    }
+}
 
 #[derive(Default)]
 struct Notices {
     presence: Presence,
     displayed: Option<&'static str>,
     toast: Countdown,
+    progress_at: Option<Instant>,
+    timer_generation: u64,
     hovered: bool,
     available: bool,
-    generation: u64,
+    hover_generation: u64,
 }
 
 impl Notices {
     fn reset_hover(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+        self.hover_generation = self.hover_generation.wrapping_add(1);
         self.hovered = false;
     }
 
@@ -47,7 +69,7 @@ impl Notices {
             now,
         );
         let copy = copy.deadline(self.available, now);
-        toast.into_iter().chain(copy).min()
+        toast.into_iter().chain(copy).chain(self.progress_at).min()
     }
 
     fn advance(&mut self, message: Option<&'static str>, frame: &mut Frame) {
@@ -308,6 +330,7 @@ impl Meridian {
                 self.model.snapshot.update_known = true;
             }
             Event::Done(result) => {
+                self.notices.progress_at = None;
                 if self.pipeline.switching_mode() {
                     self.finish_mode(cx);
                 } else if matches!(
@@ -342,21 +365,10 @@ impl Meridian {
         if self.client.send(command) {
             self.resume.busy.set(true);
             self.model.pending = Some(action);
-            self.model.notice = Some(match action {
-                Action::Desk(Desk::Test | Desk::Single(_))
-                | Action::Maintain(crate::bridge::providers::Job::Health(_)) => "正在测速…",
-                Action::Maintain(_) => "正在更新集合…",
-                Action::Collect => "正在释放内存…",
-                Action::Desk(Desk::Load) => "正在读取线路…",
-                Action::Monitor(crate::monitor::Control::RefreshRules) => "正在读取规则…",
-                Action::Monitor(crate::monitor::Control::CloseFiltered) => "正在断开匹配连接…",
-                Action::Start => "正在启动内核…",
-                Action::Reload => "正在应用配置…",
-                Action::Stop => "正在停止内核…",
-                Action::Drawer(true) => "正在读取应用列表…",
-                _ => "正在应用更改…",
-            });
-            self.notice_changed(cx);
+            // Keep the current toast in place until progress or the reply replaces it.
+            self.notices.toast = Countdown::Off;
+            self.notices.progress_at = Some(cx.background_executor().now() + PROGRESS_DELAY);
+            self.schedule_notice(cx);
         } else {
             self.report("后台连接已关闭", cx);
         }
@@ -394,8 +406,7 @@ impl Meridian {
         self.schedule_notice(cx);
     }
 
-    // One owned wakeup for both channels. Replacing or pausing the last
-    // deadline drops the task. A queued old wakeup cannot consume new state.
+    // Share one cancellable wakeup across progress, toast dismissal and inline copy.
     fn schedule_notice(&mut self, cx: &Context<Self>) {
         let now = cx.background_executor().now();
         let Some(end) = self.notices.deadline(&mut self.model.copy, now) else {
@@ -412,19 +423,21 @@ impl Meridian {
         let timer = cx
             .background_executor()
             .timer(end.saturating_duration_since(now));
+        self.notices.timer_generation = self.notices.timer_generation.wrapping_add(1);
+        let generation = self.notices.timer_generation;
         self.notice_timer = Some((
             end,
             cx.spawn(async move |this, cx| {
                 timer.await;
                 if let Some(view) = this.upgrade() {
-                    view.update(cx, |this, cx| this.expire_notice(end, cx));
+                    view.update(cx, |this, cx| this.expire_notice(generation, cx));
                 }
             }),
         ));
     }
 
-    fn expire_notice(&mut self, end: Instant, cx: &mut Context<Self>) {
-        if self.notice_timer.as_ref().map(|(deadline, _)| *deadline) != Some(end) {
+    fn expire_notice(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.notice_timer.is_none() || self.notices.timer_generation != generation {
             return;
         }
         self.notice_timer = None;
@@ -433,13 +446,19 @@ impl Meridian {
             self.model.notice = None;
         }
         self.model.copy.expired(now);
-        self.schedule_notice(cx);
+        if self.notices.progress_at.take_if(|at| *at <= now).is_some()
+            && let Some(action) = self.model.pending
+        {
+            self.report(progress_message(action), cx);
+        } else {
+            self.schedule_notice(cx);
+        }
         cx.notify();
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
-        self.model.navigate(page);
+        self.model.navigate(page, cx.background_executor().now());
         self.pipeline.clear = None;
         self.dismiss_picker(window, cx);
         if page == Page::Pipeline {
@@ -491,6 +510,9 @@ impl Meridian {
 
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         use crate::workspace::Strip;
+        if self.model.pending == Some(action) {
+            return;
+        }
         if let Action::Desk(Desk::Strip(Strip::ImportSource, i)) = action
             && (!matches!(self.model.overlay, crate::model::Overlay::Profile)
                 || self.model.desk.edit.is_some()
@@ -557,7 +579,7 @@ impl Meridian {
                 self.scope();
             }
             _ if self.model.pending.is_some() => {
-                self.report("请稍候，上一项操作仍在进行", cx);
+                self.report(BUSY_NOTICE, cx);
             }
             Action::Hero => {
                 self.model.mark.pulse();
@@ -644,8 +666,7 @@ impl Render for Meridian {
             short,
             inert: model.blocks_page(),
         };
-        let step = model.value(Key::Page);
-        let mut body = div()
+        let body = div()
             .relative()
             .flex_1()
             .w_full()
@@ -654,21 +675,8 @@ impl Render for Meridian {
             .bg(colors.layer)
             .border_l_1()
             .border_t_1()
-            .border_color(colors.card_stroke);
-        if let Some(page) = model.outgoing {
-            let old = Ui {
-                inert: true,
-                ..view
-            };
-            body = body.child(pages::sheet(&old, page, 1. - step, -4. * step, small));
-        }
-        body = body.child(pages::sheet(
-            &view,
-            model.page,
-            step,
-            7. * (1. - step),
-            small,
-        ));
+            .border_color(colors.card_stroke)
+            .child(pages::sheet(&view, small));
         div()
             .on_children_prepainted(cx.processor(move |this, _, window, _| {
                 Frame {
@@ -732,17 +740,19 @@ impl Render for Meridian {
 fn notice(ui: &Ui<'_, '_>, notices: &Notices, msg: &'static str) -> impl IntoElement {
     let colors = ui.colors;
     let t = notices.presence.value;
-    let generation = notices.generation;
+    let generation = notices.hover_generation;
     let bottom = 24. + 72. * ui.model.drawer_motion.presence.value;
     row()
         .id(("notice", generation))
         .debug_selector(|| "notice".into())
+        .role(gpui::Role::Status)
+        .aria_label(msg)
         .opacity(t)
         .when(ui.model.toast().is_some(), |el| {
             el.occlude()
                 .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                 .on_hover(ui.cx.listener(move |this, over: &bool, _, cx| {
-                    if this.notices.generation == generation && this.notices.available {
+                    if this.notices.hover_generation == generation && this.notices.available {
                         this.notices.hovered = *over;
                         this.schedule_notice(cx);
                     }

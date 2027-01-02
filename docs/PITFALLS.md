@@ -281,6 +281,13 @@ Sort only the outer array in the controller. Put selectors first, other groups n
 - Only `Cleaning` has already completed the user and firewall work. With no registered service, validate the SYSTEM-owned root, exact ACL, transaction ID format, product record and owner before finishing that stage. Never replay purge or infer ownership from an empty ProgramData directory.
 - A retained `fonts` directory belongs to the user. Validate the app and font directory handles before reusing them. The same empty-or-fonts-only rule applies when resuming `Cleaning`. An edited or missing policy is rollback data. Only the protected `private\installation.json` identifies the enrollment.
 
+### W-036 — Default WinINet bypass list must exclude `*.local`
+- Omitting `*.local` from the default Windows system proxy bypass list routes mDNS LAN hostnames (such as printers, NAS devices and local `.local` services) through the loopback proxy. Keep `*.local` in the default bypass template in [`crates/backend/src/config.rs`](../crates/backend/src/config.rs) alongside `<local>`, loopback addresses and RFC 1918 ranges.
+
+### W-037 — Windows sleep/resume can break TUN while the controller still answers HTTP 200
+- After Modern Standby, sleep/resume, or interface churn, `mihomo.exe` can stay alive and serve `GET /configs` while its Wintun adapter, IPv4/IPv6 routes, or local DNS hijacking silently stop forwarding traffic. Never treat controller HTTP 200 as proof of TUN data-plane health.
+- On power resume or network change, inspect the real OS state in [`crates/platform/src/network.rs`](../crates/platform/src/network.rs) and classify it in the pure [`tun.rs`](../crates/service/src/supervisor/tun.rs) evaluator (adapter oper/admin status, LUID, `auto-route` coverage, underlying connectivity, and local TUN DNS probe). Suppress restarts when a competing VPN owns conflicting routes (`CompetingRoutes`) or when an administrator explicitly disabled the adapter (`AdminStatus::Down`). Enforce a 120 s recovery cooldown and bounded retry budget inside the 4,514-state BFS-verified supervisor FSM ([`supervisor/model.rs`](../crates/service/src/supervisor/model.rs)).
+
 ## 3. Meridian and GPUI 0.3.0
 
 The source references below refer to the installed crates.io 0.3.0 packages unless a different version is named. Recheck these paths on upgrades.
@@ -499,6 +506,18 @@ Observe confirmed active names on every page before the save and mode-flight gua
 
 Display names may repeat and rows can move. Keep a configuration name, expected revision and request generation with each independent draft. A late A response after A → B → A still has the wrong generation. A save may commit before a reload fails. Preserve post-submit edits and use the committed revision or re-read before the next write. A viewer request must never cancel the editor read. The [GPUI regression tests](../crates/app/src/visual_tests/pipeline.rs) delay delivery of the save result to exercise this race.
 
+### G-044 — GPUI D3D11 `paint_path` gradients and `EvenOdd` corner subtraction
+
+In `gpui_renderer_d3d11`, `path_tile_fragment` evaluates `linear_gradient` over `paint.bounds` — the unclipped bounding box of the path itself, not the clipped card. For edge-anchored watermarks partially outside the card, fading a linear gradient to `alpha = 0` inside the path erases the visible inner petals and leaves only a featureless corner smudge. Keep a positive minimum opacity across the contour (e.g. `0.62` of the wash alpha) and use solid fills for small accents like sparkles ([`pages/overview/shapes.rs`](../crates/app/src/pages/overview/shapes.rs)).
+
+Because `PathBuilder::fill()` uses `FillRule::EvenOdd`, subtracting a rounded-corner wedge only clips cleanly when the contour strictly covers the entire corner square at every animated scale and rotation. Guard subtraction with an inscribed-disk check (`covers_corner`) and lock every production stamp configuration with a convex-hull unit test so shrinking crossfades can never invert empty corner space into a colored triangle.
+
+### G-045 — Immediate progress toasts and overlapping page crossfades
+
+Writing a transient progress string (`正在应用更改…`) immediately on command dispatch and emitting `请稍候，上一项操作仍在进行` on duplicate rapid clicks of the same action causes right-anchored auto-width toasts to stretch wide for a single frame before snapping back on fast rejections (such as `请先启动内核`). Delay generic progress notices behind a cancellable 150 ms timer unified into `Notices`, and silently ignore duplicate clicks matching `model.pending` while preserving busy feedback for distinct actions ([`shell.rs`](../crates/app/src/shell.rs), [`visual_tests/drawers.rs`](../crates/app/src/visual_tests/drawers.rs)).
+
+GPUI `.opacity()` multiplies each child individually rather than compositing an offscreen layer. Rendering both an outgoing and an entering dense table page simultaneously produces muddy crossfade ghosting and a 1-frame opacity flash when alternating rapidly. Mount only the destination page and animate a single-sheet 167 ms WinUI entrance (`Key::Page` via `Pace::Control`), snapping immediately under reduced motion with zero idle frames.
+
 ---
 
 ## 4. Configuration and session consistency
@@ -558,3 +577,7 @@ During startup, poll only `GET /configs` under the existing readiness deadline. 
 ### C-010 — Session 0 has no notification area
 
 PowerShell Direct runs the guest verification harness in Session 0. The native tray test there reported `Registered(false)`. An elevated token does not supply an Explorer taskbar. Run the [native tray test](../crates/platform/src/tray.rs) separately on the signed-in guest desktop. Keep the registration, taskbar recreation, activation and cleanup assertions intact. See [VM verification](ARCHITECTURE.md#vm-verification).
+
+### C-011 — Unquoted YAML scalars need destination-aware preservation after alias expansion
+
+Unquoted textual YAML values such as REALITY `short-id: 48e5` or numeric proxy names can be typed as floats or integers during YAML parsing, corrupting compiled configs and breaking handshakes. Preserve scalar text based on the resolved destination path **after** anchor/alias and `<<` merge-key expansion across raw profiles, golden configs, overrides and service recompilation ([`crates/config/src/yaml.rs`](../crates/config/src/yaml.rs)).

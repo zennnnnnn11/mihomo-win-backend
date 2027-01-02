@@ -294,7 +294,6 @@ pub(crate) struct AppModel {
     pub(crate) snapshot: Snapshot,
     pub(crate) duplicate_displays: std::collections::HashSet<String>,
     pub(crate) page: Page,
-    pub(crate) outgoing: Option<Page>,
     pub(crate) system_motion: bool,
     pub(crate) appearance: Appearance,
     pub(crate) metrics: Metrics,
@@ -328,7 +327,6 @@ impl AppModel {
             snapshot: Snapshot::empty(State::Connecting),
             duplicate_displays: std::collections::HashSet::new(),
             page: Page::Overview,
-            outgoing: None,
             metrics: Metrics::default(),
             advanced: false,
             overlay: Overlay::Closed,
@@ -509,10 +507,14 @@ impl AppModel {
         }
     }
     pub(crate) fn glide(&mut self, key: Key, pace: Pace, initial: f32, target: f32) {
+        self.glide_at(key, pace, initial, target, Instant::now());
+    }
+
+    fn glide_at(&mut self, key: Key, pace: Pace, initial: f32, target: f32, now: Instant) {
         self.tracks
             .entry(key)
             .or_insert_with(|| Track::new(pace, initial))
-            .to(target, Instant::now());
+            .to(target, now);
     }
 
     pub(crate) fn toast(&self) -> Option<&'static str> {
@@ -623,9 +625,6 @@ impl AppModel {
             self.values.insert(key, value);
             true
         });
-        if self.value(Key::Page) >= 1. {
-            self.outgoing = None;
-        }
     }
 
     pub(crate) fn switch_value(&self, setting: Setting, on: bool) -> f32 {
@@ -682,14 +681,19 @@ impl AppModel {
             )
         });
     }
-    pub(crate) fn navigate(&mut self, page: Page) {
+    pub(crate) fn navigate(&mut self, page: Page, now: Instant) {
         if self.page != page {
             self.clear_feedback();
-            self.outgoing = Some(self.page);
             self.page = page;
             self.tracks.remove(&Key::Page);
-            self.glide(Key::Page, Pace::Page, 0., 1.);
-            self.glide(Key::Navigation, Pace::Control, 0., f32::from(page as u8));
+            self.glide_at(Key::Page, Pace::Control, 0., 1., now);
+            self.glide_at(
+                Key::Navigation,
+                Pace::Control,
+                0.,
+                f32::from(page as u8),
+                now,
+            );
         }
     }
 
@@ -841,14 +845,19 @@ mod tests {
     }
 
     #[test]
-    fn every_page_settles_with_os_animation_disabled() {
-        let mut model = AppModel::new(true, false);
-        for page in Page::ALL {
-            model.navigate(page);
-            model.advance(&mut Frame::new(model.reduced()));
-            assert_eq!(model.page, page);
-            assert!(model.outgoing.is_none());
-            assert!((model.value(Key::Navigation) - f32::from(page as u8)).abs() < 1e-6);
+    fn every_page_settles_immediately_with_system_or_local_motion_disabled() {
+        for system_motion in [false, true] {
+            let mut model = AppModel::new(true, system_motion);
+            model.appearance.motion = !system_motion;
+            for page in Page::ALL {
+                let mut frame = Frame::new(model.reduced());
+                model.navigate(page, frame.now);
+                model.advance(&mut frame);
+                assert_eq!(model.page, page);
+                assert!((model.value(Key::Page) - 1.).abs() < f32::EPSILON);
+                assert!((model.value(Key::Navigation) - f32::from(page as u8)).abs() < 1e-6);
+                assert!(!frame.is_active());
+            }
         }
     }
     #[test]

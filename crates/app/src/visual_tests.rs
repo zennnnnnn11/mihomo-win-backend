@@ -572,7 +572,7 @@ async fn review(
         })?;
         handle.update(cx, |view, _, _| {
             assert_eq!(view.model.page, page);
-            assert!(view.model.outgoing.is_none());
+            assert!((view.model.value(crate::model::Key::Page) - 1.).abs() < f32::EPSILON);
         })?;
         handle.update(cx, |view, _, _| {
             seed(view, page);

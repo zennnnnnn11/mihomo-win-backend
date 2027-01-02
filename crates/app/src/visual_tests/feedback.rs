@@ -34,6 +34,49 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Result<Bounds<P
         .ok_or_else(|| format!("missing {selector}"))
 }
 
+#[test]
+fn rapid_rules_activity_switches_mount_only_the_entering_page_and_settle() -> Check {
+    fixture(Page::Overview, |handle, cx| {
+        let top = bounds(cx, "sheet-Overview")?.top();
+        for (page, current, previous) in [
+            (Page::Rules, "sheet-Rules", "sheet-Activity"),
+            (Page::Activity, "sheet-Activity", "sheet-Rules"),
+        ]
+        .into_iter()
+        .cycle()
+        .take(6)
+        {
+            cx.update(|w, cx| click(w, cx, 90., nav_center(page, w.viewport_size().height)));
+            for (ms, offset, step) in [(0, 8., 0.), (21, 4., 0.5)] {
+                draw_after(cx, ms);
+                assert!(cx.debug_bounds("sheet-Overview").is_none());
+                assert!(cx.debug_bounds(previous).is_none());
+                assert_eq!(bounds(cx, current)?.top(), top + px(offset));
+                handle.update(cx, |view, _, _| {
+                    assert_eq!(view.model.page, page);
+                    assert!((view.model.value(Key::Page) - step).abs() < 0.01);
+                })?;
+            }
+        }
+        draw_after(cx, 146);
+        assert_eq!(bounds(cx, "sheet-Activity")?.top(), top);
+        assert!(cx.debug_bounds("sheet-Rules").is_none());
+        handle.update(cx, |view, _, _| {
+            assert!((view.model.value(Key::Page) - 1.).abs() < f32::EPSILON);
+            assert!(
+                (view.model.value(Key::Navigation) - f32::from(Page::Activity as u8)).abs()
+                    < f32::EPSILON
+            );
+        })?;
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.draw(cx).clear(cx);
+            assert_eq!(w.simulate_next_frame(cx), 0);
+        });
+        Ok(())
+    })
+}
+
 fn first_flow(
     handle: Handle,
     cx: &mut VisualTestContext,

@@ -497,6 +497,7 @@ impl Meridian {
             | Control::RefreshRules
                 if busy =>
             {
+                self.report(super::BUSY_NOTICE, cx);
                 return;
             }
             Control::CloseFiltered | Control::CloseAll => {

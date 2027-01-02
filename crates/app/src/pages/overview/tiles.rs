@@ -11,6 +11,7 @@ use crate::{
     workspace::delay,
 };
 use gpui::{Div, Rgba, div, prelude::*, px, rgb};
+use mihomo_backend::windows::ProxyOwnership;
 
 fn quick_icon(p: &Palette, icon: impl IntoElement, ink: Rgba, t: f32) -> Div {
     row()
@@ -141,13 +142,75 @@ pub(super) fn outbound(ui: &Ui<'_, '_>) -> Div {
 fn proxy_detail(s: &Snapshot) -> String {
     let label = proxy_label(s);
     // Only the live snapshot confirms a listening port. Saved settings can be pending.
-    if s.state == State::Running
-        && let Some(port) = s.port
-    {
-        format!("{label} · :{port}")
-    } else {
-        label.to_owned()
+    match s.state {
+        State::Running => s
+            .port
+            .map_or_else(|| label.to_owned(), |port| format!("{label} · :{port}")),
+        State::Offline
+        | State::Connecting
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping
+        | State::Retrying
+        | State::Failed(_) => {
+            let auto_resume = s.ownership() == Some(ProxyOwnership::Unowned)
+                && s.settings.system_proxy_enabled
+                && !s.settings.system_proxy_overridden;
+            if auto_resume {
+                format!("{label} · 启动后恢复")
+            } else {
+                label.to_owned()
+            }
+        }
     }
+}
+
+fn tun_detail(s: &Snapshot) -> String {
+    if let Some(diff) = s.tun_difference() {
+        return diff.to_owned();
+    }
+    let stack = Group::Stack.label(s);
+    let enabled = s.settings.runtime.tun.enable;
+    let status = match s.state {
+        State::Running if enabled => "接管系统流量",
+        State::Offline
+        | State::Connecting
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping
+        | State::Retrying
+        | State::Failed(_)
+            if enabled =>
+        {
+            "启动后接管"
+        }
+        State::Running
+        | State::Offline
+        | State::Connecting
+        | State::Stopped
+        | State::Starting
+        | State::Reloading
+        | State::Stopping
+        | State::Retrying
+        | State::Failed(_) => "未启用",
+    };
+    format!("{stack} · {status}")
+}
+
+fn tun_active(s: &Snapshot, hero_running: f32, switch: f32) -> f32 {
+    let running = unit(hero_running);
+    if s.tun_difference().is_some()
+        && let Some(applied) = s.applied
+    {
+        return if applied.runtime.tun_enabled {
+            running
+        } else {
+            0.
+        };
+    }
+    running * unit(switch)
 }
 
 pub(super) fn proxy(ui: &Ui<'_, '_>) -> Div {
@@ -181,13 +244,10 @@ pub(super) fn proxy(ui: &Ui<'_, '_>) -> Div {
 pub(super) fn tun(ui: &Ui<'_, '_>) -> Div {
     let s = &ui.model.snapshot;
     let p = ui.colors;
-    let t = toggle_progress(ui, Setting::Tun);
+    let t = tun_active(s, ui.model.hero_running, toggle_progress(ui, Setting::Tun));
     let sky = rgb(if p.dark { 0x62_cfff } else { 0x02_77b0 });
     let icon = quick_icon(p, icons::network_adapter(), sky, t);
-    let detail = s.tun_difference().map_or_else(
-        || format!("{} · 接管系统流量", Group::Stack.label(s)),
-        str::to_owned,
-    );
+    let detail = tun_detail(s);
     let control = ToggleSwitch::control(ui, Setting::Tun, "TUN 虚拟网卡", detail.clone())
         .debug_selector(|| "tun-switch".into());
     Card::panel(ui)
@@ -205,6 +265,37 @@ pub(super) fn tun(ui: &Ui<'_, '_>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mihomo_backend::{
+        config::RoutingMode,
+        lifecycle::{AppliedConfig, LiveRuntime},
+        update::Sha256Digest,
+        windows::{ProxySettings, SystemProxyStatus},
+    };
+    use std::num::NonZeroU16;
+
+    fn status(ownership: ProxyOwnership) -> SystemProxyStatus {
+        SystemProxyStatus {
+            connection: None,
+            ownership,
+            current: ProxySettings {
+                flags: 1,
+                server: None,
+                bypass: None,
+                auto_config_url: None,
+            },
+        }
+    }
+
+    fn applied(tun_enabled: bool) -> AppliedConfig {
+        AppliedConfig {
+            runtime: LiveRuntime {
+                mode: RoutingMode::Rule,
+                mixed_port: NonZeroU16::MIN,
+                tun_enabled,
+            },
+            digest: Sha256Digest([0; 32]),
+        }
+    }
 
     #[test]
     fn saved_port_is_never_reported_as_a_live_listener() {
@@ -214,5 +305,53 @@ mod tests {
         assert_eq!(proxy_detail(&s), "状态未知 · :7890");
         s.state = State::Stopped;
         assert_eq!(proxy_detail(&s), "状态未知");
+    }
+
+    #[test]
+    fn stopped_proxy_surfaces_auto_resume_only_when_unowned_and_not_overridden() {
+        let mut s = Snapshot::empty(State::Stopped);
+        s.proxy = Some(status(ProxyOwnership::Unowned));
+        s.settings.system_proxy_enabled = false;
+        assert_eq!(proxy_detail(&s), "未接管");
+
+        s.settings.system_proxy_enabled = true;
+        assert_eq!(proxy_detail(&s), "未接管 · 启动后恢复");
+
+        s.settings.system_proxy_overridden = true;
+        assert_eq!(proxy_detail(&s), "外部已更改");
+
+        s.settings.system_proxy_overridden = false;
+        s.proxy = Some(status(ProxyOwnership::RestorePending));
+        assert_eq!(proxy_detail(&s), "待恢复");
+    }
+
+    #[test]
+    fn tun_copy_and_glow_distinguish_live_takeover_from_saved_intent() {
+        let mut s = Snapshot::empty(State::Stopped);
+        let stack = Group::Stack.label(&s);
+        s.settings.runtime.tun.enable = false;
+        assert_eq!(tun_detail(&s), format!("{stack} · 未启用"));
+        assert!((tun_active(&s, 0., 0.) - 0.).abs() < f32::EPSILON);
+
+        s.settings.runtime.tun.enable = true;
+        assert_eq!(tun_detail(&s), format!("{stack} · 启动后接管"));
+        assert!((tun_active(&s, 0., 1.) - 0.).abs() < f32::EPSILON);
+
+        s.state = State::Running;
+        s.applied = Some(applied(true));
+        assert_eq!(tun_detail(&s), format!("{stack} · 接管系统流量"));
+        assert!((tun_active(&s, 1., 1.) - 1.).abs() < f32::EPSILON);
+
+        s.settings.runtime.tun.enable = false;
+        assert_eq!(tun_detail(&s), "当前已开启 · 关闭尚未生效");
+        assert!((tun_active(&s, 1., 0.) - 1.).abs() < f32::EPSILON);
+
+        s.applied = Some(applied(false));
+        assert_eq!(tun_detail(&s), format!("{stack} · 未启用"));
+        assert!((tun_active(&s, 1., 0.) - 0.).abs() < f32::EPSILON);
+
+        s.settings.runtime.tun.enable = true;
+        assert_eq!(tun_detail(&s), "当前已关闭 · 开启尚未生效");
+        assert!((tun_active(&s, 1., 1.) - 0.).abs() < f32::EPSILON);
     }
 }

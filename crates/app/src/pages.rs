@@ -171,7 +171,7 @@ fn panel(ui: &Ui<'_, '_>) -> Div {
 use crate::{
     bridge::{ConfigSync, Snapshot, State},
     components::{ActionButton, Card, InfoBar, ToggleSwitch, Ui, column, field, row},
-    model::{Action, ExitFace, Overlay, Page, Setting},
+    model::{Action, ExitFace, Key, Overlay, Page, Setting},
 };
 use gpui::{Div, Stateful, div, prelude::*, px};
 use mihomo_backend::{lifecycle::CoreFailure, windows::ProxyOwnership};
@@ -225,21 +225,18 @@ fn proxy(ui: &Ui<'_, '_>) -> Div {
         ToggleSwitch::render(ui, Setting::Proxy, "系统代理", detail)
     }
 }
-pub(crate) fn sheet(
-    ui: &Ui<'_, '_>,
-    page: Page,
-    opacity: f32,
-    offset: f32,
-    small: bool,
-) -> Stateful<Div> {
+pub(crate) fn sheet(ui: &Ui<'_, '_>, small: bool) -> Stateful<Div> {
+    let page = ui.model.page;
+    let step = ui.model.value(Key::Page);
     let overview = page == Page::Overview;
     let sheet = column()
         .id(page.title())
+        .debug_selector(|| format!("sheet-{page:?}"))
         .absolute()
-        .top(px(offset))
+        .top(px(8. * (1. - step)))
         .left_0()
         .size_full()
-        .opacity(opacity)
+        .opacity(step)
         .when(
             !ui.inert || ui.model.drawer(),
             gpui::InteractiveElement::occlude,

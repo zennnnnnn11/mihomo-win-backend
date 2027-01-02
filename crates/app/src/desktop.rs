@@ -39,8 +39,9 @@ impl Resume {
         let mut model = AppModel::new(preview, animations);
         model.appearance = self.appearance.get();
         model.background = self.background.get();
-        model.navigate(self.page.get());
-        model.advance(&mut Frame::new(true));
+        let mut frame = Frame::new(true);
+        model.navigate(self.page.get(), frame.now);
+        model.advance(&mut frame);
         // An outstanding reply belongs to the previous view. Block another
         // mutation until it arrives, without accepting any discarded drafts.
         model.pending = self.busy.get().then_some(Action::Refresh);
@@ -566,7 +567,7 @@ mod tests {
         let restored = memory.restore(true, true);
         assert_eq!(restored.page, Page::Rules);
         assert_eq!(restored.appearance, memory.appearance.get());
-        assert!(restored.outgoing.is_none());
+        assert!((restored.value(crate::model::Key::Page) - 1.).abs() < f32::EPSILON);
         bridge.shutdown().unwrap();
     }
 }

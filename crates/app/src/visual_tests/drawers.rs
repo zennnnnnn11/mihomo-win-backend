@@ -654,6 +654,148 @@ fn notice_hover_pauses_and_replacement_owns_its_deadline() -> Check {
 }
 
 #[test]
+fn rapid_proxy_rejections_keep_the_same_notice_and_renew_its_lifetime() -> Check {
+    use crate::bridge::{Metrics, State};
+    let app = gpui::TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        gpui_platform::current_platform(false).text_system(),
+    );
+    let (_feed, metrics) = tokio::sync::watch::channel(Metrics::default());
+    with_events(app, Some(metrics), |handle, cx, events| {
+        let mut deliver = |cx: &mut VisualTestContext| -> Check {
+            let event = events.blocking_recv().ok_or("missing preview reply")?;
+            handle.update(cx, |view, w, cx| view.event(event, w, cx))?;
+            Ok(())
+        };
+        cx.simulate_resize(size(px(1080.), px(710.)));
+        cx.simulate_accessibility_activation();
+        handle.update(cx, |view, w, cx| view.activate(Action::Stop, w, cx))?;
+        deliver(cx)?;
+        deliver(cx)?;
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.snapshot.state, State::Stopped);
+        })?;
+        // Let the stop confirmation enter and leave before the first real click.
+        for ms in [0, 167, 1600, 167] {
+            draw_after(cx, ms);
+        }
+        assert!(cx.debug_bounds("notice").is_none());
+        let proxy = cx
+            .debug_bounds("proxy-switch")
+            .ok_or("missing proxy switch")?
+            .center();
+        let click_proxy = |cx: &mut VisualTestContext| -> Check {
+            cx.update(|w, cx| click(w, cx, proxy.x.into(), proxy.y.into()));
+            handle.update(cx, |view, _, _| {
+                assert_eq!(view.model.pending, Some(Action::Toggle(Setting::Proxy)));
+            })?;
+            Ok(())
+        };
+        click_proxy(cx)?;
+        draw_after(cx, 0);
+        assert!(cx.debug_bounds("notice").is_none());
+        deliver(cx)?;
+        deliver(cx)?;
+        draw_after(cx, 0);
+        let width = cx
+            .debug_bounds("notice")
+            .ok_or("missing rejection")?
+            .size
+            .width;
+        let check_frame = |cx: &mut VisualTestContext, ms| -> Check {
+            draw_after(cx, ms);
+            assert_eq!(
+                cx.debug_bounds("notice")
+                    .ok_or("notice vanished")?
+                    .size
+                    .width,
+                width
+            );
+            handle.update(cx, |view, w, _| {
+                assert_eq!(view.model.notice, Some("请先启动内核"));
+                assert!(
+                    w.debug_a11y_tree_json()
+                        .is_some_and(|tree| tree.contains("请先启动内核"))
+                );
+            })?;
+            Ok(())
+        };
+        check_frame(cx, 167)?;
+        check_frame(cx, 1590)?;
+        click_proxy(cx)?;
+        check_frame(cx, 0)?;
+        check_frame(cx, 16)?; // Cross the previous dismissal deadline while pending.
+        click_proxy(cx)?;
+        check_frame(cx, 0)?;
+        deliver(cx)?; // The snapshot precedes Done and must not release the command.
+        check_frame(cx, 16)?;
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.pending, Some(Action::Toggle(Setting::Proxy)));
+        })?;
+        deliver(cx)?;
+        check_frame(cx, 0)?;
+        handle.update(cx, |view, _, _| assert!(view.model.pending.is_none()))?;
+        check_frame(cx, 150)?;
+        check_frame(cx, 1449)?;
+        draw_after(cx, 1);
+        handle.update(cx, |view, _, _| assert!(view.model.notice.is_none()))?;
+        draw_after(cx, 167);
+        assert!(cx.debug_bounds("notice").is_none());
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.draw(cx).clear(cx);
+            assert_eq!(w.simulate_next_frame(cx), 0);
+        });
+        Ok(())
+    })
+}
+
+#[test]
+fn slow_command_shows_progress_only_for_its_own_deadline_and_reports_other_actions() -> Check {
+    use crate::bridge::Event;
+    with_fixture(|handle, cx| {
+        cx.simulate_resize(size(px(1080.), px(710.)));
+        handle.update(cx, |view, w, cx| view.activate(Action::Stop, w, cx))?;
+        draw_after(cx, 100);
+        assert!(cx.debug_bounds("notice").is_none());
+        handle.update(cx, |view, w, cx| {
+            view.event(Event::Done(Err("retry".into())), w, cx);
+            view.activate(Action::Stop, w, cx);
+        })?;
+        for ms in [50, 99] {
+            draw_after(cx, ms);
+            handle.update(cx, |view, _, _| {
+                assert_eq!(view.model.notice, Some("retry"));
+            })?;
+        }
+        // A duplicate at 149 ms must not postpone the original wakeup.
+        handle.update(cx, |view, w, cx| view.activate(Action::Stop, w, cx))?;
+        draw_after(cx, 1);
+        assert!(cx.debug_bounds("notice").is_some());
+        handle.update(cx, |view, w, cx| {
+            assert_eq!(view.model.notice, Some("正在停止内核…"));
+            view.activate(Action::Stop, w, cx);
+            assert_eq!(view.model.notice, Some("正在停止内核…"));
+        })?;
+        draw_after(cx, 167);
+        let proxy = cx
+            .debug_bounds("proxy-switch")
+            .ok_or("missing proxy switch")?
+            .center();
+        cx.update(|w, cx| click(w, cx, proxy.x.into(), proxy.y.into()));
+        draw_after(cx, 0);
+        handle.update(cx, |view, w, cx| {
+            assert_eq!(view.model.notice, Some("请稍候，上一项操作仍在进行"));
+            assert_eq!(view.model.pending, Some(Action::Stop));
+            view.event(Event::Done(Ok("stopped")), w, cx);
+            assert_eq!(view.model.notice, Some("stopped"));
+        })?;
+        Ok(())
+    })
+}
+
+#[test]
 fn endpoint_copy_is_independent_of_progress_and_does_not_float() -> Check {
     use crate::motion::Countdown;
     with_fixture(|handle, cx| {
@@ -666,16 +808,17 @@ fn endpoint_copy_is_independent_of_progress_and_does_not_float() -> Check {
         })?;
         draw_after(cx, 0);
         assert!(cx.debug_bounds("notice").is_none());
-        let progress = handle
-            .update(cx, |view, w, cx| {
-                view.activate(Action::Hero, w, cx);
-                assert!(view.model.pending.is_some());
-                let progress = view.model.notice;
-                view.activate(Action::Endpoint, w, cx);
-                assert_eq!(view.model.notice, progress);
-                progress
-            })?
-            .ok_or("missing progress")?;
+        handle.update(cx, |view, w, cx| {
+            view.activate(Action::Hero, w, cx);
+            assert!(view.model.pending.is_some());
+            assert!(view.model.notice.is_none());
+        })?;
+        draw_after(cx, 150);
+        handle.update(cx, |view, w, cx| {
+            assert_eq!(view.model.notice, Some("正在应用更改…"));
+            view.activate(Action::Endpoint, w, cx);
+            assert_eq!(view.model.notice, Some("正在应用更改…"));
+        })?;
         draw_after(cx, 0);
         assert_eq!(
             cx.debug_bounds("notice")
@@ -686,7 +829,7 @@ fn endpoint_copy_is_independent_of_progress_and_does_not_float() -> Check {
         draw_after(cx, 5000);
         handle.update(cx, |view, _, _| {
             assert_eq!(view.model.copy, Countdown::Off);
-            assert_eq!(view.model.notice, Some(progress));
+            assert_eq!(view.model.notice, Some("正在应用更改…"));
         })?;
         Ok(())
     })
