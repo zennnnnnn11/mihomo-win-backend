@@ -196,6 +196,20 @@ pub(crate) fn network_adapter() -> Canvas<()> {
     })
 }
 
+pub(crate) fn refresh() -> Canvas<()> {
+    mark(16., 1.35, |pen| {
+        pen.path.move_to(pen.at(15.5, 11.5));
+        pen.path.arc_to(
+            point(px(5.7), px(5.7)),
+            px(0.),
+            true,
+            true,
+            pen.at(14.8, 7.),
+        );
+        pen.line(&[(14.8, 3.5), (14.8, 7.), (11.3, 7.)]);
+    })
+}
+
 pub(crate) fn forward() -> Canvas<()> {
     mark(16., 1.25, |pen| pen.line(&[(6., 4.), (10., 8.), (6., 12.)]))
 }

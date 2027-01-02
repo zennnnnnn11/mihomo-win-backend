@@ -398,8 +398,11 @@ fn core_buttons(ui: &Ui<'_, '_>, placement: CoreButtons) -> Div {
     };
     row()
         .when(placement != CoreButtons::HeroRecovery, |el| {
-            el.gap(px(8.))
-                .child(ActionButton::Primary.render(ui, label, action))
+            el.gap(px(8.)).child(
+                ActionButton::Primary
+                    .render(ui, label, action)
+                    .debug_selector(|| format!("core-{label}")),
+            )
         })
         .when(action == Action::Start && s.library.len() > 1, |el| {
             el.child(ghost(

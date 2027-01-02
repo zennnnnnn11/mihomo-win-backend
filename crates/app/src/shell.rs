@@ -9,7 +9,7 @@ use crate::{
     bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
-    model::{Action, AppModel, DraftChange, Page, Setting},
+    model::{Action, AppModel, DraftChange, Exit, Page, Setting},
     motion::{Countdown, Frame, NOTICE_LIFETIME, Pace, Presence},
     pages, surface,
     theme::{EffectiveMaterial, Palette},
@@ -101,6 +101,7 @@ pub(crate) struct Meridian {
     notice_timer: Option<(Instant, Task<()>)>,
     local_file: Option<std::path::PathBuf>,
     pub(crate) read_task: Option<Task<()>>,
+    pub(crate) exit_task: Option<Task<()>>,
 }
 
 impl Meridian {
@@ -188,14 +189,13 @@ impl Meridian {
             cx.notify();
         })
         .detach();
-        let scroll = crate::scroll::Scrolls::default();
         let mut view = Self {
             material: EffectiveMaterial::Solid,
             visible: window.is_visible(),
             model,
             fields: Fields::new(window, cx),
             pipeline: Pipeline::new(cx),
-            scroll,
+            scroll: crate::scroll::Scrolls::default(),
             _metrics: metric_task,
             _material_changes: material_changes,
             client,
@@ -207,6 +207,7 @@ impl Meridian {
             notice_timer: None,
             local_file: None,
             read_task: None,
+            exit_task: None,
         };
         view.refresh_material(window, cx);
         view.scope();
@@ -278,12 +279,7 @@ impl Meridian {
                     self.close_sheet(window, cx);
                 }
                 self.fields.sync(&s.settings, cx);
-                if s.state != self.model.snapshot.state
-                    && let crate::model::Overlay::Dns(lookup) = &mut self.model.overlay
-                {
-                    lookup.invalidate();
-                    self.cancel_read();
-                }
+                self.reconcile_dns(s.state);
                 let load = self.model.page == Page::Proxies
                     && self.model.snapshot.state != State::Running
                     && s.state == State::Running
@@ -355,6 +351,9 @@ impl Meridian {
             Event::Saved(Ok(_)) | Event::StopReply(_) => {}
             Event::Warning(msg) | Event::Saved(Err(msg)) => self.report(msg, cx),
         }
+        if self.model.exit == Exit::Idle {
+            self.exit_task = None;
+        }
         cx.notify();
     }
     fn report(&mut self, msg: &'static str, cx: &Context<Self>) {
@@ -362,7 +361,19 @@ impl Meridian {
         self.notice_changed(cx);
     }
     pub(crate) fn dispatch(&mut self, action: Action, command: Command, cx: &Context<Self>) {
+        use crate::bridge::catalog::{Probe, ProfileOp};
+        let changes_exit = matches!(
+            command,
+            Command::StopCore
+                | Command::RestartCore
+                | Command::ReloadCore
+                | Command::SetRoutingMode(_)
+                | Command::Nodes(Probe::Select(..) | Probe::Unfix(_))
+        ) || matches!(&command, Command::Profile(op) if matches!(**op, ProfileOp::Activate(_)));
         if self.client.send(command) {
+            if changes_exit {
+                self.cancel_exit();
+            }
             self.resume.busy.set(true);
             self.model.pending = Some(action);
             // Keep the current toast in place until progress or the reply replaces it.
@@ -508,6 +519,12 @@ impl Meridian {
         )
     }
 
+    fn copy_endpoint(&mut self, address: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(address));
+        self.model.copy = Countdown::Paused(NOTICE_LIFETIME);
+        self.schedule_notice(cx);
+    }
+
     pub(crate) fn activate(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         use crate::workspace::Strip;
         if self.model.pending == Some(action) {
@@ -547,10 +564,9 @@ impl Meridian {
                 window.blur(cx);
             }
             Action::Drawer(false) => self.close_sheet(window, cx),
+            Action::CopyExit => self.copy_exit(cx),
             Action::Endpoint if let Some(address) = self.model.snapshot.endpoint() => {
-                cx.write_to_clipboard(ClipboardItem::new_string(address));
-                self.model.copy = Countdown::Paused(NOTICE_LIFETIME);
-                self.schedule_notice(cx);
+                self.copy_endpoint(address, cx);
             }
             Action::Toggle(Setting::Mica | Setting::Motion) => {
                 if let Some(command) = self.model.command(action) {
@@ -581,6 +597,7 @@ impl Meridian {
             _ if self.model.pending.is_some() => {
                 self.report(BUSY_NOTICE, cx);
             }
+            Action::CheckExit => self.check_exit(cx),
             Action::Hero => {
                 self.model.mark.pulse();
                 self.dispatch(action, Command::Refresh, cx);

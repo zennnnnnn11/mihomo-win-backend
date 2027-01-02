@@ -1,13 +1,15 @@
-//! Private reads belong to the requesting editor or drawer, outside Desktop's cache.
+//! Private reads belong to the requesting view, outside Desktop's cache.
 use super::{Snapshot, State};
 use crate::diagnostics::{Document, STOPPED, Source, TYPES};
 use mihomo_backend::{
     Backend, ConfigName, ProfileRevision,
     controller::{DnsAnswer, DnsRecordType as Kind, DnsResponse},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, &'static str>>;
+pub(super) type ExitReply = Reply<mihomo_backend::ExitIp>;
+
 pub(crate) struct EditorData {
     pub(crate) revision: ProfileRevision,
     pub(crate) text: Option<String>,
@@ -66,6 +68,7 @@ fn source_summary(raw: &[u8], mode: mihomo_backend::ProfileMode) -> mihomo_confi
 }
 
 pub(crate) enum Inspection {
+    Exit(ExitReply),
     Editor(ConfigName, Reply<EditorData>),
     Config(ConfigName, Source, Reply<Document>),
     Dns(String, Kind, Reply<DnsResponse>),
@@ -94,8 +97,13 @@ fn compile_error(error: &mihomo_backend::ConfigError) -> &'static str {
 }
 const READ_ERROR: &str = "无法读取配置，请检查文件及目录权限。";
 impl Inspection {
-    pub(super) async fn live(self, backend: &Backend) {
+    pub(super) async fn live(self, backend: &Backend, exits: &mpsc::UnboundedSender<ExitReply>) {
         match self {
+            Self::Exit(reply) => {
+                if let Err(closed) = exits.send(reply) {
+                    super::catalog::acknowledge(closed.0, Err("后台连接已关闭"));
+                }
+            }
             Self::Editor(name, reply) => {
                 if !reply.is_closed() {
                     let result = backend
@@ -140,6 +148,9 @@ impl Inspection {
 
     pub(super) fn preview(self, snapshot: &Snapshot, sources: &super::fixtures::Sources) {
         match self {
+            Self::Exit(reply) => {
+                super::catalog::acknowledge(reply, super::preview::current_exit(snapshot.state));
+            }
             Self::Editor(name, reply) => {
                 if !reply.is_closed() {
                     let result = snapshot
@@ -283,6 +294,22 @@ fn response(input: &str, kind: Kind) -> DnsResponse {
 mod tests {
     use super::*;
     use crate::bridge::{Service, preview::Preview};
+
+    #[tokio::test]
+    async fn preview_exit_requires_a_running_core() -> Result<(), Box<dyn std::error::Error>> {
+        let mut preview = Preview::new();
+        preview
+            .execute(crate::bridge::Command::StopCore)
+            .await
+            .map_err(crate::bridge::CommandError::message)?;
+        let (tx, rx) = oneshot::channel();
+        preview
+            .execute(crate::bridge::Command::Inspect(Inspection::Exit(tx)))
+            .await
+            .map_err(crate::bridge::CommandError::message)?;
+        assert_eq!(rx.await?, Err("请先启动内核"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn effective_yaml_applies_override_then_settings_and_failures_leave_raw_accessible()

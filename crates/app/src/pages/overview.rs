@@ -1,3 +1,4 @@
+mod exit;
 mod shapes;
 mod spark;
 mod tiles;
@@ -104,9 +105,11 @@ fn hero(ui: &Ui<'_, '_>, small: bool) -> (Div, Option<Div>) {
     };
     let actions = match state {
         State::Failed(_) | State::Retrying => super::core_buttons(ui, CoreButtons::HeroRecovery),
-        State::Running if s.sync != ConfigSync::Current => {
-            row().child(ActionButton::Primary.render(ui, text, action))
-        }
+        State::Running if s.sync != ConfigSync::Current => row().child(
+            ActionButton::Primary
+                .render(ui, text, action)
+                .debug_selector(|| format!("core-{text}")),
+        ),
         State::Running
         | State::Offline
         | State::Connecting
@@ -158,7 +161,20 @@ fn hero(ui: &Ui<'_, '_>, small: bool) -> (Div, Option<Div>) {
                             ),
                     ),
                 )
-                .child(actions.flex_none().justify_end()),
+                .child(
+                    row()
+                        .flex_none()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(if state == State::Running {
+                            exit::controls(ui)
+                        } else {
+                            div()
+                        })
+                        .child(actions.flex_none()),
+                ),
         );
     (card, banner)
 }

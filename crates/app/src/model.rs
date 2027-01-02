@@ -163,6 +163,8 @@ pub(crate) enum Action {
     Maintain(crate::bridge::providers::Job),
     Pulse,
     Endpoint,
+    CheckExit,
+    CopyExit,
     Refresh,
     Start,
     Stop,
@@ -288,10 +290,18 @@ pub(crate) enum DraftChange {
     CloseProfile,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Exit {
+    Idle,
+    Loading,
+    Ready(mihomo_backend::ExitIp),
+}
+
 pub(crate) struct AppModel {
     pub(crate) desk: crate::workspace::Desk,
     pub(crate) preview: bool,
     pub(crate) snapshot: Snapshot,
+    pub(crate) exit: Exit,
     pub(crate) duplicate_displays: std::collections::HashSet<String>,
     pub(crate) page: Page,
     pub(crate) system_motion: bool,
@@ -325,6 +335,7 @@ impl AppModel {
             pending: None,
             appearance: Appearance::default(),
             snapshot: Snapshot::empty(State::Connecting),
+            exit: Exit::Idle,
             duplicate_displays: std::collections::HashSet::new(),
             page: Page::Overview,
             metrics: Metrics::default(),
@@ -404,6 +415,9 @@ impl AppModel {
     ) -> bool {
         let changed = !std::sync::Arc::ptr_eq(&self.snapshot.nodes, nodes);
         if changed {
+            if self.exit != Exit::Idle && !outbound::same_selections(&self.snapshot.nodes, nodes) {
+                self.exit = Exit::Idle;
+            }
             self.catalogue_generation = self.catalogue_generation.wrapping_add(1);
         }
         if changed
@@ -431,6 +445,17 @@ impl AppModel {
         }
     }
     pub(crate) fn receive(&mut self, snapshot: Snapshot) {
+        let previous = &self.snapshot;
+        if snapshot.state != State::Running
+            || previous.generation != snapshot.generation
+            || previous.settings.active_profile != snapshot.settings.active_profile
+            || previous.profile != snapshot.profile
+            || previous.applied != snapshot.applied
+            || previous.settings.runtime.mode != snapshot.settings.runtime.mode
+            || previous.port != snapshot.port
+        {
+            self.exit = Exit::Idle;
+        }
         if self.snapshot.port != snapshot.port {
             self.copy = Countdown::Off;
             if self.notice == Some("已复制") {

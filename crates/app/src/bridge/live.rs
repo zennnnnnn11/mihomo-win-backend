@@ -2,7 +2,8 @@ mod catalogues;
 mod close;
 use super::{
     AppId, Appearance, Command, CommandError, CommandResult, Edit, Event, INVALID_BYPASS, Outcome,
-    Request, Service, Session, Snapshot, State, Uwp, exit::Phase, telemetry::Feed,
+    Request, Service, Session, Snapshot, State, Uwp, exit::Phase, inspect::ExitReply,
+    telemetry::Feed,
 };
 use crate::Options;
 use mihomo_backend::{
@@ -14,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 fn config(o: &Options) -> mihomo_backend::Result<BackendConfig> {
     let mut c = BackendConfig::discover()?;
@@ -126,6 +127,7 @@ struct Refresh {
 
 struct Live<'a> {
     backend: &'a Backend,
+    exits: mpsc::UnboundedSender<ExitReply>,
     samples: watch::Sender<super::Metrics>,
     shutdown: watch::Receiver<Phase>,
     generation: Option<(std::num::NonZeroU32, u64)>,
@@ -138,6 +140,66 @@ struct Live<'a> {
     providers: super::providers::Providers,
     events: tokio::sync::mpsc::UnboundedSender<Event>,
 }
+
+fn exit_error(error: &Error) -> &'static str {
+    match error {
+        Error::CoreStopped => "请先启动内核",
+        Error::Busy | Error::Service(ErrorCode::Busy) => "请稍候，上一项操作仍在进行",
+        Error::ExitProxy => "代理通道不可用，请检查当前节点",
+        Error::ExitUnavailable => "暂未获取到出口地址",
+        Error::ExitTimeout => "出口检测超时",
+        other => message(other),
+    }
+}
+
+// Poll alongside the command worker. The lookup borrows the session backend
+// and is dropped on either receiver cancellation or session shutdown.
+async fn check_exits<F>(mut requests: mpsc::UnboundedReceiver<ExitReply>, lookup: impl Fn() -> F)
+where
+    F: Future<Output = mihomo_backend::Result<mihomo_backend::ExitIp>>,
+{
+    while let Some(mut reply) = requests.recv().await {
+        tokio::select! {
+            biased;
+            () = reply.closed() => {}
+            result = lookup() => {
+                super::catalog::acknowledge(reply, result.map_err(|e| exit_error(&e)));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_an_exit_receiver_cancels_the_probe_and_allows_a_fresh_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokio::sync::oneshot;
+    let (requests, checks) = mpsc::unbounded_channel();
+    let (started, mut probes) = mpsc::unbounded_channel();
+    let worker = check_exits(checks, || async {
+        let (tx, rx) = oneshot::channel();
+        assert!(started.send(tx).is_ok());
+        rx.await.map_err(|_| Error::ExitTimeout)
+    });
+    let client = async move {
+        let (tx, rx) = oneshot::channel();
+        requests.send(tx)?;
+        let mut first = probes.recv().await.ok_or("missing first lookup")?;
+        drop(rx);
+        first.closed().await;
+
+        let (tx, rx) = oneshot::channel();
+        requests.send(tx)?;
+        drop(probes.recv().await.ok_or("missing second lookup")?);
+        assert_eq!(rx.await?, Err("出口检测超时"));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::join!(worker, client)
+    })
+    .await?;
+    result
+}
+
 async fn running(b: &Backend) -> Result<bool, &'static str> {
     b.core_running().await.map_err(|e| message(&e))
 }
@@ -291,7 +353,7 @@ impl Service for Live<'_> {
             Command::Maintain(job, source) => {
                 return self.maintain(job, &source).await.map_err(Into::into);
             }
-            Command::Inspect(request) => request.live(b).await,
+            Command::Inspect(request) => request.live(b, &self.exits).await,
             Command::LoadRules | Command::RefreshRules => {
                 return self.load_rules().await.map_err(Into::into);
             }
@@ -421,6 +483,7 @@ impl Service for Live<'_> {
                 self.refresh_catalog().await;
             }
             self.generation = Some(current);
+            s.generation = self.generation;
             s.version = b.core_version().await.ok().map(|v| v.version);
             if !readable {
                 // Never suggest a difference between the core and invented defaults.
@@ -503,8 +566,10 @@ pub(super) async fn run(
         match open(&o).await {
             Ok((b, dir)) => {
                 let _ = register.send(Box::new(b.session_end_handler()));
+                let (exits, checks) = mpsc::unbounded_channel();
                 let mut live = Live {
                     backend: &b,
+                    exits,
                     shutdown,
                     samples: session.samples.clone(),
                     generation: None,
@@ -520,6 +585,7 @@ pub(super) async fn run(
                 tokio::select! {
                     () = super::serve(&mut live, session) => {},
                     () = feed.run(Some(&b)) => {},
+                    () = check_exits(checks, || b.check_current_exit()) => {},
                 }
                 return b.shutdown(false).await;
             }

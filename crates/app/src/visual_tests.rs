@@ -610,6 +610,7 @@ async fn review(
                 review_profiles(handle, cx)?;
             }
             Page::Overview => {
+                review_exit(handle, cx).await?;
                 // A large upload must leave the much smaller downloads legible.
                 handle.update(cx, |view, _, cx| {
                     for (i, sample) in view.model.metrics.rates.iter_mut().enumerate() {
@@ -630,6 +631,39 @@ async fn review(
     }
     Ok(())
 }
+
+const EXIT_IPV6: &str = "2001:db8:abcd:ffff:1234:5678:90ab:cdef";
+
+async fn review_exit(
+    handle: WindowHandle<Meridian>,
+    cx: &mut AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::model::Exit;
+    let task = handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(view.model.exit, Exit::Idle);
+            view.activate(Action::CheckExit, window, cx);
+            view.exit_task.take()
+        })?
+        .ok_or("missing exit inspection")?;
+    task.await;
+    handle.update(cx, |view, _, _| {
+        assert!(matches!(view.model.exit, Exit::Ready(_)));
+        // The hidden window can receive an empty telemetry update while awaiting the reply.
+        seed(view, Page::Overview);
+    })?;
+    capture(handle, "OverviewExit", cx)?;
+    let ip = EXIT_IPV6.parse()?;
+    handle.update(cx, |view, _, _| {
+        if let Exit::Ready(exit) = &mut view.model.exit {
+            exit.ip = ip;
+        }
+    })?;
+    capture(handle, "OverviewExitIPv6", cx)?;
+    handle.update(cx, |view, _, _| view.model.exit = Exit::Idle)?;
+    Ok(())
+}
+
 fn review_sync(
     handle: WindowHandle<Meridian>,
     page: Page,

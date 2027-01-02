@@ -139,6 +139,7 @@ pub(crate) enum ConfigSync {
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub(crate) generation: Option<(std::num::NonZeroU32, u64)>,
     pub(crate) applied: Option<mihomo_backend::lifecycle::AppliedConfig>,
     pub(crate) sync: ConfigSync,
     pub(crate) providers: providers::Providers,
@@ -179,6 +180,7 @@ impl Snapshot {
     pub(crate) fn empty(state: State) -> Self {
         Self {
             state,
+            generation: None,
             applied: None,
             sync: ConfigSync::Current,
             nodes: Arc::default(),

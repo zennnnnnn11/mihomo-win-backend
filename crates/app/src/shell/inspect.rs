@@ -2,13 +2,66 @@ use super::Meridian;
 use crate::{
     bridge::{Command, Inspection, State},
     diagnostics::{self, Load, Lookup, Operation, Source, Viewer},
-    model::{Key, Overlay},
+    model::{Exit, Key, Overlay},
     motion::Pace,
 };
 use gpui::{ClipboardItem, Context, Window};
 use tokio::sync::oneshot;
 
 impl Meridian {
+    pub(super) fn reconcile_dns(&mut self, state: State) {
+        if state != self.model.snapshot.state
+            && let Overlay::Dns(lookup) = &mut self.model.overlay
+        {
+            lookup.invalidate();
+            self.cancel_read();
+        }
+    }
+
+    pub(super) fn copy_exit(&mut self, cx: &mut Context<Self>) {
+        if let Exit::Ready(exit) = &self.model.exit {
+            cx.write_to_clipboard(ClipboardItem::new_string(exit.ip.to_string()));
+            self.report("已复制出口 IP", cx);
+        }
+    }
+
+    pub(super) fn cancel_exit(&mut self) {
+        self.exit_task = None;
+        self.model.exit = Exit::Idle;
+    }
+
+    pub(super) fn check_exit(&mut self, cx: &mut Context<Self>) {
+        if self.model.hero_state() != State::Running || self.model.exit == Exit::Loading {
+            return;
+        }
+        let (tx, rx) = oneshot::channel();
+        if !self.client.send(Command::Inspect(Inspection::Exit(tx))) {
+            self.cancel_exit();
+            self.report("后台连接已关闭", cx);
+            return;
+        }
+        self.model.exit = Exit::Loading;
+        self.exit_task = Some(cx.spawn(async move |this, cx| {
+            let result = match rx.await {
+                Ok(reply) => reply,
+                Err(_) => Err("后台连接已关闭"),
+            };
+            if let Some(view) = this.upgrade() {
+                view.update(cx, |view, cx| {
+                    view.exit_task = None;
+                    match result {
+                        Ok(exit) => view.model.exit = Exit::Ready(exit),
+                        Err(message) => {
+                            view.model.exit = Exit::Idle;
+                            view.report(message, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     pub(crate) fn copy_log(
         &mut self,
         entry: &mihomo_backend::controller::LogEntry,

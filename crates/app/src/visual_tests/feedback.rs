@@ -1,4 +1,6 @@
 //! Real GPUI input and prepaint, with a deterministic feed and a simulated clock.
+mod exit;
+
 use super::{
     drawers::{draw_after, with_app},
     *,
@@ -1047,21 +1049,27 @@ fn static_overview_requests_no_frames_on_any_material() -> Check {
             cx.set_reduce_motion(false);
         })?;
         resize(cx, 1080., 710.);
-        for material in [
-            EffectiveMaterial::Mica,
-            EffectiveMaterial::Solid,
-            EffectiveMaterial::Contrast,
-        ] {
-            handle.update(cx, |view, _, cx| {
-                view.material = material;
-                cx.notify();
-            })?;
-            draw_after(cx, 1200);
-            cx.update(|w, cx| {
-                w.simulate_next_frame(cx);
-                w.draw(cx).clear(cx);
-                assert_eq!(w.simulate_next_frame(cx), 0);
-            });
+        for ready in [false, true] {
+            if ready {
+                exit::check(handle, cx, "overview-exit")?;
+            }
+            for material in [
+                EffectiveMaterial::Mica,
+                EffectiveMaterial::Solid,
+                EffectiveMaterial::Contrast,
+            ] {
+                handle.update(cx, |view, _, cx| {
+                    view.material = material;
+                    cx.notify();
+                })?;
+                draw_after(cx, 1200);
+                assert_eq!(cx.debug_bounds("overview-exit-refresh").is_some(), ready);
+                cx.update(|w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.draw(cx).clear(cx);
+                    assert_eq!(w.simulate_next_frame(cx), 0, "{material:?} ready={ready}");
+                });
+            }
         }
         Ok(())
     })

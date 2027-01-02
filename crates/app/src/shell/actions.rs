@@ -359,8 +359,12 @@ impl Meridian {
         let name = |i: usize| self.model.snapshot.library.get(i).map(|p| p.name.clone());
         let op = match task {
             Task::Group(i) => {
+                let changed = desk.group != i;
                 desk.group = i;
                 self.model.reorder();
+                if changed {
+                    self.cancel_exit();
+                }
                 return;
             }
             Task::Strip(s, i) => {

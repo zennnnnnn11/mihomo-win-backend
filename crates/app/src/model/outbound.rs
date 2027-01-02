@@ -1,6 +1,9 @@
 //! The displayed group and the click target come from the same catalog revision.
 use super::AppModel;
-use crate::bridge::{State, catalog::NodeRead};
+use crate::bridge::{
+    State,
+    catalog::{NodeRead, Nodes},
+};
 use mihomo_backend::{
     config::RoutingMode,
     controller::{GroupKind, Proxy, ProxyGroup},
@@ -22,6 +25,28 @@ pub(crate) enum Outbound<'a> {
         member: &'a str,
         proxy: Option<&'a Proxy>,
     },
+}
+
+fn selection(group: &ProxyGroup) -> Option<&str> {
+    group
+        .fixed
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| group.selected.as_deref().filter(|s| !s.is_empty()))
+}
+
+// Rules and nested selectors can route a lookup through another group.
+// Compare the selected names, never catalogue identity or delay samples.
+pub(super) fn same_selections(before: &Nodes, after: &Nodes) -> bool {
+    fn key(group: &ProxyGroup) -> (&str, Option<&str>) {
+        (&group.name, selection(group))
+    }
+    before.read == after.read
+        && before
+            .groups
+            .iter()
+            .map(key)
+            .eq(after.groups.iter().map(key))
 }
 
 fn primary(groups: &[ProxyGroup], current: usize, mode: RoutingMode) -> Option<usize> {
@@ -78,11 +103,7 @@ impl AppModel {
             });
         };
         let group = &groups[index];
-        let selected = group
-            .fixed
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| group.selected.as_deref().filter(|s| !s.is_empty()));
+        let selected = selection(group);
         Outbound::Group {
             target: GroupTarget {
                 catalogue: self.catalogue_generation,

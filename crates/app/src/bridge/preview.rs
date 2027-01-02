@@ -13,6 +13,18 @@ use mihomo_backend::{
 };
 use std::sync::Arc;
 
+pub(super) fn current_exit(state: State) -> Result<mihomo_backend::ExitIp, &'static str> {
+    if state != State::Running {
+        return Err("请先启动内核");
+    }
+    Ok(mihomo_backend::ExitIp {
+        ip: [203, 0, 113, 42].into(),
+        country: Some("CH".into()),
+        source: "Cloudflare Trace",
+        elapsed_ms: 86,
+    })
+}
+
 pub(super) struct Preview {
     state: Snapshot,
     sources: super::fixtures::Sources,
