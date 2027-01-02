@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞私密上报 / Report a Security Vulnerability
+    url: https://github.com/zennnnnnn11/clearway/security/advisories/new
+    about: 安全边界、权限提升或敏感信息泄露问题请通过私密通道上报
+  - name: 提问与交流 / GitHub Discussions
+    url: https://github.com/zennnnnnn11/clearway/discussions
+    about: 使用咨询、配置分流探讨和一般性交流请前往 Discussions

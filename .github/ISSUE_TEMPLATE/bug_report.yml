@@ -1,0 +1,47 @@
+name: Bug 反馈 / Bug Report
+description: 反馈安装、运行、界面显示或网络代理异常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认**不要在日志、截图或配置中暴露你的私人订阅链接、节点密码或真实服务器地址**。
+  - type: input
+    id: version
+    attributes:
+      label: Clearway 版本
+      placeholder: 例如 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本与缩放比例
+      placeholder: 例如 Windows 11 24H2 (26100) / 2560x1600 150% 缩放
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: 运行环境
+      options:
+        - 本地真机桌面
+        - 远程桌面（RDP）
+        - Hyper-V 增强会话 / 虚拟机
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 请简述你做了什么操作、实际发生了什么、以及你期望的行为。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或截图（可选）
+      description: 安装问题可在 %TEMP% 找到 Clearway_*.log；请务必抹去私人订阅链接与凭证。
+      render: text

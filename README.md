@@ -1,124 +1,107 @@
-# Clearway for Windows 11
+# Clearway
 
-Clearway is a GPUI 0.3.0 desktop client for mihomo v1.19.36. The desktop app and `mihomo-ctl` share a Rust backend in the user session. A `LocalSystem` service authenticates requests over a local named pipe, verifies the pinned core, runs `mihomo -t` and supervises the process in a kill-on-close Job Object. The user session owns profiles, subscription credentials and WinINet proxy settings.
+**专为 Windows 11 打造的原生 Fluent 2 桌面代理客户端（Rust + GPUI + mihomo）**
 
-**Upgrade together.** The desktop client, CLI and Windows service now use [IPC v2](docs/ARCHITECTURE.md#ipc-v2). Replace all three from the same build. A mixed v1/v2 pair rejects the handshake. Existing profile and preference files keep their formats.
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4.svg)](#下载与安装)
+[![Core: mihomo v1.19.36](https://img.shields.io/badge/mihomo-v1.19.36-5B5FC7.svg)](installer/artifacts.lock.json)
 
-During automatic retries, choose **立即启动** to start with saved settings or **启用** on another profile to switch directly. **取消重试** stops automatic recovery. If the core fails, Overview explains why. A stop timeout requires **重试停止** before another launch.
+Clearway 使用 **Rust (Edition 2024)** 与 **GPUI 0.3.0** 原生渲染，结合权限隔离的 Windows 系统服务与内置 **mihomo v1.19.36** 内核，兼顾原生 Fluent 2 / Mica 质感、极低后台资源占用与高可靠性。
 
-## Try the desktop client
+---
 
-Use Rust 1.101+ with the MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK. Run PowerShell from the workspace root.
+## 核心特性
+
+- **原生 Windows 11 Fluent 2 体验**：支持 Mica 云母材质与浅/深色跟随，采用 Windows 原生字体栈（`Segoe UI Variable Text` + `Microsoft YaHei UI`），关闭窗口进托盘后彻底释放窗口与 D3D11 渲染资源（`Headless` 驻留），无 Electron / WebView2 运行时包袱。
+- **权限隔离与强安全边界**：
+  - 桌面端与 `mihomo-ctl` 仅运行在当前用户会话，持有配置、订阅凭证与 WinINet 代理恢复账本；
+  - 仅后台服务 `MihomoWinService`（`Clearway Service`）以 `LocalSystem` 运行，通过双向鉴权本地命名管道（IPC v2）通信，支持物理桌面与远程桌面 / Hyper-V 增强会话；
+  - 内置内核、离线 `Country.mmdb` 与 11 套 `.mrs` 规则种子均在 [artifacts.lock.json](installer/artifacts.lock.json) 中锁定 SHA-256 哈希；内核子进程受 Kill-on-Close Job Object 托管，不留僵尸进程；
+  - 12 个工作区 crate 中有 11 个强制 `#![forbid(unsafe_code)]`，全部 Win32 FFI 隔离在 `crates/platform`。
+- **WinINet 系统代理账本（不炸网）**：接管系统代理前自动落盘原始配置；内核停止、服务异常、客户端退出或系统注销时自动精准恢复，不覆盖用户手动修改。
+- **核心逻辑穷举验证**：服务监督与回滚、WinINet 代理接管、MSI 安装事务、订阅三文件原子落盘、会话看门狗、桌面 UI/托盘投影、配置组装与退出准入等 **8 个核心模块**均由纯状态机直接驱动生产代码，并配备主机可秒级运行的穷举模型验证（见 [AGENTS.md](AGENTS.md)）。
+- **开箱即用的离线安装包**：WiX v7 Burn + MSI 一键安装系统服务、内核、离线国家 IP 库与基础分流规则，支持无缝覆盖升级、修复安装，以及默认保留用户数据的安全卸载（彻底清除时保留用户自行存放的非托管文件）。
+
+---
+
+## 主要功能
+
+- **概览**：内核状态控制、实时上下行速率曲线、内存监控与一键 GC 释放、路由模式切换（规则 / 全局 / 直连）、系统代理与 TUN 虚拟网卡开关、当前出口 IP 自动/手动检测（错峰并发多 HTTPS 源）。
+- **节点与代理集合**：代理组与节点切换、单节点与分组延迟测速、自定义测速 URL/超时/状态码、外部代理集合（Proxy Providers）更新与健康检查。
+- **配置订阅**：支持本地 YAML 导入、远程订阅 URL（定时自动刷新、失败保留上次可用配置、链接脱敏显示与替换）以及明文/Base64 节点分享链接一键导入；默认使用「提取节点」模式套用现代 `.mrs` 桌面分流底座，也可切换「保留原配置」模式。
+- **配置组装（Pipeline）**：可视化查看「源配置 → 全局覆写 → 独立覆写 → 界面运行时设置 → 安全策略校验」完整链路，支持 `prepend-rules` / `append-rules` 与实时只读预览。
+- **分流规则 / 连接日志 / DNS 诊断**：规则检索、实时连接与匹配规则载荷查看（含批量关闭）、内核日志过滤、内置 DNS 诊断抽屉。
+- **系统集成与托盘**：开机静默自启、防火墙与 UWP 环回豁免管理、托盘快捷切换系统代理/TUN/路由模式，以及「仅退出应用」与「停止内核并退出」双退出选项。
+
+---
+
+## 下载与安装
+
+- **系统要求**：64 位 Windows 11（支持 Windows 10 x64，需开启 Windows Installer 回滚功能）。
+- **下载地址**：前往 [GitHub Releases](https://github.com/zennnnnnn11/clearway/releases) 下载 `Clearway-<version>-win-x64-Setup.exe` 与 `SHA256SUMS`。
+
+### 首次运行提示与哈希校验
+
+早期版本安装包尚未购买商业代码签名证书，首次双击时 Windows Defender SmartScreen 可能会弹出蓝色提示。请在运行前先核对文件哈希：
+
+```powershell
+Get-FileHash .\Clearway-0.1.0-win-x64-Setup.exe -Algorithm SHA256
+```
+
+确认输出与 Release 附带的 `SHA256SUMS` 完全一致后，在 SmartScreen 弹窗中点击 **「更多信息」→「仍要运行」** 即可安装。
+
+### 卸载说明
+
+- 在 Windows「设置 → 应用 → 已安装的应用」中选择 **Clearway** 卸载；
+- 默认勾选**「保留我的配置与偏好设置」**，仅移除程序与系统服务；
+- 取消勾选时，仅永久删除 Clearway 托管的配置、订阅与偏好文件，目录中用户自行存放的其他文件与子目录会原样保留。
+
+---
+
+## 开发与从源码构建
+
+需要 **Rust 1.101+**（MSVC 工具链）、Visual Studio C++ Build Tools、Windows SDK，以及 Python 3.10+（仅用于 outbound 生成器一致性检查）。
+
+### 1. 在开发机免服务预览界面
 
 ```powershell
 cargo run -p mihomo-app -- --preview
 ```
 
-Preview uses in-memory fixtures. It skips service discovery, live profile storage, network requests, tray registration and single-instance election. Explore core controls and traffic, proxy groups and providers, profiles and YAML overrides, rules, connections and logs, and Windows preferences. DNS and subscription actions use offline examples.
+`--preview` 使用内存隔离数据，**不会**启动 `mihomo.exe`、发现系统服务、读写真实配置或修改系统代理。
 
-In Profiles, choose **从链接导入**. Use **远程订阅** for a subscription URL or **节点链接** to paste one proxy link per line or a Base64-encoded list. Pasted links are visible in the editor. Clearway generates a local YAML profile without fetching a URL or scheduling updates. Leave the display name blank to use the first node’s name.
+> **开发机安全原则（W-005）**：请勿在日常开发宿主机直接启动 `mihomo.exe`、运行 `#[ignore]` OS 集成测试或修改宿主机 WinINet/SCM/防火墙设置；所有实机与安装器测试请在隔离 Hyper-V 虚拟机中执行。
 
-New desktop and CLI imports default to **Extract nodes**, which uses inline proxies with the [desktop base](crates/config/src/desktop.yaml). The desktop file picker retries in **Preserve** mode if there are no usable inline proxies. Older index entries without a mode also use **Preserve**. Clearway keeps local and downloaded YAML byte for byte. Switching modes reuses the stored source. Clearway checks which profile the service is running before reloading it.
-
-Open **配置组装** to follow a profile from source through global YAML, independent YAML, interface settings and security checks. **配置订阅 → 独立覆写** opens that profile directly. The selector inspects a profile without activating it. If you switch with unsaved changes, choose **保存并切换**, **放弃更改** or **取消**. A refresh retains the saved independent override. Deleting its profile removes it.
-
-Use `prepend-rules` and `append-rules` for lists of rule strings. Appends go before a final `MATCH` or at the end when there is no final catch-all. An explicit `rules` list replaces all earlier rules before the same layer’s additions. Use Ctrl+Tab to leave a YAML editor. The viewer compiles saved layers only and omits private service injection.
-
-The CLI supports `profile set-override NAME FILE`, `profile show-override NAME` and `profile clear-override NAME`. Treat the output of `show-override` as sensitive.
-
-The compiler gives independent YAML priority over global YAML, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
-
-Clearway saves the name, compilation mode and subscription options together. If a reload fails, the saved edit survives. Runtime controls and tray checkmarks show saved preferences. Overview and the tray tooltip report the confirmed port, routing mode and TUN state. You can switch TUN back immediately.
-
-To replace a remote subscription link, choose **编辑** and paste the new URL into **新订阅链接（可选）**. The field opens empty and masks input. Leave it blank to keep the current link. Saving keeps the downloaded profile. Choose **刷新** to fetch the new source immediately. The card shows the reason for a failed refresh and flags updates whose activation is still unconfirmed.
-
-In **实时连接**, each connection shows the matched rule and its payload, such as `RuleSet(google)`, followed by the proxy chain. Search also matches the payload.
-
-For **待应用**, choose **应用更改** in Overview, Preferences, the current profile card or the tray to apply the saved configuration. For **待确认**, Clearway could not compare the saved configuration with the running one. Check the local files and refresh status. **重启内核** uses the last accepted configuration.
-
-Clearway refreshes due subscriptions while open or in the tray. The standalone outbound crate also converts local subscription text to JSON or YAML proxy lists.
-
-**Host safety.** Use `--preview` on the development host. Never launch `mihomo.exe`, run ignored tests or exercise live Windows integrations there. Use the isolated Windows 11 guest for those checks.
-
-## Build and verify
-
-The generator check needs Python 3.10+. The visual suite needs an interactive Windows desktop with Direct3D 11. It renders hidden preview windows and checks input, layout, frame scheduling and window recreation.
+### 2. 运行主机安全检查门禁
 
 ```powershell
-python crates/outbound/tools/generate.py --check
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p mihomo-app --all-targets --features visual-tests -- -D warnings
-cargo test --workspace --locked
-cargo test -p mihomo-app --features visual-tests
-$env:RUSTDOCFLAGS = '-D warnings'
-cargo doc --workspace --no-deps
-cargo build --release -p mihomo-app -p mihomo-service -p mihomo-ctl
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Check-All.ps1
 ```
 
-To save PNGs, set `$env:CLEARWAY_FRAME_DIR = Join-Path $PWD 'target\frames'` before running the visual suite. Release binaries go to `target\release\`.
+无头环境可加 `-SkipVisual` 跳过 D3D11 视觉测试。如需保存视觉测试帧 PNG，先设置 `$env:CLEARWAY_FRAME_DIR = Join-Path $PWD 'target\frames'`。
 
-### Offline Windows installer
-
-From PowerShell 7.4+ with the .NET SDK and MSVC build tools, run `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Installer.ps1`. The [build](scripts/Build-Installer.ps1) verifies the pinned downloads, restores WiX 7.0.1 from the local cache and writes the MSI, offline `-Setup.exe` and `SHA256SUMS` under `target\installer\release`. Supply `-CertThumbprint` for Authenticode signing. Local builds default to unsigned.
-
-Test Setup only in the isolated guest. Start as the intended user in an active local or remote desktop session and approve elevation when prompted. Setup supports upgrade, repair and removal. Uninstall keeps user data unless you clear the retention checkbox. See [packaged deployment](docs/ARCHITECTURE.md#packaged-deployment-boundary).
-
-### Optional MiSans fonts
-
-Clearway uses **MiSans by Xiaomi Inc.** Download the static TTFs from [Xiaomi's MiSans download and license page](https://hyperos.mi.com/font/en/download/). Keep the files local and untracked. Do not redistribute the font files with the binaries.
-
-Place `MiSans-Regular.ttf`, `MiSans-Medium.ttf`, `MiSans-Semibold.ttf` and `MiSans-Bold.ttf` in the repository's `fonts\` directory for debug builds and tests. Stage them for a local release build with the following commands.
+单独验证安装器特性代码：
 
 ```powershell
-$dest = New-Item -ItemType Directory -Force -Path .\target\release\fonts
-foreach ($face in 'Regular','Medium','Semibold','Bold') {
-    Copy-Item -LiteralPath ".\fonts\MiSans-$face.ttf" -Destination $dest.FullName
-}
+cargo test --locked -p mihomo-platform --features burn,msi
+cargo clippy --locked -p mihomo-platform --all-targets --features burn,msi -- -D warnings
 ```
 
-Clearway looks beside the executable in `fonts\` first. Only debug builds and tests also search the repository. Without private fonts it uses installed MiSans or falls back to Segoe UI Variable Text and Microsoft YaHei UI. Registration waits until the first window opens.
+### 3. 构建离线安装包
 
-## Workspace
-
-| Crate | Responsibility |
-| --- | --- |
-| [mihomo-app](crates/app) | Clearway desktop UI, tray lifecycle, preview and on-demand telemetry |
-| [mihomo-backend](crates/backend) | Shared client API, profile activation, monitoring and proxy recovery |
-| [mihomo-ctl](crates/ctl) | Headless client and JSON output |
-| [mihomo-service](crates/service) | SCM, authorization, core lifecycle and watchdog |
-| [mihomo-provision](crates/provision) | MSI provisioning, rollback and cleanup |
-| [mihomo-contract](crates/contract) | Validated types, IPC frames and sessions |
-| [mihomo-platform](crates/platform) | Win32 adapters, ACLs, pipes, jobs and OS integration |
-| [mihomo-config](crates/config) | Profile store, layered YAML compilation and policy |
-| [mihomo-outbound](crates/outbound) | Typed outbound models, share-link parsing and JSON/YAML serialization |
-| [mihomo-subscription](crates/subscription) | User-session subscription fetching, metadata, profile synthesis and refresh deadlines |
-| [mihomo-controller](crates/controller) | Typed REST calls and WebSocket streams |
-| [mihomo-updater](crates/updater) | Verified downloads, atomic replacement and rollback |
-
-See the [current contract](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md) and [implementation pitfalls](docs/PITFALLS.md).
-
-## Live deployment and VM checks
-
-In the isolated guest, follow [service provisioning](docs/ARCHITECTURE.md#service-provisioning-and-updates) as an administrator. Use a separate user-readable directory for the clients. In that directory, run one of these commands as the enrolled user in the interactive console session.
+需要 PowerShell 7.4+、.NET SDK 与 MSVC Build Tools：
 
 ```powershell
-.\mihomo-app.exe             # Open Clearway or focus the running instance
-.\mihomo-app.exe --silent    # Start in the tray or leave an existing instance alone
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Installer.ps1
 ```
 
-`--silent` and `--preview` are mutually exclusive. With a registered tray, closing the window suspends graphics and telemetry. Monitoring and scheduled subscription refresh continue. User data defaults to `%LOCALAPPDATA%\Mihomo` or an existing `data\` directory beside the client.
+脚本会校验 [artifacts.lock.json](installer/artifacts.lock.json) 中锁定的上游文件哈希，自动拉取 WiX 7.0.1 并在 `target\installer\release\` 生成 `.msi`、`-Setup.exe` 与 `SHA256SUMS`。可通过 `-CertThumbprint` 传入代码签名证书指纹。
 
-The tray offers two ways to exit. Both restore the system proxy if Clearway owns it and leave the Windows service running.
+---
 
-- **仅退出应用** closes Clearway and leaves the core running. An active TUN interface stays up.
-- **停止内核并退出** stops the core, including TUN, then closes Clearway once the service confirms the stop. If the stop fails or cannot be confirmed, Clearway shows the error and stays open for a retry.
+## CLI（`mihomo-ctl`）
 
-For the automated backend run, follow the [guest prerequisites and harness build](docs/ARCHITECTURE.md#milestone-5-guest-verification) first. In elevated Hyper-V PowerShell on the host, run [`.\scripts\Invoke-M5Vm.ps1 -Release -Credential (Get-Credential)`](scripts/Invoke-M5Vm.ps1). The script stages the service, CLI and test harness and runs the full-stack test in the running `mihomo` guest (`DESKTOP-1RDAL33`). Only the guest sets `MIHOMO_VM_OS_TESTS=1`. [Desktop checks](docs/ARCHITECTURE.md#verification) and [subscription kernel checks](docs/ARCHITECTURE.md#subscription-layer-2-guest-verification) run separately.
-
-## CLI
-
-Run as the enrolled interactive user from the directory containing `mihomo-ctl.exe` and the input `profile.yaml`. Runtime settings take effect on start or reload. Clearing the MTU removes the runtime override.
+在已授权交互会话下运行 `mihomo-ctl.exe` 可直接以命令行或 `--json` 驱动同一套后端：
 
 ```powershell
 .\mihomo-ctl.exe profile import work.yaml Work .\profile.yaml
@@ -126,28 +109,58 @@ Run as the enrolled interactive user from the directory containing `mihomo-ctl.e
 .\mihomo-ctl.exe core validate work.yaml
 .\mihomo-ctl.exe core start work.yaml
 .\mihomo-ctl.exe --json stream traffic --count 3
-.\mihomo-ctl.exe settings set --clear-tun-mtu
 .\mihomo-ctl.exe core reload
 .\mihomo-ctl.exe core stop
 ```
 
-Both `profile import` and `profile import-url` default to `--mode extract-nodes`. Use `--mode preserve` to keep the source configuration’s groups and rules. Use `profile list` to inspect saved modes. Treat the output of `profile show` and `profile compile` as sensitive.
-
-```powershell
-.\mihomo-ctl.exe profile set-mode work.yaml extract-nodes
-.\mihomo-ctl.exe profile compile work.yaml
-.\mihomo-ctl.exe profile set-mode work.yaml preserve
-```
-
-### Remote subscriptions
-
-With the provider URL in `MIHOMO_SUBSCRIPTION_URL`, import a profile, list subscriptions and refresh one or all due profiles. Summaries mask the source URL. Keep the command line private because it contains the expanded URL.
+远程订阅与独立覆写示例：
 
 ```powershell
 .\mihomo-ctl.exe profile import-url remote.yaml "$env:MIHOMO_SUBSCRIPTION_URL" --display-name Work --interval-minutes 60
 .\mihomo-ctl.exe --json profile subscriptions
-.\mihomo-ctl.exe profile update remote.yaml
-.\mihomo-ctl.exe --json profile update --due
+.\mihomo-ctl.exe profile update --due
+.\mihomo-ctl.exe profile set-override work.yaml .\override.yaml
 ```
 
-Use `profile update --all` to include profiles with automatic updates disabled. Both batch commands print every outcome to stdout and exit with code 1 if any refresh failed. See [subscription commands](docs/ARCHITECTURE.md#subscription-commands) for proxy and schedule options.
+> 命令行参数、`profile show`、`profile compile` 与 `profile show-override` 的输出均可能包含敏感节点或订阅凭证，请妥善保管。
+
+---
+
+## 工作区结构与文档
+
+| Crate | 职责 |
+| --- | --- |
+| [mihomo-app](crates/app) | Clearway GPUI 桌面界面、托盘生命周期、预览模式与按需遥测 |
+| [mihomo-backend](crates/backend) | 桌面端与 CLI 共享后端、配置激活、监控看门狗、出口检测与代理恢复 |
+| [mihomo-ctl](crates/ctl) | 命令行客户端与 JSON 输出 |
+| [mihomo-service](crates/service) | SCM 系统服务、会话鉴权、内核监督与看门狗 |
+| [mihomo-provision](crates/provision) | MSI 安装/升级/回滚/卸载事务助手与穷举验证模型 |
+| [mihomo-contract](crates/contract) | 强类型领域模型、IPC v2 帧协议与会话状态 |
+| [mihomo-platform](crates/platform) | Win32 安全封装（ACL、命名管道、WTS、Job Object、WinINet、托盘、Burn/MSI 钩子） |
+| [mihomo-config](crates/config) | 配置存储、分层 YAML 编译器、桌面默认底座与安全策略 |
+| [mihomo-outbound](crates/outbound) | 出站节点强类型模型、分享链接解析与 JSON/YAML 转换 |
+| [mihomo-subscription](crates/subscription) | 用户态订阅拉取、元数据持久化、配置合成与定时调度 |
+| [mihomo-controller](crates/controller) | mihomo 命名管道 REST / WebSocket 强类型客户端 |
+| [mihomo-updater](crates/updater) | SHA-256 校验下载、原子替换与失败回滚 |
+
+更多技术文档：
+
+- [架构与安全边界](docs/ARCHITECTURE.md)
+- [功能与工程契约](docs/REQUIREMENTS.md)
+- [Windows / GPUI / 并发踩坑记录](docs/PITFALLS.md)
+- [维护者与验证指南](AGENTS.md)
+- [安全漏洞上报政策](SECURITY.md)
+
+---
+
+## 开源协议与致谢
+
+Clearway 源码以 **[GNU General Public License v3.0](LICENSE)** 开源发布。
+
+感谢以下优秀开源项目（完整许可声明见 [installer/licenses/THIRD-PARTY-NOTICES.txt](installer/licenses/THIRD-PARTY-NOTICES.txt)）：
+
+- [mihomo (MetaCubeX)](https://github.com/MetaCubeX/mihomo) — 代理内核（GPL-3.0）
+- [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) — 离线 `Country.mmdb` 与 `.mrs` 分流规则集
+- [Wintun](https://www.wintun.net/) — Windows TUN 虚拟网卡驱动
+- [GPUI](https://www.gpui.rs/) — Rust GPU 加速桌面 UI 框架
+- [Microsoft Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) — Fluent 图标资源（MIT）
