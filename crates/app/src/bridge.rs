@@ -484,6 +484,24 @@ pub(crate) struct Client {
     samples: watch::Sender<Metrics>,
 }
 impl Client {
+    /// Hold the actual one-shots at the FIFO boundary so GPUI tests can
+    /// observe the dispatch time and decide when (or whether) to reply.
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) fn capture_exit_checks(
+        &mut self,
+    ) -> impl FnMut() -> Option<inspect::ExitReply> + use<> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        self.requests = tx;
+        move || {
+            while let Ok(request) = rx.try_recv() {
+                if let Request::Run(Command::Inspect(Inspection::Exit(reply))) = request {
+                    return Some(reply);
+                }
+            }
+            None
+        }
+    }
+
     pub(crate) fn inspect_updates(&self, visible: bool) {
         self.inspect
             .send_if_modified(|v| std::mem::replace(v, visible) != visible);

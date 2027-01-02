@@ -2,11 +2,14 @@ use super::Meridian;
 use crate::{
     bridge::{Command, Inspection, State},
     diagnostics::{self, Load, Lookup, Operation, Source, Viewer},
-    model::{Exit, Key, Overlay},
+    model::{Exit, ExitCheck, Key, Overlay, Page},
     motion::Pace,
 };
 use gpui::{ClipboardItem, Context, Window};
+use std::time::Duration;
 use tokio::sync::oneshot;
+
+const EXIT_DEBOUNCE: Duration = Duration::from_millis(350);
 
 impl Meridian {
     pub(super) fn reconcile_dns(&mut self, state: State) {
@@ -26,18 +29,60 @@ impl Meridian {
     }
 
     pub(super) fn cancel_exit(&mut self) {
+        self.exit_timer = None;
         self.exit_task = None;
         self.model.exit = Exit::Idle;
+        self.resume.exit_attempt.set(None);
     }
 
-    pub(super) fn check_exit(&mut self, cx: &mut Context<Self>) {
+    fn can_auto_check(&self) -> bool {
+        self.visible
+            && self.model.page == Page::Overview
+            && self.model.hero_state() == State::Running
+            && self.model.pending.is_none()
+            && self.model.exit == Exit::Idle
+            && self.resume.exit_attempt.get().is_none()
+    }
+
+    pub(super) fn reconcile_exit(&mut self, cx: &Context<Self>) {
+        if (!self.visible || self.model.page != Page::Overview)
+            && self.model.exit == Exit::Loading
+            && self.resume.exit_attempt.get() == Some(ExitCheck::Auto)
+        {
+            // Dropping the receiver cancels the live probe. It already used
+            // this route's attempt, unlike a cancelled debounce.
+            self.exit_task = None;
+            self.model.exit = Exit::Idle;
+        }
+        if !self.can_auto_check() {
+            self.exit_timer = None;
+        } else if self.exit_timer.is_none() {
+            // Unrelated observations must not push back the route's deadline.
+            let timer = cx.background_executor().timer(EXIT_DEBOUNCE);
+            self.exit_timer = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                if let Some(view) = this.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.exit_timer = None;
+                        if view.can_auto_check() {
+                            view.check_exit(ExitCheck::Auto, cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            }));
+        }
+    }
+
+    pub(super) fn check_exit(&mut self, source: ExitCheck, cx: &mut Context<Self>) {
+        self.exit_timer = None;
         if self.model.hero_state() != State::Running || self.model.exit == Exit::Loading {
             return;
         }
+        self.resume.exit_attempt.set(Some(source));
         let (tx, rx) = oneshot::channel();
         if !self.client.send(Command::Inspect(Inspection::Exit(tx))) {
-            self.cancel_exit();
-            self.report("后台连接已关闭", cx);
+            self.exit_failed(source, "后台连接已关闭", cx);
             return;
         }
         self.model.exit = Exit::Loading;
@@ -51,15 +96,19 @@ impl Meridian {
                     view.exit_task = None;
                     match result {
                         Ok(exit) => view.model.exit = Exit::Ready(exit),
-                        Err(message) => {
-                            view.model.exit = Exit::Idle;
-                            view.report(message, cx);
-                        }
+                        Err(message) => view.exit_failed(source, message, cx),
                     }
                     cx.notify();
                 });
             }
         }));
+    }
+
+    fn exit_failed(&mut self, source: ExitCheck, message: &'static str, cx: &Context<Self>) {
+        self.model.exit = Exit::Idle;
+        if source == ExitCheck::Manual {
+            self.report(message, cx);
+        }
     }
 
     pub(crate) fn copy_log(

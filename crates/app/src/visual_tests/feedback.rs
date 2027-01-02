@@ -1042,6 +1042,11 @@ fn outbound_click_reveals_and_focuses_cached_group_without_node_load() -> Check 
 #[test]
 fn static_overview_requests_no_frames_on_any_material() -> Check {
     overview_fixture(|handle, cx| {
+        let mut next = handle.update(cx, |view, _, _| view.client.capture_exit_checks())?;
+        // A failed automatic check leaves a stable, manually retryable idle pill.
+        draw_after(cx, 350);
+        drop(next().ok_or("missing automatic check")?);
+        draw_after(cx, 0);
         handle.update(cx, |view, _, cx| {
             view.model.appearance.motion = true;
             view.model.system_motion = true;
@@ -1051,7 +1056,10 @@ fn static_overview_requests_no_frames_on_any_material() -> Check {
         resize(cx, 1080., 710.);
         for ready in [false, true] {
             if ready {
-                exit::check(handle, cx, "overview-exit")?;
+                handle.update(cx, |view, w, cx| view.activate(Action::CheckExit, w, cx))?;
+                let reply = next().ok_or("missing manual check")?;
+                assert!(reply.send(Ok(exit::address())).is_ok());
+                draw_after(cx, 0);
             }
             for material in [
                 EffectiveMaterial::Mica,
@@ -1063,6 +1071,7 @@ fn static_overview_requests_no_frames_on_any_material() -> Check {
                     cx.notify();
                 })?;
                 draw_after(cx, 1200);
+                assert!(next().is_none());
                 assert_eq!(cx.debug_bounds("overview-exit-refresh").is_some(), ready);
                 cx.update(|w, cx| {
                     w.simulate_next_frame(cx);

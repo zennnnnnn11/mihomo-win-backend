@@ -3,7 +3,8 @@ use crate::{
     bridge::{Catalogues, Event, State},
     model::Exit,
 };
-use mihomo_backend::config::RoutingMode;
+use gpui::WindowVisibility;
+use mihomo_backend::{ExitIp, config::RoutingMode};
 use std::sync::Arc;
 
 const IP: &str = "203.0.113.42";
@@ -14,9 +15,214 @@ fn tap(cx: &mut VisualTestContext, selector: &'static str) -> Check {
     Ok(())
 }
 
-pub(super) fn check(handle: Handle, cx: &mut VisualTestContext, selector: &'static str) -> Check {
+fn check(handle: Handle, cx: &mut VisualTestContext, selector: &'static str) -> Check {
     tap(cx, selector)?;
     wait_for_exit(handle, cx)
+}
+
+type ExitReply = tokio::sync::oneshot::Sender<Result<ExitIp, &'static str>>;
+
+fn automatic(
+    check: impl FnOnce(Handle, &mut VisualTestContext, &mut dyn FnMut() -> Option<ExitReply>) -> Check,
+) -> Check {
+    let (_feed, metrics) = tokio::sync::watch::channel(Metrics::default());
+    with_app(TestAppContext::single(), Some(metrics), |handle, cx| {
+        let mut next = handle.update(cx, |view, _, _| {
+            view.model.appearance.motion = false;
+            view.client.capture_exit_checks()
+        })?;
+        draw_after(cx, 0);
+        check(handle, cx, &mut next)
+    })
+}
+
+pub(super) fn address() -> ExitIp {
+    ExitIp {
+        ip: [198, 51, 100, 24].into(),
+        country: Some("JP".into()),
+        source: "Cloudflare Trace",
+        elapsed_ms: 64,
+    }
+}
+
+fn observe(handle: Handle, cx: &mut VisualTestContext) -> Check {
+    handle.update(cx, |view, w, cx| {
+        let snapshot = view.model.snapshot.clone();
+        view.event(Event::Snapshot(Box::new(snapshot)), w, cx);
+    })?;
+    Ok(())
+}
+
+fn select_node(handle: Handle, cx: &mut VisualTestContext, index: usize) -> Check {
+    handle.update(cx, |view, w, cx| {
+        let s = &view.model.snapshot;
+        let mut nodes = s.nodes.clone();
+        let group = &mut Arc::make_mut(&mut nodes).groups[0];
+        group.selected = Some(group.members[index].clone());
+        let data = Catalogues {
+            nodes,
+            rules: s.rules.clone(),
+            providers: s.providers.clone(),
+        };
+        view.event(Event::Catalogues(data), w, cx);
+    })?;
+    Ok(())
+}
+
+fn navigate(handle: Handle, cx: &mut VisualTestContext, page: Page) -> Check {
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Navigate(page), w, cx);
+    })?;
+    draw_after(cx, 0);
+    Ok(())
+}
+
+#[test]
+fn automatic_exit_waits_350_ms_and_observations_do_not_postpone_it() -> Check {
+    automatic(|handle, cx, next| {
+        draw_after(cx, 349);
+        observe(handle, cx)?;
+        assert!(next().is_none());
+        handle.update(cx, |view, _, _| assert_eq!(view.model.exit, Exit::Idle))?;
+        draw_after(cx, 1);
+        let reply = next().ok_or("missing auto check at 350 ms")?;
+        handle.update(cx, |view, _, _| assert_eq!(view.model.exit, Exit::Loading))?;
+        assert!(reply.send(Ok(address())).is_ok());
+        draw_after(cx, 0);
+        handle.update(cx, |view, _, _| {
+            assert_eq!(view.model.exit, Exit::Ready(address()));
+        })?;
+        observe(handle, cx)?;
+        draw_after(cx, 1000);
+        assert!(next().is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn rapid_route_changes_coalesce_after_the_last_selection_and_command_completion() -> Check {
+    automatic(|handle, cx, next| {
+        for member in [0, 1, 2] {
+            draw_after(cx, 300);
+            select_node(handle, cx, member)?;
+        }
+        draw_after(cx, 349);
+        assert!(next().is_none());
+        draw_after(cx, 1);
+        let first = next().ok_or("missing settled selection check")?;
+        assert!(!first.is_closed() && next().is_none());
+
+        handle.update(cx, |view, w, cx| {
+            view.activate(Action::Reload, w, cx);
+            assert_eq!(view.model.pending, Some(Action::Reload));
+        })?;
+        observe(handle, cx)?;
+        draw_after(cx, 600);
+        assert!(first.is_closed() && next().is_none());
+        handle.update(cx, |view, w, cx| {
+            view.event(Event::Done(Ok("已重载")), w, cx);
+        })?;
+        draw_after(cx, 349);
+        assert!(next().is_none());
+        draw_after(cx, 1);
+        assert!(next().is_some() && next().is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn auto_checks_stop_outside_visible_overview_and_resume_with_a_full_delay() -> Check {
+    automatic(|handle, cx, next| {
+        draw_after(cx, 300);
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        observe(handle, cx)?;
+        draw_after(cx, 700);
+        assert!(next().is_none());
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        draw_after(cx, 349);
+        assert!(next().is_none());
+        navigate(handle, cx, Page::Proxies)?;
+        select_node(handle, cx, 0)?;
+        draw_after(cx, 700);
+        assert!(next().is_none());
+        navigate(handle, cx, Page::Overview)?;
+        draw_after(cx, 349);
+        assert!(next().is_none());
+        draw_after(cx, 1);
+        let reply = next().ok_or("missing probe after Overview re-entry")?;
+        navigate(handle, cx, Page::Proxies)?;
+        assert!(reply.is_closed());
+        navigate(handle, cx, Page::Overview)?;
+        draw_after(cx, 700);
+        assert!(next().is_none());
+        select_node(handle, cx, 1)?;
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        draw_after(cx, 700);
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        draw_after(cx, 349);
+        assert!(next().is_none());
+        draw_after(cx, 1);
+        assert!(next().is_some());
+        Ok(())
+    })
+}
+
+#[test]
+fn only_manual_failures_report_and_only_a_new_route_rearms_auto_check() -> Check {
+    automatic(|handle, cx, next| {
+        for manual in [false, true] {
+            if manual {
+                tap(cx, "overview-exit")?;
+            } else {
+                draw_after(cx, 350);
+            }
+            let reply = next().ok_or("missing probe")?;
+            assert!(reply.send(Err("出口检测超时")).is_ok());
+            draw_after(cx, 0);
+            handle.update(cx, |view, _, _| {
+                assert_eq!(view.model.exit, Exit::Idle);
+                assert_eq!(view.model.notice, manual.then_some("出口检测超时"));
+            })?;
+            observe(handle, cx)?;
+            cx.deactivate_window();
+            cx.update(|w, _| w.activate_window());
+            navigate(handle, cx, Page::Proxies)?;
+            navigate(handle, cx, Page::Overview)?;
+            draw_after(cx, 900);
+            assert!(next().is_none());
+        }
+        select_node(handle, cx, 0)?;
+        draw_after(cx, 350);
+        let auto = next().ok_or("node change did not rearm")?;
+        assert!(auto.send(Err("出口检测超时")).is_ok());
+        draw_after(cx, 0);
+        handle.update(cx, |view, w, cx| {
+            let mut s = view.model.snapshot.clone();
+            s.settings.runtime.mode = RoutingMode::Global;
+            view.event(Event::Snapshot(Box::new(s)), w, cx);
+        })?;
+        draw_after(cx, 349);
+        assert!(next().is_none());
+        draw_after(cx, 1);
+        assert!(next().is_some() && next().is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn manual_check_preempts_debounce_and_refresh_has_no_delay() -> Check {
+    automatic(|_handle, cx, next| {
+        draw_after(cx, 200);
+        for selector in ["overview-exit", "overview-exit-refresh"] {
+            tap(cx, selector)?;
+            let reply = next().ok_or("manual check should be immediate")?;
+            assert!(reply.send(Ok(address())).is_ok());
+            draw_after(cx, 0);
+        }
+        draw_after(cx, 1000);
+        assert!(next().is_none());
+        Ok(())
+    })
 }
 
 fn wait_for_exit(handle: Handle, cx: &mut VisualTestContext) -> Check {

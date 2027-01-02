@@ -3,7 +3,8 @@ pub(crate) use outbound::{GroupTarget, Outbound};
 
 use crate::{
     bridge::{
-        AppId, Appearance, Command, CommandError, CommandResult, Edit, Metrics, Snapshot, State,
+        AppId, Appearance, Command, CommandError, CommandResult, Edit, Event, Metrics, Snapshot,
+        State,
     },
     motion::{Countdown, Frame, Pace, Presence, Track},
 };
@@ -297,6 +298,55 @@ pub(crate) enum Exit {
     Ready(mihomo_backend::ExitIp),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExitCheck {
+    Auto,
+    Manual,
+}
+
+impl Command {
+    pub(crate) fn changes_exit(&self) -> bool {
+        use crate::bridge::catalog::{Probe, ProfileOp};
+        matches!(
+            self,
+            Self::StopCore
+                | Self::RestartCore
+                | Self::ReloadCore
+                | Self::SetRoutingMode(_)
+                | Self::Nodes(Probe::Select(..) | Probe::Unfix(_))
+        ) || matches!(self, Self::Profile(op) if matches!(**op, ProfileOp::Activate(_)))
+    }
+}
+
+impl Snapshot {
+    // A newly opened view receives the desktop's cached snapshot first. Only
+    // changes to an established running route invalidate its previous attempt.
+    pub(crate) fn invalidates_exit(&self, event: &Event) -> bool {
+        if self.state != State::Running {
+            return false;
+        }
+        let nodes = match event {
+            Event::Snapshot(next) => {
+                if next.state != State::Running
+                    || self.generation != next.generation
+                    || self.settings.active_profile != next.settings.active_profile
+                    || self.profile != next.profile
+                    || self.applied != next.applied
+                    || self.settings.runtime.mode != next.settings.runtime.mode
+                    || self.port != next.port
+                {
+                    return true;
+                }
+                &next.nodes
+            }
+            Event::Catalogues(data) => &data.nodes,
+            _ => return false,
+        };
+        !std::sync::Arc::ptr_eq(&self.nodes, nodes)
+            && !outbound::same_selections(&self.nodes, nodes)
+    }
+}
+
 pub(crate) struct AppModel {
     pub(crate) desk: crate::workspace::Desk,
     pub(crate) preview: bool,
@@ -415,9 +465,6 @@ impl AppModel {
     ) -> bool {
         let changed = !std::sync::Arc::ptr_eq(&self.snapshot.nodes, nodes);
         if changed {
-            if self.exit != Exit::Idle && !outbound::same_selections(&self.snapshot.nodes, nodes) {
-                self.exit = Exit::Idle;
-            }
             self.catalogue_generation = self.catalogue_generation.wrapping_add(1);
         }
         if changed
@@ -445,17 +492,6 @@ impl AppModel {
         }
     }
     pub(crate) fn receive(&mut self, snapshot: Snapshot) {
-        let previous = &self.snapshot;
-        if snapshot.state != State::Running
-            || previous.generation != snapshot.generation
-            || previous.settings.active_profile != snapshot.settings.active_profile
-            || previous.profile != snapshot.profile
-            || previous.applied != snapshot.applied
-            || previous.settings.runtime.mode != snapshot.settings.runtime.mode
-            || previous.port != snapshot.port
-        {
-            self.exit = Exit::Idle;
-        }
         if self.snapshot.port != snapshot.port {
             self.copy = Countdown::Off;
             if self.notice == Some("已复制") {

@@ -4,7 +4,7 @@
 use crate::bridge::TelemetryScope;
 use crate::{
     bridge::{Appearance, Command, Connection, Edit, Event, Snapshot, exit},
-    model::{Action, AppModel, Page},
+    model::{Action, AppModel, ExitCheck, Page},
     motion::Frame,
     shell::Meridian,
     window_options,
@@ -23,6 +23,8 @@ pub(crate) struct Resume {
     pub(crate) appearance: Rc<Cell<Appearance>>,
     background: Rc<Cell<crate::bridge::Background>>,
     pub(crate) busy: Rc<Cell<bool>>,
+    // Preserve the one-attempt limit across close-to-tray, never the IP or a live task.
+    pub(crate) exit_attempt: Rc<Cell<Option<ExitCheck>>>,
 }
 impl Default for Resume {
     fn default() -> Self {
@@ -31,6 +33,7 @@ impl Default for Resume {
             appearance: Rc::default(),
             background: Rc::default(),
             busy: Rc::default(),
+            exit_attempt: Rc::default(),
         }
     }
 }
@@ -309,6 +312,14 @@ impl Desktop {
     }
 
     fn receive(&mut self, event: Event, cx: &mut AsyncApp) {
+        if self.resume.exit_attempt.get().is_some()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.invalidates_exit(&event))
+        {
+            self.resume.exit_attempt.set(None);
+        }
         match &event {
             Event::Snapshot(snapshot) => {
                 if let Some(updater) = &self.updater {
@@ -362,10 +373,14 @@ impl Desktop {
                 }
             });
         }
-        if let Some(command) = pending
-            && self.connection.client.send(command)
-        {
-            self.resume.busy.set(true);
+        if let Some(command) = pending {
+            let changes_exit = command.changes_exit();
+            if self.connection.client.send(command) {
+                if changes_exit {
+                    self.resume.exit_attempt.set(None);
+                }
+                self.resume.busy.set(true);
+            }
         }
     }
 

@@ -9,7 +9,7 @@ use crate::{
     bridge::{Client, Command, Event, Metrics, State, TelemetryScope},
     components::{Ui, column, row},
     fields::Fields,
-    model::{Action, AppModel, DraftChange, Exit, Page, Setting},
+    model::{Action, AppModel, DraftChange, ExitCheck, Page, Setting},
     motion::{Countdown, Frame, NOTICE_LIFETIME, Pace, Presence},
     pages, surface,
     theme::{EffectiveMaterial, Palette},
@@ -90,7 +90,7 @@ pub(crate) struct Meridian {
     pub(crate) model: AppModel,
     pub(crate) visible: bool,
     pub(crate) material: EffectiveMaterial,
-    client: Client,
+    pub(crate) client: Client,
     pub(crate) fields: Fields,
     pub(crate) scroll: crate::scroll::Scrolls,
     pub(crate) pipeline: Pipeline,
@@ -101,6 +101,7 @@ pub(crate) struct Meridian {
     notice_timer: Option<(Instant, Task<()>)>,
     local_file: Option<std::path::PathBuf>,
     pub(crate) read_task: Option<Task<()>>,
+    exit_timer: Option<Task<()>>,
     pub(crate) exit_task: Option<Task<()>>,
 }
 
@@ -154,18 +155,7 @@ impl Meridian {
         })
         .detach();
         cx.observe_window_visibility(window, |this, visibility, window, cx| {
-            this.visible = visibility.is_visible();
-            this.notice_availability(window, cx);
-            if this.visible {
-                this.refresh_material(window, cx);
-            } else {
-                // A minimized window may not draw again until it is restored.
-                this.dismiss_picker(window, cx);
-                this.model.clear_feedback();
-                this.advance_motion(cx);
-            }
-            this.scope();
-            cx.notify();
+            this.visibility_changed(visibility.is_visible(), window, cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
@@ -207,6 +197,7 @@ impl Meridian {
             notice_timer: None,
             local_file: None,
             read_task: None,
+            exit_timer: None,
             exit_task: None,
         };
         view.refresh_material(window, cx);
@@ -215,6 +206,22 @@ impl Meridian {
         view.reconcile_pipeline(cx);
         view
     }
+    fn visibility_changed(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.visible = visible;
+        self.notice_availability(window, cx);
+        if visible {
+            self.refresh_material(window, cx);
+        } else {
+            // A minimized window may not draw again until it is restored.
+            self.dismiss_picker(window, cx);
+            self.model.clear_feedback();
+            self.advance_motion(cx);
+        }
+        self.scope();
+        self.reconcile_exit(cx);
+        cx.notify();
+    }
+
     fn scope(&self) {
         self.client
             .inspect_updates(self.visible && self.model.page == Page::Preferences);
@@ -257,6 +264,9 @@ impl Meridian {
         self.scope();
     }
     pub(crate) fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.snapshot.invalidates_exit(&event) {
+            self.cancel_exit();
+        }
         match event {
             Event::Background(job) => self.model.background = job,
             Event::Initial(p) => {
@@ -351,9 +361,7 @@ impl Meridian {
             Event::Saved(Ok(_)) | Event::StopReply(_) => {}
             Event::Warning(msg) | Event::Saved(Err(msg)) => self.report(msg, cx),
         }
-        if self.model.exit == Exit::Idle {
-            self.exit_task = None;
-        }
+        self.reconcile_exit(cx);
         cx.notify();
     }
     fn report(&mut self, msg: &'static str, cx: &Context<Self>) {
@@ -361,16 +369,9 @@ impl Meridian {
         self.notice_changed(cx);
     }
     pub(crate) fn dispatch(&mut self, action: Action, command: Command, cx: &Context<Self>) {
-        use crate::bridge::catalog::{Probe, ProfileOp};
-        let changes_exit = matches!(
-            command,
-            Command::StopCore
-                | Command::RestartCore
-                | Command::ReloadCore
-                | Command::SetRoutingMode(_)
-                | Command::Nodes(Probe::Select(..) | Probe::Unfix(_))
-        ) || matches!(&command, Command::Profile(op) if matches!(**op, ProfileOp::Activate(_)));
+        let changes_exit = command.changes_exit();
         if self.client.send(command) {
+            self.exit_timer = None;
             if changes_exit {
                 self.cancel_exit();
             }
@@ -480,6 +481,7 @@ impl Meridian {
         self.load_visible_providers();
         self.model.desk.confirm = crate::workspace::Confirm::None;
         self.scope();
+        self.reconcile_exit(cx);
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -597,7 +599,7 @@ impl Meridian {
             _ if self.model.pending.is_some() => {
                 self.report(BUSY_NOTICE, cx);
             }
-            Action::CheckExit => self.check_exit(cx),
+            Action::CheckExit => self.check_exit(ExitCheck::Manual, cx),
             Action::Hero => {
                 self.model.mark.pulse();
                 self.dispatch(action, Command::Refresh, cx);
