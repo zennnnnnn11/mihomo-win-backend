@@ -19,9 +19,6 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.101"
-license = "GPL-3.0-only"
-repository = "https://github.com/zennnnnnn11/clearway"
-description = "Native Windows 11 Fluent 2 desktop client and privileged service for mihomo"
 publish = false
 
 [profile.release]
