@@ -91,6 +91,19 @@ pub(crate) enum Profile {
         #[arg(value_enum)]
         mode: Compilation,
     },
+    /// Print this profile's private override text (null when absent).
+    ShowOverride {
+        name: ConfigName,
+    },
+    /// Replace the profile override with a UTF-8 YAML file and apply if running.
+    SetOverride {
+        name: ConfigName,
+        file: PathBuf,
+    },
+    /// Remove only this profile's override and apply if running.
+    ClearOverride {
+        name: ConfigName,
+    },
     /// Fetch a remote profile or share-link subscription in the user session.
     ImportUrl {
         name: ConfigName,

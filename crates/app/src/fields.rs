@@ -19,6 +19,7 @@ pub(crate) struct Fields {
     pub(crate) logs: Entity<TextField>,
     pub(crate) filter: Entity<TextField>,
     pub(crate) yaml: Entity<TextField>,
+    pub(crate) profile_yaml: Entity<TextField>,
     pub(crate) url: Entity<TextField>,
     pub(crate) edit_url: Entity<TextField>,
     pub(crate) links: Entity<TextField>,
@@ -47,6 +48,24 @@ impl Fields {
         })
         .detach();
         filter
+    }
+
+    fn editors(
+        w: &mut Window,
+        cx: &mut Context<Meridian>,
+    ) -> (Entity<TextField>, Entity<TextField>) {
+        let yaml = cx.new(|cx| TextField::yaml(w, cx));
+        let profile_yaml = cx.new(|cx| TextField::profile_yaml(w, cx));
+        for field in [&yaml, &profile_yaml] {
+            cx.subscribe(field, |view, _, _: &crate::text_field::EditorScroll, _| {
+                view.scroll.pipeline.cancel_glide();
+            })
+            .detach();
+            cx.observe(field, |view, _, cx| view.yaml_changed(cx))
+                .detach();
+        }
+
+        (yaml, profile_yaml)
     }
 
     pub(crate) fn new(w: &mut Window, cx: &mut Context<Meridian>) -> Self {
@@ -84,8 +103,7 @@ impl Fields {
             }
         })
         .detach();
-        let yaml = cx.new(|cx| TextField::yaml(w, cx));
-        cx.observe(&yaml, |_, _, cx| cx.notify()).detach();
+        let (yaml, profile_yaml) = Self::editors(w, cx);
         let links = cx.new(|cx| TextField::share_links(w, cx));
         cx.observe(&links, |_, _, cx| cx.notify()).detach();
         let filter = Self::proxy_filter(w, cx);
@@ -124,6 +142,7 @@ impl Fields {
             connections,
             logs,
             yaml,
+            profile_yaml,
             filter,
             url,
             edit_url,

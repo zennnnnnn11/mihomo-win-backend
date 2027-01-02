@@ -1,34 +1,113 @@
-//! Read replies live only for the requesting drawer and never enter Desktop's cache.
+//! Private reads belong to the requesting editor or drawer, outside Desktop's cache.
 use super::{Snapshot, State};
 use crate::diagnostics::{Document, STOPPED, Source, TYPES};
 use mihomo_backend::{
-    Backend, ConfigName,
+    Backend, ConfigName, ProfileRevision,
     controller::{DnsAnswer, DnsRecordType as Kind, DnsResponse},
 };
 use tokio::sync::oneshot;
 
 type Reply<T> = oneshot::Sender<Result<T, &'static str>>;
+pub(crate) struct EditorData {
+    pub(crate) revision: ProfileRevision,
+    pub(crate) text: Option<String>,
+    pub(crate) summary: String,
+}
+
+impl EditorData {
+    fn new(
+        revision: ProfileRevision,
+        text: Option<String>,
+        raw: &[u8],
+    ) -> Result<Self, &'static str> {
+        if mihomo_config::digest(raw) != revision.metadata.sha256 {
+            return Err("配置已更新，请重新读取");
+        }
+        // Count the source, never the running controller's unrelated groups.
+        let summary =
+            source_summary(raw, revision.metadata.mode).unwrap_or_else(|_| "无法统计节点".into());
+        Ok(Self {
+            revision,
+            text,
+            summary,
+        })
+    }
+}
+
+fn source_summary(raw: &[u8], mode: mihomo_backend::ProfileMode) -> mihomo_config::Result<String> {
+    let extracted;
+    let bytes = match mode {
+        mihomo_backend::ProfileMode::Preserve => raw,
+        mihomo_backend::ProfileMode::ExtractNodes => {
+            extracted = mihomo_config::compile_profile_layered(
+                raw,
+                mode,
+                false,
+                &mihomo_backend::Settings::default().runtime,
+                mihomo_config::Overrides::default(),
+            )?;
+            extracted.as_bytes()
+        }
+    };
+    let root = mihomo_config::parse_mapping(bytes)?;
+    let count = root
+        .get("proxies")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    let providers = root
+        .get("proxy-providers")
+        .and_then(serde_json::Value::as_object)
+        .map_or(0, serde_json::Map::len);
+    Ok(if providers == 0 {
+        format!("{count} 个节点")
+    } else {
+        format!("{count} 个内联节点 · {providers} 个提供商")
+    })
+}
+
 pub(crate) enum Inspection {
+    Editor(ConfigName, Reply<EditorData>),
     Config(ConfigName, Source, Reply<Document>),
     Dns(String, Kind, Reply<DnsResponse>),
 }
 
 fn compile_error(error: &mihomo_backend::ConfigError) -> &'static str {
+    use mihomo_backend::ConfigError;
     match error {
-        mihomo_backend::ConfigError::NoProxies => "没有可提取的代理节点，请切换至原始文件查看。",
-        mihomo_backend::ConfigError::InvalidYaml => {
-            "YAML 格式有误，请检查缩进和重复键。可切换至原始文件查看。"
+        ConfigError::NoProxies => "没有可提取的代理节点，请切换至原始文件查看。",
+        ConfigError::InvalidYaml => "YAML 格式有误，请检查缩进和重复键。可切换至原始文件查看。",
+        ConfigError::Policy(_) => {
+            "配置未通过安全策略检查，请检查受保护字段和覆写。可切换至原始文件查看。"
         }
-        mihomo_backend::ConfigError::Policy(_) => {
-            "配置未通过安全策略检查，请检查受保护字段和全局覆写。可切换至原始文件查看。"
+        ConfigError::InvalidDirective { .. } => {
+            "覆写规则格式错误，请检查规则列表。可切换至原始文件查看。"
         }
-        _ => "编译失败，请检查配置与全局覆写，或切换至原始文件查看。",
+        ConfigError::Io(_)
+        | ConfigError::CorruptStore
+        | ConfigError::StaleRevision
+        | ConfigError::NotFound => READ_ERROR,
+        ConfigError::IndexCapacity
+        | ConfigError::TooLarge
+        | ConfigError::InvalidRegex { .. }
+        | ConfigError::Encoding => "编译失败，请检查配置与覆写，或切换至原始文件查看。",
     }
 }
 const READ_ERROR: &str = "无法读取配置，请检查文件及目录权限。";
 impl Inspection {
     pub(super) async fn live(self, backend: &Backend) {
         match self {
+            Self::Editor(name, reply) => {
+                if !reply.is_closed() {
+                    let result = backend
+                        .profile_override(&name)
+                        .and_then(|(rev, text)| {
+                            backend.read_profile(&name).map(|raw| (rev, text, raw))
+                        })
+                        .map_err(|_| READ_ERROR)
+                        .and_then(|(rev, text, raw)| EditorData::new(rev, text, &raw));
+                    super::catalog::acknowledge(reply, result);
+                }
+            }
             Self::Config(name, source, reply) => {
                 if reply.is_closed() {
                     return;
@@ -45,25 +124,46 @@ impl Inspection {
                             String::from_utf8(bytes).map_err(|_| "原始文件不是有效的 UTF-8 文本。")
                         }),
                 };
-                let _ = reply.send(result.map(Document::new));
+                super::catalog::acknowledge(reply, result.map(Document::new));
             }
             Self::Dns(name, kind, mut reply) => {
                 tokio::select! {
                     biased;
                     () = reply.closed() => {}
                     result = backend.dns_query(name, kind) => {
-                        let _ = reply.send(result.map_err(|_| "DNS 查询未完成，请检查内核与解析服务。"));
+                        super::catalog::acknowledge(reply,result.map_err(|_| "DNS 查询未完成，请检查内核与解析服务。"));
                     }
                 }
             }
         }
     }
 
-    pub(super) fn preview(self, snapshot: &Snapshot) {
+    pub(super) fn preview(self, snapshot: &Snapshot, sources: &super::fixtures::Sources) {
         match self {
+            Self::Editor(name, reply) => {
+                if !reply.is_closed() {
+                    let result = snapshot
+                        .library
+                        .iter()
+                        .find(|p| p.name == name)
+                        .and_then(|p| p.revision.as_deref())
+                        .ok_or(READ_ERROR)
+                        .and_then(|rev| {
+                            EditorData::new(
+                                rev.clone(),
+                                sources.local(&name).map(str::to_owned),
+                                sources.raw(&name).as_bytes(),
+                            )
+                        });
+                    super::catalog::acknowledge(reply, result);
+                }
+            }
             Self::Config(name, source, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(example(snapshot, &name, source).map(Document::new));
+                    super::catalog::acknowledge(
+                        reply,
+                        example(snapshot, sources, &name, source).map(Document::new),
+                    );
                 }
             }
             Self::Dns(name, kind, reply) => {
@@ -72,19 +172,33 @@ impl Inspection {
                 } else {
                     Err(STOPPED)
                 };
-                let _ = reply.send(result);
+                super::catalog::acknowledge(reply, result);
             }
         }
     }
 }
 
-fn example(snapshot: &Snapshot, name: &ConfigName, source: Source) -> Result<String, &'static str> {
+fn example(
+    snapshot: &Snapshot,
+    sources: &super::fixtures::Sources,
+    name: &ConfigName,
+    source: Source,
+) -> Result<String, &'static str> {
     let profile = snapshot
         .library
         .iter()
         .find(|p| p.name == *name)
         .ok_or(READ_ERROR)?;
-    let raw = format!(
+    if source == Source::Raw {
+        return Ok(sources.raw(name));
+    }
+    sources
+        .compile(profile, &snapshot.settings, sources.local(name))
+        .map_err(|e| compile_error(&e))
+}
+
+pub(super) fn fixture(name: &ConfigName) -> String {
+    format!(
         r"# Meridian  /  {name}
 mixed-port: 8080
 mode: rule
@@ -113,19 +227,7 @@ rules:
   - DOMAIN-SUFFIX,example.org,DIRECT
   - MATCH,自动选择
 "
-    );
-    if source == Source::Raw {
-        return Ok(raw);
-    }
-    let settings = &snapshot.settings;
-    mihomo_config::compile_profile(
-        raw.as_bytes(),
-        profile.mode,
-        false,
-        &settings.runtime,
-        settings.override_yaml.as_deref().map(str::as_bytes),
     )
-    .map_err(|e| compile_error(&e))
 }
 
 fn response(input: &str, kind: Kind) -> DnsResponse {
@@ -179,49 +281,55 @@ mod tests {
     use crate::bridge::{Service, preview::Preview};
 
     #[tokio::test]
-    async fn effective_yaml_applies_override_then_settings_and_failures_leave_raw_accessible() {
+    async fn effective_yaml_applies_override_then_settings_and_failures_leave_raw_accessible()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sources = super::super::fixtures::Sources::default();
         let mut snapshot = Preview::new().snapshot().await;
         let name = snapshot.library[0].name.clone();
-        let raw = example(&snapshot, &name, Source::Raw).unwrap();
+        let raw = example(&snapshot, &sources, &name, Source::Raw)?;
         assert!(raw.contains("mixed-port: 8080"));
-        snapshot.settings.runtime.mixed_port = 9191_u16.try_into().unwrap();
+        snapshot.settings.runtime.mixed_port = 9191_u16.try_into()?;
         snapshot.settings.override_yaml = Some("mixed-port: 7890".into());
         assert_eq!(
-            mihomo_config::compiler::mixed_port(
-                &example(&snapshot, &name, Source::Effective).unwrap()
-            )
-            .unwrap()
+            mihomo_config::compiler::mixed_port(&example(
+                &snapshot,
+                &sources,
+                &name,
+                Source::Effective
+            )?)?
             .get(),
             9191
         );
         snapshot.library[0].mode = mihomo_backend::ProfileMode::ExtractNodes;
-        assert!(
-            example(&snapshot, &name, Source::Effective)
-                .unwrap()
-                .contains("cn-domains")
-        );
-        assert_eq!(example(&snapshot, &name, Source::Raw).unwrap(), raw);
+        assert!(example(&snapshot, &sources, &name, Source::Effective)?.contains("cn-domains"));
+        assert_eq!(example(&snapshot, &sources, &name, Source::Raw)?, raw);
         snapshot.settings.override_yaml = None;
         assert_eq!(
-            mihomo_config::compiler::mixed_port(
-                &example(&snapshot, &name, Source::Effective).unwrap()
-            )
-            .unwrap()
+            mihomo_config::compiler::mixed_port(&example(
+                &snapshot,
+                &sources,
+                &name,
+                Source::Effective
+            )?)?
             .get(),
             9191
         );
         for invalid in ["dns: [private-value", "tun:\n  file-descriptor: 9"] {
             snapshot.settings.override_yaml = Some(invalid.into());
-            let error = example(&snapshot, &name, Source::Effective).unwrap_err();
+            let error = example(&snapshot, &sources, &name, Source::Effective)
+                .err()
+                .ok_or("invalid YAML accepted")?;
             assert!(error.contains("原始文件") && !error.contains("private-value"));
-            assert_eq!(example(&snapshot, &name, Source::Raw).unwrap(), raw);
+            assert_eq!(example(&snapshot, &sources, &name, Source::Raw)?, raw);
         }
+        Ok(())
     }
 
     #[test]
-    fn every_dns_kind_has_deterministic_answers_and_negative_cases() {
+    fn every_dns_kind_has_deterministic_answers_and_negative_cases() -> Result<(), serde_json::Error>
+    {
         for (kind, label, code) in TYPES {
-            assert_eq!(serde_json::to_value(kind).unwrap(), label);
+            assert_eq!(serde_json::to_value(kind)?, label);
             let result = response("example.org", kind);
             assert_eq!(result, response("EXAMPLE.ORG.", kind));
             assert_eq!(result.rcode, 0);
@@ -237,5 +345,6 @@ mod tests {
             assert_eq!(result.rcode, rcode);
             assert_eq!(result.answers, Vec::<DnsAnswer>::new());
         }
+        Ok(())
     }
 }

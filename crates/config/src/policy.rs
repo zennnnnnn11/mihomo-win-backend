@@ -387,19 +387,19 @@ fn runtime(root: &mut Mapping) -> Result<()> {
     Ok(())
 }
 
+pub(super) const GEO_UPDATE: &str = "geo-auto-update";
+pub(super) const NTP_WRITE: &str = "write-to-system";
+
+pub(super) fn stripped(key: &str) -> bool {
+    if key.starts_with("x-") || matches!(key, "rule-anchor" | "proxy-anchor" | "group-anchor") {
+        return true;
+    }
+    let key = field(key);
+    key.starts_with("external-") || key == "secret"
+}
+
 pub(crate) fn enforce(root: &mut Mapping, policy: Policy) -> Result<()> {
-    root.retain(|key, _| {
-        if key.starts_with("x-")
-            || matches!(
-                key.as_str(),
-                "rule-anchor" | "proxy-anchor" | "group-anchor"
-            )
-        {
-            return false;
-        }
-        let key = field(key);
-        !key.starts_with("external-") && key != "secret"
-    });
+    root.retain(|key, _| !stripped(key));
     for (key, value) in root.iter() {
         match key.as_str() {
             "proxy-providers" => providers(value, policy, Scope::ProxyProvider)?,
@@ -422,12 +422,15 @@ pub(crate) fn enforce(root: &mut Mapping, policy: Policy) -> Result<()> {
                     protocols.values().try_for_each(struct_options)?;
                 }
             }
+            crate::rules::PREPEND | crate::rules::APPEND => {
+                return Err(Denied("unmaterialized rule directive"));
+            }
             "tls" | "geox-url" => return Err(Denied("tls/geox-url")),
             k if !allowed(k) => return Err(Denied("unsupported top-level key")),
             _ => {}
         }
     }
-    root.insert("geo-auto-update".into(), json!(false));
-    section(root, "ntp")?.insert("write-to-system".into(), json!(false));
+    root.insert(GEO_UPDATE.into(), json!(false));
+    section(root, "ntp")?.insert(NTP_WRITE.into(), json!(false));
     runtime(root)
 }

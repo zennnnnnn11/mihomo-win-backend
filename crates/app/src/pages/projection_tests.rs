@@ -193,6 +193,8 @@ fn check_library(
     for count in 0..=2 {
         if count > 0 {
             model.snapshot.library.push(Profile {
+                has_override: false,
+                revision: None,
                 name: format!("p{count}.yaml").parse().unwrap(),
                 display: format!("Profile {count}"),
                 mode: ProfileMode::Preserve,
@@ -217,7 +219,7 @@ fn check_library(
                 for edited in BOOLS {
                     let s = &model.snapshot;
                     check_actions(s, active);
-                    let status = profiles::override_status(s, edited);
+                    let status = super::pipeline::global_projection(s, edited).status;
                     assert_eq!(
                         status == "已生效",
                         !edited
@@ -336,4 +338,82 @@ fn check_replies(model: &mut AppModel) -> usize {
         rows += 1;
     }
     rows
+}
+
+#[test]
+fn pipeline_projection_truth_table() {
+    use crate::pipeline::Load;
+    let mut rows = 0;
+    for state in STATES {
+        for sync in [
+            ConfigSync::Current,
+            ConfigSync::Pending,
+            ConfigSync::Unknown,
+        ] {
+            for active in BOOLS {
+                for configured in BOOLS {
+                    for dirty in BOOLS {
+                        for load in [
+                            Load::Empty,
+                            Load::Loading,
+                            Load::Ready,
+                            Load::Stale,
+                            Load::Missing,
+                            Load::Failed,
+                        ] {
+                            let p = super::pipeline::project(
+                                state, sync, active, configured, dirty, load,
+                            );
+                            let running = state == State::Running && active;
+                            let current = running && sync == ConfigSync::Current;
+                            let ready = load == Load::Ready;
+                            assert_eq!(p.clear, ready && (configured || dirty));
+                            assert_eq!(p.save.is_some(), ready);
+                            assert_eq!(p.save == Some("保存并应用"), ready && running);
+                            assert_eq!(p.save == Some("保存覆写"), ready && !running);
+                            let present = !matches!(load, Load::Missing | Load::Empty);
+                            assert_eq!(p.view.is_some(), present);
+                            assert_eq!(
+                                p.view == Some("查看生效配置"),
+                                present && !dirty && current
+                            );
+                            assert_eq!(
+                                p.view == Some("查看编译配置"),
+                                present && !dirty && !running
+                            );
+                            assert_eq!(
+                                p.view == Some("查看已保存配置"),
+                                present && (dirty || running && !current)
+                            );
+                            let settled =
+                                !dirty && ready && (!active || sync == ConfigSync::Current);
+                            assert_eq!(p.status == "未保存", dirty);
+                            assert_eq!(p.status == "已生效", settled && configured && current);
+                            assert_eq!(p.status == "未配置", settled && !configured);
+                            assert_eq!(p.status == "已保存", settled && configured && !current);
+                            assert_eq!(
+                                p.status == "待应用",
+                                !dirty && ready && active && sync == ConfigSync::Pending
+                            );
+                            assert_eq!(
+                                p.status == "状态待确认",
+                                !dirty && ready && active && sync == ConfigSync::Unknown
+                            );
+                            for (phase, label) in [
+                                (Load::Empty, "暂无配置"),
+                                (Load::Loading, "读取中"),
+                                (Load::Failed, "读取失败"),
+                                (Load::Stale, "配置已更新"),
+                                (Load::Missing, "配置已删除"),
+                            ] {
+                                assert_eq!(p.status == label, !dirty && load == phase);
+                            }
+                            rows += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(rows, 2016);
 }

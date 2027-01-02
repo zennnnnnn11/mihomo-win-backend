@@ -22,6 +22,7 @@ const MAX_EVENTS: usize = 300_000;
 /// scalar referenced by thousands of aliases.
 #[derive(Default)]
 pub(crate) struct Budget {
+    input_bytes: usize,
     nodes: usize,
     bytes: usize,
 }
@@ -59,9 +60,10 @@ impl Budget {
     }
 
     pub(crate) fn parse(&mut self, bytes: &[u8]) -> Result<Mapping> {
-        if bytes.len() > MAX_CONFIG_BYTES {
+        if bytes.len() > MAX_CONFIG_BYTES - self.input_bytes {
             return Err(TooLarge);
         }
+        self.input_bytes += bytes.len();
         let input = std::str::from_utf8(bytes).map_err(|_| InvalidYaml)?;
         let input = input.strip_prefix('\u{feff}').unwrap_or(input);
         let options = granit_parser::options! {

@@ -12,7 +12,8 @@ mod subscriptions;
 
 pub use facade::Backend;
 pub use mihomo_config::{
-    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, RuntimeSettings,
+    ConfigError, ConfigName, MAX_CONFIG_BYTES, ProfileMetadata, ProfileMode, ProfileRevision,
+    RuntimeSettings,
 };
 pub use mihomo_contract::{
     config, controller,

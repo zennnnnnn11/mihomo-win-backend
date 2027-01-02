@@ -20,16 +20,18 @@ pub(crate) enum Page {
     Overview,
     Proxies,
     Profiles,
+    Pipeline,
     Rules,
     Activity,
     Preferences,
 }
 
 impl Page {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Overview,
         Self::Proxies,
         Self::Profiles,
+        Self::Pipeline,
         Self::Rules,
         Self::Activity,
         Self::Preferences,
@@ -40,6 +42,7 @@ impl Page {
             Self::Overview => "概览",
             Self::Proxies => "线路节点",
             Self::Profiles => "配置订阅",
+            Self::Pipeline => "配置组装",
             Self::Rules => "分流规则",
             Self::Activity => "连接日志",
             Self::Preferences => "偏好设置",
@@ -142,6 +145,7 @@ pub(crate) enum Form {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
+    Pipeline(crate::pipeline::Control),
     Inspect(crate::diagnostics::Operation),
     Monitor(crate::monitor::Control),
     Desk(crate::workspace::Task),
@@ -282,7 +286,6 @@ impl DrawerMotion {
 pub(crate) enum DraftChange {
     Accept(Form),
     CloseProfile,
-    ClearYaml,
 }
 
 pub(crate) struct AppModel {
@@ -664,12 +667,7 @@ impl AppModel {
             Ok(message) => self.notice = (!quiet).then_some(message),
             Err(CommandError::Saved(message)) => self.notice = Some(message),
             Err(CommandError::Failed(message)) => {
-                if matches!(
-                    action,
-                    Some(Action::Desk(
-                        Task::Submit | Task::SaveYaml | Task::ConfirmClear
-                    ))
-                ) {
+                if action == Some(Action::Desk(Task::Submit)) {
                     self.desk.error = Some(message);
                 }
                 self.notice = Some(message);
@@ -681,10 +679,6 @@ impl AppModel {
             Action::Desk(Task::Submit) => return Some(DraftChange::CloseProfile),
             Action::Desk(Task::Single(_) | Task::Test) => self.refreshed(),
             Action::Desk(Task::ConfirmDelete) => self.desk.confirm = Confirm::None,
-            Action::Desk(Task::ConfirmClear) => {
-                self.desk.confirm = Confirm::None;
-                return Some(DraftChange::ClearYaml);
-            }
             _ => {}
         }
         None

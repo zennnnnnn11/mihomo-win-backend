@@ -966,6 +966,8 @@ async fn interrupted_publication_recovers_only_the_matching_committed_profile() 
         .await
         .with_subscription_transport(Panel::new([Reply::provider(), Reply::body(UPDATED)]));
     let before = import(&b).await?;
+    let local = "append-rules: [kept-across-recovery]";
+    b.set_profile_override(&name(), Some(local), None).await?;
     let old_index = index(&f)?;
     let after = b.refresh_subscription(&name()).await?;
     let new_index = index(&f)?;
@@ -985,7 +987,12 @@ async fn interrupted_publication_recovers_only_the_matching_committed_profile() 
         assert!(!pending.exists());
     }
     mihomo_config::write_atomic(&pending, &serde_json::to_vec(&intent)?)?;
-    assert_eq!(f.open().await.get_subscription(&name())?, after);
+    let recovered = f.open().await;
+    assert_eq!(
+        recovered.profile_override(&name())?.1.as_deref(),
+        Some(local)
+    );
+    assert_eq!(recovered.get_subscription(&name())?, after);
     assert!(!pending.exists());
 
     b.import_profile(&name(), "Provider.yaml", ORIGINAL)?;
@@ -1557,5 +1564,256 @@ async fn a_different_live_selection_wins_over_stale_local_metadata() -> TestResu
         .await?;
     assert_eq!(b.service_status().await?.core, Some(other));
     assert_eq!(f.service.count(&Request::Reload { config: name() }), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_overrides_sync_only_the_confirmed_target_and_retry_failed_reload() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await;
+    let other: ConfigName = "other.yaml".parse()?;
+    b.import_profile(&name(), "Active", ORIGINAL)?;
+    b.import_profile(&other, "Other", UPDATED)?;
+    let global = "hosts: {a: global}\nprepend-rules: [global]";
+    let local = "hosts: {a: local}\nappend-rules: [local]";
+    b.set_override_yaml(Some(global.to_owned()))?;
+    let (initial, _) = b.profile_override(&name())?;
+    let saved = b
+        .set_profile_override(&name(), Some(local), Some(&initial))
+        .await?;
+    let expected = b.compile_preview(&name())?;
+    let parsed = mihomo_config::parse_mapping(expected.as_bytes())?;
+    assert_eq!(parsed["hosts"]["a"], "local");
+    assert_eq!(parsed["rules"], json!(["global", "local", "MATCH,old"]));
+    assert_eq!(saved.metadata.sha256, initial.metadata.sha256);
+    let digest = mihomo_config::digest(expected.as_bytes());
+    assert_eq!(b.preview_digest(&saved.metadata, &b.settings()?)?, digest);
+    assert!(matches!(
+        b.preview_digest(&initial.metadata, &b.settings()?),
+        Err(Error::StaleProfile)
+    ));
+    let live = b.start_profile(&name()).await?;
+    assert!(matches!(live.core, Some(CoreState::Running{applied,..}) if applied.digest == digest));
+    let reload = Request::Reload { config: name() };
+    b.set_profile_override(&other, Some("prepend-rules: [other]"), None)
+        .await?;
+    assert_eq!(b.list_profile_revisions()?.len(), 2);
+    assert_eq!(b.compile_preview(&name())?, expected);
+    assert_eq!(
+        f.service.count(&Request::Reload {
+            config: other.clone()
+        }),
+        0
+    );
+    assert!(!f.config.inbox_dir.join(&other).exists());
+    assert!(matches!(
+        b.set_profile_override(&name(), None, Some(&initial)).await,
+        Err(Error::StaleProfile)
+    ));
+    let comment = format!("{local}\n# comment");
+    let cosmetic = b
+        .set_profile_override(&name(), Some(&comment), Some(&saved))
+        .await?;
+    assert_ne!(cosmetic.override_sha256, saved.override_sha256);
+    assert_eq!(
+        b.preview_digest(&cosmetic.metadata, &b.settings()?)?,
+        digest
+    );
+    assert_eq!(f.service.count(&reload), 0);
+
+    f.service.reject_reload.store(true, SeqCst);
+    assert!(matches!(
+        b.set_profile_override(&name(), None, Some(&cosmetic)).await,
+        Err(Error::ProfileReload(_))
+    ));
+    let (cleared, text) = b.profile_override(&name())?;
+    assert_eq!(text, None);
+    let pending = b.preview_digest(&cleared.metadata, &b.settings()?)?;
+    assert_ne!(pending, digest);
+    assert_eq!(b.service_status().await?.core, live.core);
+    f.service.reject_reload.store(false, SeqCst);
+    assert_eq!(
+        b.set_profile_override(&name(), None, Some(&cleared))
+            .await?,
+        cleared
+    );
+    assert_eq!(f.service.count(&reload), 2);
+    assert!(
+        matches!(b.service_status().await?.core, Some(CoreState::Running{applied,..}) if applied.digest == pending)
+    );
+    assert_eq!(
+        fs::read_to_string(f.config.inbox_dir.join(name()))?,
+        b.compile_preview(&name())?
+    );
+    assert!(b.compile_preview(&other)?.contains("other"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_global_and_local_changes_leave_both_files_and_live_digest_intact() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await;
+    b.import_profile(&name(), "Work", ORIGINAL)?;
+    b.set_override_yaml(Some("prepend-rules: [global]".into()))?;
+    let rev = b
+        .set_profile_override(&name(), Some("append-rules: [local]"), None)
+        .await?;
+    let live = b.start_profile(&name()).await?;
+    let before = b.compile_preview(&name())?;
+    for invalid in [
+        "append-rules: [3]",
+        "prepend-rules: ['DOMAIN-REGEX,[,DIRECT']",
+        "tun: {file-descriptor: 0}",
+    ] {
+        assert!(b.set_override_yaml(Some(invalid.into())).is_err());
+        assert!(
+            b.set_profile_override(&name(), Some(invalid), Some(&rev))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(b.profile_override(&name())?.0, rev);
+    assert_eq!(b.service_status().await?.core, live.core);
+    assert_eq!(b.compile_preview(&name())?, before);
+    assert_eq!(f.service.count(&Request::Reload { config: name() }), 0);
+    b.set_override_yaml(None)?;
+    let changed = b.preview_digest(&rev.metadata, &b.settings()?)?;
+    assert_ne!(changed, mihomo_config::digest(before.as_bytes()));
+    assert!(
+        matches!(b.reload_active().await?.core,Some(CoreState::Running{applied,..}) if applied.digest == changed)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_refresh_adopts_an_override_edited_during_download() -> TestResult {
+    let f = Fixture::new();
+    let race = Race::start(&f, Reply::body(UPDATED)).await?;
+    let text = "append-rules: ['DOMAIN,override.example,DIRECT']";
+    let saved = race
+        .writer
+        .set_profile_override(&name(), Some(text), None)
+        .await?;
+    race.finish().await??;
+    let b = f.open().await;
+    let (fresh, local) = b.profile_override(&name())?;
+    assert_eq!(local.as_deref(), Some(text));
+    assert_eq!(fresh.override_sha256, saved.override_sha256);
+    assert_ne!(fresh.metadata.sha256, saved.metadata.sha256);
+    assert_eq!(b.read_profile(&name())?, UPDATED);
+    let compiled = b.compile_preview(&name())?;
+    assert_eq!(
+        mihomo_config::parse_mapping(compiled.as_bytes())?["rules"],
+        json!(["DOMAIN,override.example,DIRECT", "MATCH,new"])
+    );
+    assert!(!index(&f)?.to_string().contains("override.example"));
+    assert!(matches!(
+        b.set_profile_override(&name(), None, Some(&saved)).await,
+        Err(Error::StaleProfile)
+    ));
+    b.import_profile(&name(), "Manual", RAW)?;
+    assert_eq!(b.profile_override(&name())?.1, local);
+    assert_eq!(b.list_subscriptions()?, []);
+    b.delete_profile(&name()).await?;
+    assert!(
+        !fs::read_to_string(f.config.data_dir.join("profiles/index.json"))?
+            .contains("override.example")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduled_refresh_observes_a_clear_after_download_and_before_commit() -> TestResult {
+    let f = Fixture::new();
+    let b = f.open().await.with_subscription_transport(Panel::new([
+        Reply::provider(),
+        Reply::body(UPDATED),
+        Reply::body(ORIGINAL),
+    ]));
+    // The second response carries no provider scheduling hint.
+    b.import_subscription(
+        &name(),
+        URL,
+        None,
+        Options {
+            update_interval_minutes: Some(30),
+            ..Options::default()
+        },
+    )
+    .await?;
+    b.set_profile_override(&name(), Some("append-rules: [preserved]"), None)
+        .await?;
+    b.start_profile(&name()).await?;
+    let mut scheduled = b.scheduled_batch(u64::MAX)?;
+    let first = scheduled.commit_next().await.ok_or("missing outcome")?;
+    assert!(first.reloaded && first.error.is_none());
+    assert!(b.compile_preview(&name())?.contains("preserved"));
+    let mut scheduled = b.scheduled_batch(u64::MAX)?;
+    assert!(scheduled.ready().await);
+    b.set_profile_override(&name(), None, None).await?;
+    let second = scheduled.commit_next().await.ok_or("missing outcome")?;
+    assert!(second.reloaded && second.error.is_none());
+    assert_eq!(b.read_profile(&name())?, ORIGINAL);
+    assert_eq!(b.profile_override(&name())?.1, None);
+    assert!(!b.compile_preview(&name())?.contains("preserved"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_validates_new_source_against_latest_layers_before_publication() -> TestResult {
+    let f = Fixture::new();
+    // Each source passes standalone preflight. The override turns this provider
+    // into an HTTP provider, which requires a URL from the incoming source.
+    let old = b"proxy-providers: {edge: {type: http, url: 'https://example.org'}}\nrules: ['MATCH,DIRECT']";
+    let new = b"proxy-providers: {edge: {type: inline, payload: []}}\nrules: ['MATCH,DIRECT']";
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::body(old), Reply::body(new)]));
+    let summary = import(&b).await?;
+    let local = "proxy-providers: {edge: {type: http}}";
+    let saved = b.set_profile_override(&name(), Some(local), None).await?;
+    assert!(matches!(
+        b.refresh_subscription(&name()).await,
+        Err(Error::Config(ConfigError::Policy("provider.url")))
+    ));
+    assert_eq!(b.get_subscription(&name())?, summary);
+    assert_eq!(b.profile_override(&name())?.0, saved);
+    assert_eq!(b.read_profile(&name())?, old);
+    assert!(!f.config.data_dir.join("subscriptions.pending").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mode_edits_compare_the_same_layered_digest_as_activation() -> TestResult {
+    let f = Fixture::new();
+    let b = f
+        .open()
+        .await
+        .with_subscription_transport(Panel::new([Reply::body(FRAGMENT)]));
+    import(&b).await?;
+    b.set_override_yaml(Some("prepend-rules: [global]".into()))?;
+    b.set_profile_override(&name(), Some("append-rules: [local]"), None)
+        .await?;
+    b.start_profile(&name()).await?;
+    let reload = Request::Reload { config: name() };
+    for (mode, count, terminal) in [
+        (crate::ProfileMode::Preserve, 0, "MATCH,Proxy"),
+        (crate::ProfileMode::ExtractNodes, 1, "MATCH,节点选择"),
+        (crate::ProfileMode::ExtractNodes, 1, "MATCH,节点选择"),
+    ] {
+        let meta = b.set_profile_mode(&name(), mode).await?;
+        assert_eq!(f.service.count(&reload), count);
+        let digest = b.preview_digest(&meta, &b.settings()?)?;
+        assert!(
+            matches!(b.service_status().await?.core, Some(CoreState::Running{applied,..}) if applied.digest == digest)
+        );
+        let staged = fs::read(f.config.inbox_dir.join(name()))?;
+        assert_eq!(mihomo_config::digest(&staged), digest);
+        let root = mihomo_config::parse_mapping(&staged)?;
+        let list = root["rules"].as_array().ok_or("missing rules")?;
+        assert_eq!(list[0], "global");
+        assert_eq!(list[list.len() - 2..], [json!("local"), json!(terminal)]);
+    }
     Ok(())
 }

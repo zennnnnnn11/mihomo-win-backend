@@ -515,21 +515,13 @@ fn text_width(cx: &mut VisualTestContext, text: &str, font_size: f32) -> Pixels 
 #[test]
 fn sidebar_images_and_quota_fit_regular_and_compact_windows() -> Check {
     overview_fixture(|_, cx| {
-        let selectors = [
-            "nav-icon-Overview",
-            "nav-icon-Proxies",
-            "nav-icon-Profiles",
-            "nav-icon-Rules",
-            "nav-icon-Activity",
-            "nav-icon-Preferences",
-        ];
         let mut cached = Vec::new();
         for (width, height, inner) in [(1080., 710., 184.), (760., 550., 160.)] {
             for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
                 cx.update(|_, cx| cx.set_global(Appearance(appearance)));
                 resize(cx, width, height);
                 draw_after(cx, 0);
-                for (page, selector) in Page::ALL.into_iter().zip(selectors) {
+                for (page, selector) in Page::ALL.into_iter().zip(NAV_ICONS) {
                     let icon = bounds(cx, selector)?;
                     assert_eq!(icon.size, size(px(20.), px(20.)));
                     assert_eq!(icon.center().y, px(nav_center(page, px(height))));

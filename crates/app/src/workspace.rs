@@ -16,7 +16,6 @@ pub(crate) enum Strip {
     ConnectionSort,
     Level,
     Sort,
-    Tab,
     Strategy,
     Compilation,
     ImportSource,
@@ -31,7 +30,6 @@ impl Strip {
             Self::ConnectionSort => (&["最新", "速率", "流量"], 48.),
             Self::Level => (&["信息", "警告", "错误", "调试"], 48.),
             Self::Sort => (&["默认", "延迟"], 48.),
-            Self::Tab => (&["配置文件", "全局覆写"], 92.),
             Self::Compilation => (&["保留原配置", "仅提取节点"], 104.),
             Self::ImportSource => (&["远程订阅", "节点链接"], 92.),
             Self::Strategy => (&["Auto", "Direct", "Local", "System"], 68.),
@@ -60,9 +58,6 @@ pub(crate) enum Task {
     Submit,
     Auto,
     Insecure,
-    SaveYaml,
-    Clear,
-    ConfirmClear,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum ImportSource {
@@ -81,7 +76,6 @@ pub(crate) enum Confirm {
     #[default]
     None,
     Delete(ConfigName),
-    ClearYaml,
     CloseAll,
     CloseFiltered(Vec<mihomo_backend::controller::ConnectionId>),
 }
@@ -108,7 +102,6 @@ pub(crate) struct Desk {
     pub(crate) order: Arc<Vec<usize>>,
     pub(crate) filter: String,
     pub(crate) rule_view: usize,
-    pub(crate) tab: usize,
     pub(crate) import_source: ImportSource,
     pub(crate) strategy: usize,
     pub(crate) mode: ProfileMode,
@@ -148,7 +141,6 @@ impl Desk {
                 .iter()
                 .position(|level| *level == self.monitor.level)
                 .unwrap_or_default(),
-            Strip::Tab => self.tab,
             Strip::ImportSource => usize::from(self.import_source == ImportSource::Links),
             Strip::Sort => usize::from(self.sort == Sort::Latency),
             Strip::Compilation => usize::from(self.mode == ProfileMode::ExtractNodes),
@@ -205,11 +197,6 @@ impl AppModel {
                     self.desk.monitor.level = *level;
                 }
                 self.desk.monitor.filter_logs(&self.metrics);
-            }
-            Strip::Tab => {
-                self.desk.tab = i;
-                self.desk.confirm = Confirm::None;
-                self.desk.error = None;
             }
             Strip::Sort => {
                 self.desk.sort = if i == 1 { Sort::Latency } else { Sort::Default };

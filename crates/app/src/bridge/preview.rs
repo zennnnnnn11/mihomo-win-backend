@@ -168,6 +168,7 @@ impl Service for Preview {
 impl Preview {
     fn current(&mut self) -> Snapshot {
         let s = &mut self.state;
+        self.sources.project(s);
         s.sync_profile();
         s.port = (s.state == State::Running).then_some(s.settings.runtime.mixed_port.get());
         let owned = s.port.is_some() && s.settings.system_proxy_enabled;
@@ -228,7 +229,7 @@ impl Preview {
                 s.settings.delay_probe = probe;
                 return Ok("测速设置已保存");
             }
-            Command::Inspect(request) => request.preview(s),
+            Command::Inspect(request) => request.preview(s, &self.sources),
             Command::SetRulesDisabled { source, changes } => {
                 s.rules = super::revised_rules(&s.rules, &source, &changes)?;
             }

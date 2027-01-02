@@ -132,6 +132,10 @@ impl Region {
         self.list.0.borrow().base_handle.clone()
     }
 
+    pub(crate) fn cancel_glide(&self) {
+        self.glide.take();
+    }
+
     pub(crate) fn reset(&self) {
         self.handle().set_offset(Offset::default());
         self.glide.take();
@@ -203,6 +207,7 @@ pub(crate) struct Scrolls {
     pub(crate) overview: Region,
     pub(crate) preferences: Region,
     pub(crate) profiles: Region,
+    pub(crate) pipeline: Region,
     pub(crate) groups: Region,
     pub(crate) nodes: Region,
     pub(crate) providers: Region,
@@ -215,11 +220,12 @@ pub(crate) struct Scrolls {
 }
 
 impl Scrolls {
-    fn regions(&self) -> [&Region; 12] {
+    fn regions(&self) -> [&Region; 13] {
         [
             &self.overview,
             &self.preferences,
             &self.profiles,
+            &self.pipeline,
             &self.groups,
             &self.nodes,
             &self.providers,
@@ -240,7 +246,7 @@ impl Scrolls {
 
     pub(crate) fn cancel(&self) {
         for region in self.regions() {
-            region.glide.take();
+            region.cancel_glide();
         }
     }
 }

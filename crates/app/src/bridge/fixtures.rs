@@ -80,7 +80,12 @@ struct Source {
 }
 
 #[derive(Default)]
-pub(super) struct Sources(HashMap<ConfigName, Source>);
+pub(super) struct Sources {
+    remote: HashMap<ConfigName, Source>,
+    overrides: HashMap<ConfigName, String>,
+    imports: HashMap<ConfigName, String>,
+    generation: u64,
+}
 
 impl Source {
     fn effective(&self, interval: Option<u64>) -> Option<u64> {
@@ -91,6 +96,57 @@ impl Source {
 }
 
 impl Sources {
+    pub(super) fn raw(&self, name: &ConfigName) -> String {
+        self.imports
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| super::inspect::fixture(name))
+    }
+    pub(super) fn local(&self, name: &ConfigName) -> Option<&str> {
+        self.overrides.get(name).map(String::as_str)
+    }
+
+    pub(super) fn compile(
+        &self,
+        p: &Profile,
+        settings: &mihomo_backend::Settings,
+        local: Option<&str>,
+    ) -> mihomo_config::Result<String> {
+        mihomo_config::compile_profile_layered(
+            self.raw(&p.name).as_bytes(),
+            p.mode,
+            false,
+            &settings.runtime,
+            mihomo_config::Overrides {
+                global: settings.override_yaml.as_deref().map(str::as_bytes),
+                profile: local.map(str::as_bytes),
+            },
+        )
+    }
+
+    pub(super) fn project(&mut self, s: &mut Snapshot) {
+        for p in &mut s.library {
+            if p.revision.is_some() {
+                continue;
+            }
+            self.generation = self.generation.wrapping_add(1);
+            p.has_override = self.overrides.contains_key(&p.name);
+            p.revision = Some(Arc::new(mihomo_backend::ProfileRevision {
+                metadata: mihomo_backend::ProfileMetadata {
+                    config: p.name.clone(),
+                    display_name: p.display.clone(),
+                    mode: p.mode,
+                    proxy_fragment: false,
+                    modified_at_unix_ms: self.generation,
+                    sha256: mihomo_config::digest(self.raw(&p.name).as_bytes()),
+                },
+                override_sha256: self
+                    .local(&p.name)
+                    .map(|text| mihomo_config::digest(text.as_bytes())),
+            }));
+        }
+    }
+
     fn remote(
         &mut self,
         name: &ConfigName,
@@ -102,7 +158,7 @@ impl Sources {
             server_interval: Some(PROVIDER_INTERVAL),
         };
         let effective = source.effective(o.update_interval_minutes);
-        self.0.insert(name.clone(), source);
+        self.remote.insert(name.clone(), source);
         Remote {
             masked_url: url.masked(),
             kind: Some(SourceKind::ClashYaml),
@@ -123,7 +179,7 @@ impl Sources {
         opts: &SubscriptionOptionsPatch,
     ) -> Result<bool, &'static str> {
         let r = p.remote.as_mut().ok_or("订阅不存在")?;
-        let source = self.0.get_mut(&p.name).ok_or("订阅不存在")?;
+        let source = self.remote.get_mut(&p.name).ok_or("订阅不存在")?;
         if let Some(input) = &opts.url {
             let url =
                 SubscriptionUrl::parse(input).map_err(|_| "请输入有效的 HTTP 或 HTTPS 订阅链接")?;
@@ -144,13 +200,36 @@ impl Sources {
         Ok(opts.url.is_some())
     }
 
+    fn refresh_profile(
+        &mut self,
+        p: &mut Profile,
+        settings: &mihomo_backend::Settings,
+        batch: bool,
+    ) -> Result<(), &'static str> {
+        let compiled = self.compile(p, settings, self.local(&p.name));
+        let remote = p.remote.as_mut().ok_or("订阅不存在")?;
+        if let Err(error) = compiled {
+            remote.issue = Some(SubscriptionRefreshIssue::Download(
+                SubscriptionError::InvalidProfile,
+            ));
+            return Err(message(&error.into()));
+        }
+        self.refresh(&p.name, remote, batch)?;
+        if remote.issue.is_none() {
+            // Like the store, a successful replacement advances the revision
+            // even if these deterministic fixture bytes did not change.
+            p.revision = None;
+        }
+        Ok(())
+    }
+
     fn refresh(
         &mut self,
         name: &ConfigName,
         r: &mut Remote,
         batch: bool,
     ) -> Result<(), &'static str> {
-        let source = self.0.get_mut(name).ok_or("订阅不存在")?;
+        let source = self.remote.get_mut(name).ok_or("订阅不存在")?;
         if batch && source.digest == mihomo_config::digest(PACIFIC.as_bytes()) {
             r.issue = Some(HTTP_FAILURE);
         } else {
@@ -213,6 +292,8 @@ sniffer:
             }
         }
         s.library.push(Profile {
+            has_override: false,
+            revision: None,
             name,
             display: title.into(),
             mode,
@@ -222,6 +303,7 @@ sniffer:
     sources
 }
 fn import_links(
+    sources: &mut Sources,
     s: &mut Snapshot,
     name: mihomo_backend::ConfigName,
     display: Option<&str>,
@@ -233,13 +315,124 @@ fn import_links(
     let links = mihomo_subscription::decode_share_links(text.as_bytes(), &s.settings.runtime)
         .map_err(link_error)?;
     let display = links.display_name(display, &name).map_err(link_error)?;
+    sources.imports.insert(
+        name.clone(),
+        String::from_utf8(links.yaml).map_err(|_| "节点配置编码无效")?,
+    );
     s.library.push(Profile {
+        has_override: false,
+        revision: None,
         name,
         display,
         mode: mihomo_backend::ProfileMode::ExtractNodes,
         remote: None,
     });
     Ok("节点已导入")
+}
+
+fn validate(s: &Snapshot, sources: &Sources, name: &ConfigName) -> Outcome {
+    let p = s
+        .library
+        .iter()
+        .find(|p| &p.name == name)
+        .ok_or("配置不存在")?;
+    sources
+        .compile(p, &s.settings, sources.local(name))
+        .map_err(|e| message(&e.into()))?;
+    Ok("示例配置检查通过")
+}
+
+fn import_remote(
+    s: &mut Snapshot,
+    sources: &mut Sources,
+    name: ConfigName,
+    display: String,
+    url: &str,
+    options: &SubscriptionImportOptions,
+) -> Outcome {
+    if s.library.iter().any(|p| p.name == name) {
+        return Err("配置标识已存在");
+    }
+    let url = SubscriptionUrl::parse(url).map_err(|_| "请输入有效的订阅链接")?;
+    let remote = sources.remote(&name, &url, options);
+    s.library.push(Profile {
+        has_override: false,
+        revision: None,
+        name,
+        display,
+        mode: options.mode,
+        remote: Some(remote),
+    });
+
+    Ok("预览配置已更新")
+}
+
+fn save_override(
+    s: &mut Snapshot,
+    sources: &mut Sources,
+    expected: &mihomo_backend::ProfileRevision,
+    yaml: Option<String>,
+) -> Result<mihomo_backend::ProfileRevision, &'static str> {
+    let name = &expected.metadata.config;
+    let p = s
+        .library
+        .iter_mut()
+        .find(|p| &p.name == name)
+        .ok_or("配置不存在")?;
+    if p.revision.as_deref() != Some(expected) {
+        return Err("配置已更改，请刷新后重试");
+    }
+    sources
+        .compile(p, &s.settings, yaml.as_deref())
+        .map_err(|e| message(&e.into()))?;
+    if sources.local(name) != yaml.as_deref() {
+        if let Some(text) = yaml {
+            sources.overrides.insert(name.clone(), text);
+        } else {
+            sources.overrides.remove(name);
+        }
+        p.revision = None;
+    }
+    sources.project(s);
+    let saved = s
+        .library
+        .iter()
+        .find(|p| &p.name == name)
+        .and_then(|p| p.revision.as_deref())
+        .ok_or("配置不存在")?;
+
+    Ok(saved.clone())
+}
+
+fn global(s: &mut Snapshot, sources: &Sources, yaml: Option<String>) -> Outcome {
+    let mut next = s.settings.clone();
+    next.override_yaml = yaml;
+    if let Some(p) = s.active_profile() {
+        sources.compile(p, &next, sources.local(&p.name))
+    } else {
+        mihomo_config::compile(
+            b"{}",
+            &next.runtime,
+            next.override_yaml.as_deref().map(str::as_bytes),
+        )
+    }
+    .map_err(|e| message(&e.into()))?;
+    s.settings = next;
+
+    Ok("预览配置已更新")
+}
+
+fn import_local(s: &mut Snapshot) -> Outcome {
+    let name = slug("", "Local", &s.library)?;
+    s.library.push(Profile {
+        has_override: false,
+        revision: None,
+        name,
+        display: "本地示例 · Local".into(),
+        mode: mihomo_backend::ProfileMode::ExtractNodes,
+        remote: None,
+    });
+    Ok("预览配置已更新")
 }
 
 pub(super) fn apply(s: &mut Snapshot, sources: &mut Sources, op: ProfileOp) -> Outcome {
@@ -250,42 +443,22 @@ pub(super) fn apply(s: &mut Snapshot, sources: &mut Sources, op: ProfileOp) -> O
             url,
             options,
         } => {
-            if s.library.iter().any(|p| p.name == name) {
-                return Err("配置标识已存在");
-            }
-            let url = SubscriptionUrl::parse(&url).map_err(|_| "请输入有效的订阅链接")?;
-            let remote = sources.remote(&name, &url, &options);
-            s.library.push(Profile {
-                name,
-                display,
-                mode: options.mode,
-                remote: Some(remote),
-            });
+            return import_remote(s, sources, name, display, &url, &options);
         }
         ProfileOp::ShareLinks {
             name,
             display,
             text,
-        } => return import_links(s, name, display.as_deref(), &text),
+        } => return import_links(sources, s, name, display.as_deref(), &text),
         ProfileOp::Local(_) => {
-            let name = slug("", "Local", &s.library)?;
-            s.library.push(Profile {
-                name,
-                display: "本地示例 · Local".into(),
-                mode: mihomo_backend::ProfileMode::ExtractNodes,
-                remote: None,
-            });
-        }
-        ProfileOp::Activate(name) | ProfileOp::Validate(name)
-            if !s.library.iter().any(|p| p.name == name) =>
-        {
-            return Err("配置不存在");
+            return import_local(s);
         }
         ProfileOp::Activate(name) => {
+            validate(s, sources, &name)?;
             s.settings.active_profile = Some(name);
             s.state = State::Running;
         }
-        ProfileOp::Validate(_) => return Ok("示例配置检查通过"),
+        ProfileOp::Validate(name) => return validate(s, sources, &name),
         ProfileOp::Delete(name) => {
             if s.settings.active_profile.as_ref() == Some(&name) {
                 if s.state == State::Running {
@@ -294,7 +467,9 @@ pub(super) fn apply(s: &mut Snapshot, sources: &mut Sources, op: ProfileOp) -> O
                 s.settings.active_profile = None;
             }
             s.library.retain(|p| p.name != name);
-            sources.0.remove(&name);
+            sources.remote.remove(&name);
+            sources.overrides.remove(&name);
+            sources.imports.remove(&name);
         }
         ProfileOp::Edit {
             name,
@@ -307,10 +482,18 @@ pub(super) fn apply(s: &mut Snapshot, sources: &mut Sources, op: ProfileOp) -> O
                 .iter_mut()
                 .find(|p| p.name == name)
                 .ok_or("配置不存在")?;
+            if let Some(proposed) = mode {
+                let mut changed = p.clone();
+                changed.mode = proposed;
+                sources
+                    .compile(&changed, &s.settings, sources.local(&name))
+                    .map_err(|e| message(&e.into()))?;
+            }
             let replacing = match patch {
                 Some(opts) => sources.edit(p, &opts)?,
                 None => false,
             };
+            p.revision = None;
             if let Some(display) = display {
                 p.display = display;
             }
@@ -322,21 +505,25 @@ pub(super) fn apply(s: &mut Snapshot, sources: &mut Sources, op: ProfileOp) -> O
             }
         }
         ProfileOp::Refresh(name) => {
-            let r = s
+            let p = s
                 .library
                 .iter_mut()
                 .find(|p| p.name == name)
-                .and_then(|p| p.remote.as_mut())
                 .ok_or("订阅不存在")?;
-            sources.refresh(&name, r, false)?;
+            sources.refresh_profile(p, &s.settings, false)?;
         }
         ProfileOp::RefreshAll => return refresh_all(s, sources),
+        ProfileOp::Independent {
+            expected,
+            yaml,
+            committed,
+        } => {
+            let saved = save_override(s, sources, &expected, yaml)?;
+            super::catalog::acknowledge(committed, saved);
+            return Ok("独立覆写已保存");
+        }
         ProfileOp::Override(yaml) => {
-            if let Some(v) = &yaml {
-                mihomo_config::compile(b"{}", &s.settings.runtime, Some(v.as_bytes()))
-                    .map_err(|e| message(&e.into()))?;
-            }
-            s.settings.override_yaml = yaml;
+            return global(s, sources, yaml);
         }
     }
     Ok("预览配置已更新")
@@ -345,9 +532,9 @@ pub(super) fn apply(s: &mut Snapshot, sources: &mut Sources, op: ProfileOp) -> O
 fn refresh_all(s: &mut Snapshot, sources: &mut Sources) -> Outcome {
     let mut failed = false;
     for p in &mut s.library {
-        if let Some(r) = &mut p.remote {
-            sources.refresh(&p.name, r, true)?;
-            failed |= r.issue.is_some();
+        if p.remote.is_some() {
+            failed |= sources.refresh_profile(p, &s.settings, true).is_err()
+                || p.remote.as_ref().is_some_and(|r| r.issue.is_some());
         }
     }
     if failed {
@@ -355,4 +542,86 @@ fn refresh_all(s: &mut Snapshot, sources: &mut Sources) -> Outcome {
     }
 
     Ok("预览配置已更新")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bridge::Inspection, diagnostics::Source};
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn pipeline_preview_validates_and_keeps_private_layers_by_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut s = Snapshot::empty(State::Running);
+        let mut sources = seed(&mut s);
+        sources.project(&mut s);
+        let first = s.library[0].clone();
+        let name = first.name.clone();
+        let expected = first.revision.ok_or("missing revision")?;
+        let text = "prepend-rules: ['DOMAIN,private.example,DIRECT']";
+        let op = |yaml: &str| {
+            let (committed, rx) = oneshot::channel();
+            (
+                ProfileOp::Independent {
+                    expected: expected.clone(),
+                    yaml: Some(yaml.to_owned()),
+                    committed,
+                },
+                rx,
+            )
+        };
+        for invalid in ["prepend-rules: 42", "dns: [", "tun: {file-descriptor: 7}"] {
+            assert!(apply(&mut s, &mut sources, op(invalid).0).is_err());
+            assert!(sources.local(&name).is_none());
+            assert!(
+                apply(
+                    &mut s,
+                    &mut sources,
+                    ProfileOp::Override(Some(invalid.into()))
+                )
+                .is_err()
+            );
+        }
+        apply(
+            &mut s,
+            &mut sources,
+            ProfileOp::Override(Some(
+                "prepend-rules: ['DOMAIN,shared.example,DIRECT']".into(),
+            )),
+        )?;
+        let (save, mut rx) = op(text);
+        apply(&mut s, &mut sources, save)?;
+        let rev = rx.try_recv()?;
+        assert_eq!(rev.metadata.sha256, expected.metadata.sha256);
+        assert!(s.library[0].has_override && !s.library[1].has_override);
+        assert!(apply(&mut s, &mut sources, op("rules: []").0).is_err());
+        apply(&mut s, &mut sources, ProfileOp::Refresh(name.clone()))?;
+        sources.project(&mut s);
+        assert!(save_override(&mut s, &mut sources, &rev, None).is_err());
+        assert_eq!(sources.local(&name), Some(text));
+        let (tx, mut rx) = oneshot::channel();
+        Inspection::Editor(name.clone(), tx).preview(&s, &sources);
+        let data = rx.try_recv()??;
+        assert_eq!(data.text.as_deref(), Some(text));
+        assert_eq!(data.summary, "2 个节点");
+        let (tx, mut rx) = oneshot::channel();
+        Inspection::Config(name.clone(), Source::Effective, tx).preview(&s, &sources);
+        let doc = rx.try_recv()??;
+        assert!(
+            doc.text.find("private.example").ok_or("missing private")?
+                < doc.text.find("shared.example").ok_or("missing global")?
+        );
+        assert!(doc.text.contains("Zürich 01"));
+        assert!(!doc.text.contains("prepend-rules"));
+        let cleared = save_override(&mut s, &mut sources, &data.revision, None)?;
+        assert!(!s.library[0].has_override);
+        assert!(sources.local(&name).is_none());
+        save_override(&mut s, &mut sources, &cleared, Some(text.into()))?;
+        s.state = State::Stopped;
+        apply(&mut s, &mut sources, ProfileOp::Delete(name.clone()))?;
+        assert!(sources.local(&name).is_none());
+        assert!(!s.library.iter().any(|p| p.name == name));
+        Ok(())
+    }
 }

@@ -315,8 +315,12 @@ fn foreground_and_drawer_priority() -> Result<(), Box<dyn std::error::Error>> {
                 Action::Desk(Task::RefreshAll),
                 Action::Desk(Task::Refresh(0)),
                 Action::Desk(Task::Validate(0)),
-                Action::Desk(Task::SaveYaml),
-                Action::Desk(Task::ConfirmClear),
+                Action::Pipeline(crate::pipeline::Control::Save(
+                    crate::pipeline::Layer::Global,
+                )),
+                Action::Pipeline(crate::pipeline::Control::Save(
+                    crate::pipeline::Layer::Profile,
+                )),
                 Action::Save(Form::Mrs),
                 Action::UpdateCore,
                 Action::UpdateGeoIp,

@@ -4,7 +4,7 @@ use super::{
     live::message,
 };
 use mihomo_backend::{
-    Backend, ConfigName, Error, MAX_CONFIG_BYTES, ProfileMetadata, RuntimeSettings,
+    Backend, ConfigName, Error, MAX_CONFIG_BYTES, ProfileRevision, RuntimeSettings,
     SubscriptionRefreshIssue as Issue, SubscriptionRefreshOutcome, controller::Proxy,
     update::Sha256Digest,
 };
@@ -14,7 +14,7 @@ use std::{collections::HashMap, io::Read, path::Path, sync::Arc};
 // The cache never contains raw YAML or subscription credentials.
 #[derive(PartialEq, Eq)]
 struct Recipe {
-    profile: ProfileMetadata,
+    profile: Arc<ProfileRevision>,
     runtime: RuntimeSettings,
     overrides: Option<Sha256Digest>,
 }
@@ -98,7 +98,7 @@ impl Catalog {
         &mut self,
         b: &Backend,
         s: &Snapshot,
-        profile: &ProfileMetadata,
+        profile: &Arc<ProfileRevision>,
         applied: Sha256Digest,
     ) -> ConfigSync {
         let recipe = Recipe {
@@ -115,7 +115,7 @@ impl Catalog {
         {
             cached.digest
         } else {
-            let Ok(digest) = b.preview_digest(profile, &s.settings) else {
+            let Ok(digest) = b.preview_digest(&profile.metadata, &s.settings) else {
                 return ConfigSync::Unknown;
             };
             self.compiled = Some(PreviewDigest { recipe, digest });
@@ -144,11 +144,23 @@ impl Catalog {
             };
             entries.into_iter().map(|p| (p, None)).collect()
         };
+        // Metadata and subscription summaries can race a separate CLI edit.
+        // Never associate a digest with different source bytes or a stale recipe.
+        let mut revisions = match b.list_profile_revisions() {
+            Ok(items) => items
+                .into_iter()
+                .map(|r| (r.metadata.config.clone(), Arc::new(r)))
+                .collect::<HashMap<_, _>>(),
+            Err(_) => HashMap::new(),
+        };
         for (p, subscription) in list {
+            let revision = revisions.remove(&p.config).filter(|r| r.metadata == p);
             if let Some(digest) = applied
                 && s.settings.active_profile.as_ref() == Some(&p.config)
             {
-                s.sync = self.compare(b, s, &p, digest);
+                s.sync = revision
+                    .as_ref()
+                    .map_or(ConfigSync::Unknown, |rev| self.compare(b, s, rev, digest));
             }
             let remote = subscription.map(|v| Remote {
                 issue: v
@@ -165,6 +177,10 @@ impl Catalog {
                 updated: v.last_updated_unix_ms,
             });
             s.library.push(Profile {
+                has_override: revision
+                    .as_ref()
+                    .is_some_and(|r| r.override_sha256.is_some()),
+                revision,
                 name: p.config,
                 display: p.display_name,
                 mode: p.mode,
@@ -340,6 +356,21 @@ impl Catalog {
                 if self.record_batch(&results) {
                     return Err("部分订阅未完成刷新，请查看标记的配置".into());
                 }
+            }
+            ProfileOp::Independent {
+                expected,
+                yaml,
+                committed,
+            } => {
+                let saved = b
+                    .set_profile_override(
+                        &expected.metadata.config,
+                        yaml.as_deref(),
+                        Some(&expected),
+                    )
+                    .await?;
+                super::catalog::acknowledge(committed, saved);
+                return Ok("独立覆写已保存");
             }
             ProfileOp::Override(yaml) => {
                 b.set_override_yaml(yaml)?;

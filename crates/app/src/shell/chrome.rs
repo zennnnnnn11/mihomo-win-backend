@@ -311,6 +311,8 @@ mod tests {
         let name = "local.yaml".parse::<mihomo_backend::ConfigName>()?;
         s.settings.active_profile = Some(name.clone());
         s.library.push(Profile {
+            has_override: false,
+            revision: None,
             name,
             display: "Local".into(),
             mode: ProfileMode::Preserve,
@@ -340,6 +342,8 @@ mod tests {
             issue: Some(Issue::Busy),
         };
         s.library.push(Profile {
+            has_override: false,
+            revision: None,
             name: "inactive.yaml".parse()?,
             display: "Same name".into(),
             mode: ProfileMode::Preserve,
@@ -350,6 +354,8 @@ mod tests {
         assert_eq!(footer_status(&s), None);
         remote.issue = None;
         s.library.push(Profile {
+            has_override: false,
+            revision: None,
             name,
             display: "Same name".into(),
             mode: ProfileMode::Preserve,

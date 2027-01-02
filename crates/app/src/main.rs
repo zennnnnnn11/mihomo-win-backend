@@ -15,6 +15,7 @@ mod model;
 mod monitor;
 mod motion;
 mod pages;
+mod pipeline;
 mod scroll;
 mod search;
 mod shell;
@@ -54,12 +55,13 @@ struct Options {
 fn keyboard(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke;
+        let yaml = event.context_stack.iter().any(|ctx| ctx.contains("Yaml"));
         if key.key == "tab"
             && !event
                 .context_stack
                 .iter()
-                .any(|ctx| ctx.contains("Yaml") || ctx.contains("Composing"))
-            && !key.modifiers.control
+                .any(|ctx| ctx.contains("Composing"))
+            && key.modifiers.control == yaml
             && !key.modifiers.alt
             && !key.modifiers.platform
         {

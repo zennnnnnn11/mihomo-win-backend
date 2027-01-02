@@ -158,3 +158,61 @@ async fn profile_commands_keep_batch_results_on_stdout_even_when_one_refresh_fai
     timeout(Duration::from_secs(5), server).await???;
     Ok(())
 }
+
+#[tokio::test]
+async fn profile_override_commands_disclose_text_only_on_explicit_read() -> TestResult {
+    let home = tempfile::tempdir()?;
+    let dir = home.path();
+    let source = dir.join("raw.yaml");
+    let patch = dir.join("layer.yaml");
+    let yaml = "append-rules: ['DOMAIN,layer.example,DIRECT']\n";
+    fs::write(&source, "rules: ['MATCH,DIRECT']")?;
+    fs::write(&patch, yaml)?;
+    let name = "work.yaml";
+    let metadata = report(
+        dir,
+        &[
+            "import",
+            name,
+            "Work",
+            source.to_str().ok_or("invalid path")?,
+            "--mode",
+            "preserve",
+        ],
+        0,
+    )
+    .await?;
+    let inspect = ["show-override", name, "--json"];
+    assert_eq!(report(dir, &inspect, 0).await?, Value::Null);
+    let args = [
+        "set-override",
+        name,
+        patch.to_str().ok_or("invalid path")?,
+        "--json",
+    ];
+    let saved = report(dir, &args, 0).await?;
+    assert!(!saved.to_string().contains("layer.example"));
+    assert_eq!(saved["metadata"]["sha256"], metadata["sha256"]);
+    assert_eq!(saved["override_sha256"].as_str().map(str::len), Some(64));
+    assert_eq!(report(dir, &inspect, 0).await?, yaml);
+    let listed = report(dir, &["list"], 0).await?;
+    assert_eq!(listed[0], saved["metadata"]);
+    assert!(!listed.to_string().contains("layer.example"));
+    assert!(listed[0].get("override_yaml").is_none());
+    let candidate = report(dir, &["compile", name, "--json"], 0).await?;
+    assert!(
+        candidate
+            .as_str()
+            .is_some_and(|text| text.contains("layer.example"))
+    );
+    fs::write(&patch, "prepend-rules: [private, false]")?;
+    let rejected = ctl(dir, &args).await?;
+    assert!(!rejected.status.success());
+    assert_eq!(rejected.stdout, b"");
+    assert!(std::str::from_utf8(&rejected.stderr)?.contains("prepend-rules"));
+    assert_eq!(report(dir, &inspect, 0).await?, yaml);
+    let cleared = report(dir, &["clear-override", name], 0).await?;
+    assert!(cleared["override_sha256"].is_null());
+    assert_eq!(report(dir, &inspect, 0).await?, Value::Null);
+    Ok(())
+}

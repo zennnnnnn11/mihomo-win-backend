@@ -105,6 +105,8 @@ pub(crate) struct Remote {
 }
 #[derive(Clone)]
 pub(crate) struct Profile {
+    pub(crate) has_override: bool,
+    pub(crate) revision: Option<std::sync::Arc<mihomo_backend::ProfileRevision>>,
     pub(crate) name: ConfigName,
     pub(crate) display: String,
     pub(crate) mode: mihomo_backend::ProfileMode,
@@ -136,6 +138,11 @@ pub(crate) enum ProfileOp {
     },
     Delete(ConfigName),
     Override(Option<String>),
+    Independent {
+        expected: std::sync::Arc<mihomo_backend::ProfileRevision>,
+        committed: tokio::sync::oneshot::Sender<mihomo_backend::ProfileRevision>,
+        yaml: Option<String>,
+    },
 }
 
 pub(super) const URL_SAVED: &str = "订阅链接已保存，点「刷新」即可下载新配置";
@@ -225,4 +232,12 @@ pub(super) struct Catalog {
     pub(super) schedule: super::worker::Schedule,
     pub(super) nodes: std::sync::Arc<Nodes>,
     pub(super) errors: HashMap<ConfigName, SubscriptionRefreshIssue>,
+}
+
+// A dropped editor cancels its private receipt. The shared snapshot is still
+// published, so a new window always observes the committed revision.
+pub(super) fn acknowledge<T>(sender: tokio::sync::oneshot::Sender<T>, value: T) {
+    if let Err(cancelled) = sender.send(value) {
+        drop(cancelled);
+    }
 }

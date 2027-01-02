@@ -312,7 +312,7 @@ fn confirmation(ui: &Ui<'_, '_>) -> Option<Div> {
             format!("断开匹配的 {} 个连接？其他连接不受影响。", ids.len()),
             Control::CloseFiltered,
         ),
-        Confirm::None | Confirm::Delete(_) | Confirm::ClearYaml => return None,
+        Confirm::None | Confirm::Delete(_) => return None,
     };
     let actions = row()
         .flex_none()

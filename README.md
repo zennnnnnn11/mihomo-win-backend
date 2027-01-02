@@ -20,7 +20,13 @@ In Profiles, choose **从链接导入**. Use **远程订阅** for a subscription
 
 New desktop and CLI imports default to **Extract nodes**, which uses inline proxies with the [desktop base](crates/config/src/desktop.yaml). The desktop file picker retries in **Preserve** mode if there are no usable inline proxies. Older index entries without a mode also use **Preserve**. Meridian keeps local and downloaded YAML byte for byte. Switching modes reuses the stored source. Meridian checks which profile the service is running before reloading it.
 
-The compiler applies global YAML over the chosen base, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
+Open **配置组装** to follow a profile from source through global YAML, independent YAML, interface settings and security checks. **配置订阅 → 独立覆写** opens that profile directly. The selector inspects a profile without activating it. If you switch with unsaved changes, choose **保存并切换**, **放弃更改** or **取消**. A refresh retains the saved independent override. Deleting its profile removes it.
+
+Use `prepend-rules` and `append-rules` for lists of rule strings. Appends go before a final `MATCH` or at the end when there is no final catch-all. An explicit `rules` list replaces all earlier rules before the same layer’s additions. Use Ctrl+Tab to leave a YAML editor. The viewer compiles saved layers only and omits private service injection.
+
+The CLI supports `profile set-override NAME FILE`, `profile show-override NAME` and `profile clear-override NAME`. Treat the output of `show-override` as sensitive.
+
+The compiler gives independent YAML priority over global YAML, then applies runtime settings. Explicit DNS servers survive. A disabled GUI sniffer leaves the underlying policy intact. See [profile compilation](docs/ARCHITECTURE.md#profile-compilation) for routing, DNS and trust boundaries.
 
 Meridian saves the name, compilation mode and subscription options together. If a reload fails, the saved edit survives. Runtime controls and tray checkmarks show saved preferences. Overview and the tray tooltip report the confirmed port, routing mode and TUN state. You can switch TUN back immediately.
 

@@ -1,6 +1,8 @@
 mod actions;
 mod chrome;
 mod inspect;
+mod pipeline;
+pub(crate) use pipeline::Pipeline;
 mod providers;
 use crate::workspace::Task as Desk;
 use crate::{
@@ -16,7 +18,8 @@ use crate::{
 pub(crate) use chrome::TITLE_HEIGHT;
 use chrome::{sidebar, titlebar};
 use gpui::{
-    ClipboardItem, Context, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*, px,
+    App, ClipboardItem, Context, Render, Task, Window, WindowBackgroundAppearance, div, prelude::*,
+    px,
 };
 use mihomo_platform::backdrop;
 use std::time::Instant;
@@ -68,6 +71,7 @@ pub(crate) struct Meridian {
     client: Client,
     pub(crate) fields: Fields,
     pub(crate) scroll: crate::scroll::Scrolls,
+    pub(crate) pipeline: Pipeline,
     _metrics: Task<()>,
     _material_changes: Task<()>,
     resume: crate::desktop::Resume,
@@ -110,7 +114,7 @@ impl Meridian {
                 if this
                     .update_in(cx, |view, window, cx| {
                         let previous = view.material;
-                        view.refresh_material(window);
+                        view.refresh_material(window, cx);
                         if previous != view.material {
                             cx.notify();
                         }
@@ -122,7 +126,7 @@ impl Meridian {
             }
         });
         cx.observe_window_appearance(window, |this, window, cx| {
-            this.refresh_material(window);
+            this.refresh_material(window, cx);
             cx.notify();
         })
         .detach();
@@ -130,7 +134,7 @@ impl Meridian {
             this.visible = visibility.is_visible();
             this.notice_availability(window, cx);
             if this.visible {
-                this.refresh_material(window);
+                this.refresh_material(window, cx);
             } else {
                 // A minimized window may not draw again until it is restored.
                 this.model.clear_feedback();
@@ -143,7 +147,7 @@ impl Meridian {
         cx.observe_window_activation(window, |this, window, cx| {
             this.notice_availability(window, cx);
             if window.is_window_active() {
-                this.refresh_material(window);
+                this.refresh_material(window, cx);
                 this.model.system_motion = mihomo_platform::client_animations_enabled();
                 if this.model.preview {
                     this.scope();
@@ -160,12 +164,14 @@ impl Meridian {
             cx.notify();
         })
         .detach();
+        let scroll = crate::scroll::Scrolls::default();
         let mut view = Self {
             material: EffectiveMaterial::Solid,
             visible: window.is_visible(),
             model,
             fields: Fields::new(window, cx),
-            scroll: crate::scroll::Scrolls::default(),
+            pipeline: Pipeline::new(&scroll.pipeline),
+            scroll,
             _metrics: metric_task,
             _material_changes: material_changes,
             client,
@@ -178,8 +184,10 @@ impl Meridian {
             local_file: None,
             read_task: None,
         };
-        view.refresh_material(window);
+        view.refresh_material(window, cx);
         view.scope();
+        view.fields.sync(&view.model.snapshot.settings, cx);
+        view.reconcile_pipeline(cx);
         view
     }
     fn scope(&self) {
@@ -193,7 +201,7 @@ impl Meridian {
         });
     }
     // Native settings are sampled on window and settings events, never during paint.
-    fn refresh_material(&mut self, window: &Window) {
+    fn refresh_material(&mut self, window: &Window, cx: &mut App) {
         let mut requested = false;
         let material = match backdrop::session() {
             Ok(session) => EffectiveMaterial::resolve(self.model.appearance.mica, session, || {
@@ -208,11 +216,18 @@ impl Meridian {
         {
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         }
+        self.set_material(material, cx);
+    }
+
+    pub(crate) fn set_material(&mut self, material: EffectiveMaterial, cx: &mut App) {
         self.material = material;
+        for editor in [&self.fields.yaml, &self.fields.profile_yaml] {
+            editor.update(cx, |field, _| field.set_material(material));
+        }
     }
 
     fn appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_material(window);
+        self.refresh_material(window, cx);
         cx.set_reduce_motion(self.model.reduced());
         self.scope();
     }
@@ -257,7 +272,22 @@ impl Meridian {
                     self.client.send(Command::LoadRules);
                 }
                 self.reload_providers(&s);
+                if self
+                    .model
+                    .snapshot
+                    .library
+                    .iter()
+                    .map(|p| &p.name)
+                    .ne(s.library.iter().map(|p| &p.name))
+                {
+                    self.model.clear_feedback();
+                }
+                let runtime_changed = self.model.snapshot.settings.runtime != s.settings.runtime;
                 self.model.receive(*s);
+                self.reconcile_pipeline(cx);
+                if runtime_changed {
+                    self.schedule_diagnostics(cx);
+                }
                 self.schedule_notice(cx);
                 if load && self.model.pending.is_none() {
                     self.dispatch(
@@ -274,16 +304,13 @@ impl Meridian {
                 self.model.snapshot.update_known = true;
             }
             Event::Done(result) => {
+                self.finish_pipeline(result, cx);
                 self.finish_maintenance(self.model.pending, result.is_ok(), window, cx);
                 match self.model.complete(result) {
                     Some(DraftChange::Accept(form)) => {
                         self.fields.accept(form, &self.model.snapshot.settings, cx);
                     }
                     Some(DraftChange::CloseProfile) => self.close_sheet(window, cx),
-                    Some(DraftChange::ClearYaml) => self
-                        .fields
-                        .yaml
-                        .update(cx, |field, cx| field.reset(String::new(), cx)),
                     None => {}
                 }
                 self.notice_changed(cx);
@@ -402,6 +429,12 @@ impl Meridian {
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
         self.model.navigate(page);
+        self.pipeline.clear = None;
+        self.pipeline.picker = false;
+        if page == Page::Pipeline {
+            self.reconcile_pipeline(cx);
+            self.schedule_diagnostics(cx);
+        }
         self.resume.page.set(page);
         self.load_visible_providers();
         self.model.desk.confirm = crate::workspace::Confirm::None;
@@ -423,7 +456,7 @@ impl Meridian {
                     Command::Nodes(crate::bridge::catalog::Probe::Load),
                     cx,
                 );
-            } else if page == Page::Profiles {
+            } else if matches!(page, Page::Profiles | Page::Pipeline) {
                 self.client.send(Command::Observe);
             }
         }
@@ -470,7 +503,6 @@ impl Meridian {
             Action::Navigate(page) => self.navigate(page, window, cx),
             Action::OpenGroup(target) => self.open_group(target, window, cx),
             Action::ChooseProfile => {
-                self.model.strip(crate::workspace::Strip::Tab, 0);
                 self.navigate(Page::Profiles, window, cx);
             }
             Action::Pulse => self.model.mark.pulse(),
@@ -520,6 +552,7 @@ impl Meridian {
             Action::Probe | Action::Providers | Action::SaveProbe | Action::ResetProbe => {
                 self.provider_sheet(action, window, cx);
             }
+            Action::Pipeline(op) => self.pipeline_control(op, window, cx),
             Action::Inspect(op) => self.inspect(op, window, cx),
             Action::Desk(task) => self.desk(task, window, cx),
             Action::Save(form) => match self.fields.validate(form, cx) {
@@ -588,6 +621,7 @@ impl Render for Meridian {
             wide: window.viewport_size().width >= px(960.),
             fields: &self.fields,
             scroll: &self.scroll,
+            pipeline: &self.pipeline,
             model,
             cx,
             short,

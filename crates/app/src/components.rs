@@ -75,6 +75,7 @@ pub(crate) struct Ui<'a, 'b> {
     pub(crate) colors: &'static Palette,
     pub(crate) fields: &'a crate::fields::Fields,
     pub(crate) scroll: &'a crate::scroll::Scrolls,
+    pub(crate) pipeline: &'a crate::shell::Pipeline,
     pub(crate) model: &'a AppModel,
     pub(crate) cx: &'a Context<'b, Meridian>,
     pub(crate) inert: bool,

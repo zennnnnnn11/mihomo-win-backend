@@ -66,7 +66,9 @@ impl Buffer {
         buffer
     }
     pub(super) fn reset(&mut self, text: String) {
+        let revision = self.revision.wrapping_add(1);
         *self = Self::new(text, self.kind);
+        self.revision = revision;
     }
     fn changed(&mut self) {
         self.oversized = false;
@@ -154,6 +156,12 @@ impl Buffer {
         if self.text[start..end] == adjusted {
             return;
         }
+        if adjusted.len()
+            > mihomo_backend::MAX_CONFIG_BYTES.saturating_sub(self.text.len() - (end - start))
+        {
+            self.oversized = true;
+            return;
+        }
         let removed = (end - start).saturating_sub(adjusted.len());
         self.splice(start..end, adjusted, false, None);
         if r.is_empty() {
@@ -227,7 +235,7 @@ impl Buffer {
             .unwrap_or_else(|| self.selection());
         // Reject the whole replacement before allocating history or reindexing.
         // An IME update replaces its mark, just as a paste replaces a selection.
-        if self.kind == EditorKind::ShareLinks {
+        if self.kind.multiline() {
             let remaining =
                 mihomo_backend::MAX_CONFIG_BYTES.saturating_sub(self.text.len() - r.len());
             self.oversized = text.len() > mihomo_backend::MAX_CONFIG_BYTES

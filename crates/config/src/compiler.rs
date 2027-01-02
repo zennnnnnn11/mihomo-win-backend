@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ConfigError, ProfileMode, Result, RuntimeSettings, nodes, policy, regex,
+    rules::Directives,
     yaml::{self, Mapping},
 };
 
@@ -84,21 +85,50 @@ impl ControllerInjection {
     }
 }
 
-fn merge(base: &mut Mapping, patch: Mapping) {
-    for (key, value) in patch {
-        match (base.get_mut(&key), value) {
-            (Some(Value::Object(dest)), Value::Object(fields)) => merge(dest, fields),
-            (_, replacement) => {
-                base.insert(key, replacement);
+/// Independent documents in increasing order of precedence. Never log these bytes.
+#[derive(Clone, Copy, Default)]
+pub struct Overrides<'a> {
+    pub global: Option<&'a [u8]>,
+    pub profile: Option<&'a [u8]>,
+}
+
+// Notify only on replacement, including a change of value shape. An
+// observation sees the original key segments, even for dotted host names.
+pub(super) fn merge(base: &mut Mapping, patch: Mapping, mut replaced: impl FnMut(&[String], &str)) {
+    fn visit(
+        base: &mut Mapping,
+        patch: Mapping,
+        parents: &mut Vec<String>,
+        replaced: &mut impl FnMut(&[String], &str),
+    ) {
+        for (key, value) in patch {
+            match (base.get_mut(&key), value) {
+                (Some(Value::Object(dest)), Value::Object(fields)) => {
+                    parents.push(key);
+                    visit(dest, fields, parents, replaced);
+                    parents.pop();
+                }
+                (Some(dest), replacement) => {
+                    replaced(parents, &key);
+                    *dest = replacement;
+                }
+                (None, value) => {
+                    base.insert(key, value);
+                }
             }
         }
     }
+    visit(base, patch, &mut Vec::new(), &mut replaced);
 }
 
-fn apply_sniffers(root: &mut Mapping) {
+fn apply_sniffers(root: &mut Mapping, mut removed: impl FnMut(&str)) {
     // Per-protocol overrides win in parseSniffer. Keep custom ports,
     // but let the GUI control the destination for every protocol.
-    let Some(sniff) = root["sniffer"]["sniff"].as_object_mut() else {
+    let Some(sniff) = root
+        .get_mut("sniffer")
+        .and_then(|s| s.get_mut("sniff"))
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     for (protocol, ports) in [
@@ -110,12 +140,16 @@ fn apply_sniffers(root: &mut Mapping) {
             sniff.insert(protocol.into(), json!({"ports": ports}));
         }
     }
-    for options in sniff.values_mut().filter_map(Value::as_object_mut) {
-        options.remove("override-destination");
+    for (protocol, options) in sniff {
+        if let Some(map) = options.as_object_mut()
+            && map.remove("override-destination").is_some()
+        {
+            removed(protocol);
+        }
     }
 }
 
-fn apply_settings(root: &mut Mapping, settings: &RuntimeSettings) {
+fn runtime_layer(settings: &RuntimeSettings) -> Value {
     let mut layer = json!({
         "mixed-port": settings.mixed_port,
         "mode": settings.mode,
@@ -144,12 +178,27 @@ fn apply_settings(root: &mut Mapping, settings: &RuntimeSettings) {
             "parse-pure-ip": sniffer.parse_pure_ip,
         });
     }
-    if let Value::Object(layer) = layer {
-        merge(root, layer);
+    layer
+}
+
+pub(super) fn apply_settings(
+    root: &mut Mapping,
+    settings: &RuntimeSettings,
+    mut replaced: impl FnMut(&[String], &str),
+) {
+    if let Value::Object(layer) = runtime_layer(settings) {
+        merge(root, layer, &mut replaced);
     }
-    if sniffer.enable {
-        apply_sniffers(root);
+    if settings.sniffer.enable {
+        apply_sniffers(root, |protocol| {
+            replaced(
+                &["sniffer".into(), "sniff".into(), protocol.into()],
+                "override-destination",
+            );
+        });
     }
+    // Fill holes only. Explicit DNS lists never cause a replacement event.
+    apply_dns_defaults(root, settings);
 }
 
 // Keep explicit upstreams intact. Mixing plaintext IPs into a DoH list would
@@ -245,7 +294,10 @@ pub fn compile_with_policy(
         ProfileMode::Preserve,
         false,
         settings,
-        overrides,
+        Overrides {
+            global: overrides,
+            profile: None,
+        },
         policy,
     )
 }
@@ -262,6 +314,28 @@ pub fn compile_profile(
     settings: &RuntimeSettings,
     overrides: Option<&[u8]>,
 ) -> Result<String> {
+    compile_profile_layered(
+        raw,
+        mode,
+        proxy_fragment,
+        settings,
+        Overrides {
+            global: overrides,
+            profile: None,
+        },
+    )
+}
+
+/// Compile a profile with both override documents and the mandatory client policy.
+/// # Errors
+/// Rejects invalid sources, directives, unsafe candidates and budget violations.
+pub fn compile_profile_layered(
+    raw: &[u8],
+    mode: ProfileMode,
+    proxy_fragment: bool,
+    settings: &RuntimeSettings,
+    overrides: Overrides<'_>,
+) -> Result<String> {
     layered(
         raw,
         mode,
@@ -277,7 +351,7 @@ fn layered(
     mode: ProfileMode,
     proxy_fragment: bool,
     settings: &RuntimeSettings,
-    overrides: Option<&[u8]>,
+    overrides: Overrides<'_>,
     policy: Policy,
 ) -> Result<String> {
     let mut budget = yaml::Budget::default();
@@ -287,11 +361,13 @@ fn layered(
         ProfileMode::Preserve if proxy_fragment => nodes::complete(&mut root)?,
         ProfileMode::Preserve => {}
     }
-    if let Some(bytes) = overrides {
-        merge(&mut root, budget.parse(bytes)?);
+    for bytes in [overrides.global, overrides.profile].into_iter().flatten() {
+        let mut patch = budget.parse(bytes)?;
+        let directives = Directives::extract(&mut patch)?;
+        merge(&mut root, patch, |_, _| {});
+        directives.apply(&mut root)?;
     }
-    apply_settings(&mut root, settings);
-    apply_dns_defaults(&mut root, settings);
+    apply_settings(&mut root, settings, |_, _| {});
     finish(root, policy, None)
 }
 

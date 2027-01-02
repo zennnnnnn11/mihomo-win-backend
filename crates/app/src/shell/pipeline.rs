@@ -1,0 +1,417 @@
+//! Window-owned drafts, cancellable reads and short-lived compiler diagnostics.
+//! Only serial mutations go through the ordinary pending/Done path.
+use super::{Action, Command, Meridian, Page};
+use crate::{
+    bridge::{
+        CommandError, CommandResult, EditorData, Inspection, Snapshot,
+        catalog::{Profile, ProfileOp},
+    },
+    diagnostics::Operation,
+    pipeline::{Control, Editor, Effect, Input, Layer, Load, Ticket},
+};
+use gpui::{App, Context, ScrollAnchor, Task, Window};
+use mihomo_backend::ProfileRevision;
+use mihomo_config::OverrideDiagnostics;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::oneshot;
+
+struct Submission {
+    revision: u64,
+    clear: bool,
+    local: Option<(Ticket, oneshot::Receiver<ProfileRevision>)>,
+}
+
+pub(crate) struct Pipeline {
+    pub(crate) editor: Editor,
+    pub(crate) expanded: Option<Layer>,
+    pub(crate) picker: bool,
+    pub(crate) clear: Option<Layer>,
+    pub(crate) summary: Option<String>,
+    pub(crate) hints: OverrideDiagnostics,
+    anchors: [ScrollAnchor; 2],
+    bound: Option<Arc<ProfileRevision>>,
+    read: Option<Task<()>>,
+    check: Option<Task<()>>,
+    observed: [u64; 2],
+    submitted: Option<Submission>,
+}
+
+impl Pipeline {
+    pub(super) fn new(region: &crate::scroll::Region) -> Self {
+        Self {
+            editor: Editor::default(),
+            expanded: None,
+            picker: false,
+            clear: None,
+            summary: None,
+            hints: OverrideDiagnostics::default(),
+            anchors: std::array::from_fn(|_| ScrollAnchor::for_handle(region.handle())),
+            bound: None,
+            read: None,
+            check: None,
+            observed: [0; 2],
+            submitted: None,
+        }
+    }
+
+    pub(crate) fn anchor(&self, layer: Layer) -> ScrollAnchor {
+        self.anchors[layer as usize].clone()
+    }
+
+    pub(crate) fn selected<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a Profile> {
+        let name = self.editor.target.as_ref()?;
+        snapshot.library.iter().find(|p| p.name == *name)
+    }
+}
+
+impl Meridian {
+    pub(crate) fn yaml_changed(&mut self, cx: &mut Context<Self>) {
+        let local = self.fields.profile_yaml.read(cx);
+        let revisions = [self.fields.yaml.read(cx).revision(), local.revision()];
+        if revisions != self.pipeline.observed {
+            if self.pipeline.observed[1] != revisions[1] && local.dirty() {
+                self.pipeline.editor.step(Input::Edit);
+            }
+            if let Some(layer) = self.pipeline.clear
+                && self.pipeline.observed[layer as usize] != revisions[layer as usize]
+            {
+                self.pipeline.clear = None;
+            }
+            self.pipeline.observed = revisions;
+            self.schedule_diagnostics(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn schedule_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.pipeline.hints = OverrideDiagnostics::default();
+        self.pipeline.check = None;
+        if self.model.page != Page::Pipeline || self.pipeline.expanded.is_none() {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_millis(280));
+        self.pipeline.check = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let Some(view) = this.upgrade() else {
+                return;
+            };
+            // Clone only after a quiet period. Never parse YAML during paint.
+            let (global, local, settings) = view.read_with(cx, |v, cx| {
+                let text = |f: &gpui::Entity<crate::text_field::TextField>| {
+                    let text = f.read(cx).text();
+                    (!text.trim().is_empty()).then(|| text.to_owned())
+                };
+                (
+                    text(&v.fields.yaml),
+                    text(&v.fields.profile_yaml),
+                    v.model.snapshot.settings.runtime.clone(),
+                )
+            });
+            drop(view);
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    mihomo_config::override_diagnostics(
+                        global.as_deref(),
+                        local.as_deref(),
+                        &settings,
+                    )
+                })
+                .await;
+            if let Some(view) = this.upgrade() {
+                view.update(cx, |v, cx| {
+                    v.pipeline.hints = result;
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn reset_editor(&mut self, cx: &mut App) {
+        self.pipeline.read = None;
+        self.pipeline.bound = None;
+        self.pipeline.summary = None;
+        self.fields
+            .profile_yaml
+            .update(cx, |f, cx| f.reset(String::new(), cx));
+    }
+
+    fn editor_effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
+            Effect::Reset => self.reset_editor(cx),
+            Effect::Read(ticket) => {
+                self.reset_editor(cx);
+                self.pipeline.bound = self
+                    .pipeline
+                    .selected(&self.model.snapshot)
+                    .and_then(|p| p.revision.clone());
+                let (tx, rx) = oneshot::channel();
+                if !self.client.send(Command::Inspect(Inspection::Editor(
+                    ticket.name.clone(),
+                    tx,
+                ))) {
+                    self.pipeline.editor.step(Input::Loaded(ticket, false));
+                    return;
+                }
+                self.pipeline.read = Some(cx.spawn(async move |this, cx| {
+                    let result = rx.await;
+                    if let Some(view) = this.upgrade() {
+                        view.update(cx, |v, cx| {
+                            let data = match result {
+                                Ok(Ok(data)) => Some(data),
+                                Ok(Err(_)) | Err(_) => None,
+                            };
+                            v.editor_loaded(ticket, data, cx);
+                        });
+                    }
+                }));
+            }
+            Effect::Keep | Effect::Bind | Effect::Write(_) | Effect::Accept => {}
+        }
+    }
+
+    fn editor_loaded(&mut self, ticket: Ticket, data: Option<EditorData>, cx: &mut Context<Self>) {
+        let data = data.filter(|data| {
+            data.revision.metadata.config == ticket.name
+                && self.pipeline.bound.as_deref() == Some(&data.revision)
+        });
+        if self
+            .pipeline
+            .editor
+            .step(Input::Loaded(ticket, data.is_some()))
+            == Effect::Bind
+            && let Some(data) = data
+        {
+            self.pipeline.summary = Some(data.summary);
+            self.fields.profile_yaml.update(cx, |f, cx| {
+                f.reset(data.text.unwrap_or_else(String::new), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reconcile_pipeline(&mut self, cx: &mut Context<Self>) {
+        let s = &self.model.snapshot;
+        if self.pipeline.editor.saving() || s.profiles.is_none() {
+            return;
+        }
+        if let Some(name) = &self.pipeline.editor.switch
+            && !s.library.iter().any(|p| &p.name == name)
+        {
+            self.pipeline.editor.step(Input::Cancel);
+        }
+        if let Some(p) = self.pipeline.selected(s) {
+            if p.revision != self.pipeline.bound || self.pipeline.editor.load == Load::Missing {
+                let effect = self.pipeline.editor.step(Input::Changed);
+                self.editor_effect(effect, cx);
+            }
+            return;
+        }
+        if self.pipeline.editor.target.is_some() {
+            let effect = self.pipeline.editor.step(Input::Deleted);
+            self.editor_effect(effect, cx);
+        }
+        if self.model.page == Page::Pipeline
+            && self.pipeline.editor.target.is_none()
+            && let Some(p) = self
+                .model
+                .snapshot
+                .active_profile()
+                .or_else(|| self.model.snapshot.library.first())
+        {
+            let effect = self.pipeline.editor.step(Input::Select(p.name.clone()));
+            self.editor_effect(effect, cx);
+        }
+    }
+
+    fn reveal(&self, layer: Layer, window: &mut Window) {
+        self.scroll.pipeline.cancel_glide();
+        let anchor = self.pipeline.anchor(layer);
+        // Wait for the new accordion geometry before asking GPUI to reveal it.
+        window.on_next_frame(move |w, cx| {
+            anchor.scroll_to(w, cx);
+            w.on_next_frame(|w, _| w.refresh());
+            w.refresh();
+        });
+    }
+
+    pub(super) fn pipeline_control(&mut self, op: Control, w: &mut Window, cx: &mut Context<Self>) {
+        self.yaml_changed(cx);
+        let clear = self.pipeline.clear.take();
+        self.pipeline.picker = op == Control::Picker && !self.pipeline.picker;
+        match op {
+            Control::Open(i) | Control::Select(i) => {
+                let Some(p) = self.model.snapshot.library.get(i) else {
+                    return;
+                };
+                let effect = self.pipeline.editor.step(Input::Select(p.name.clone()));
+                self.editor_effect(effect, cx);
+                if matches!(op, Control::Open(_)) {
+                    self.navigate(Page::Pipeline, w, cx);
+                }
+                self.pipeline.expanded = Some(Layer::Profile);
+                self.reveal(Layer::Profile, w);
+            }
+            Control::Toggle(layer) => {
+                w.blur(cx);
+                self.pipeline.expanded = (self.pipeline.expanded != Some(layer)).then_some(layer);
+                if self.pipeline.expanded.is_some() {
+                    self.reveal(layer, w);
+                }
+            }
+            Control::View => {
+                if let Some(i) = self
+                    .model
+                    .snapshot
+                    .library
+                    .iter()
+                    .position(|p| Some(&p.name) == self.pipeline.editor.target.as_ref())
+                {
+                    self.inspect(Operation::View(i), w, cx);
+                }
+            }
+            Control::Cancel => {
+                if clear.is_none() {
+                    self.pipeline.editor.step(Input::Cancel);
+                }
+            }
+            Control::Discard => {
+                let effect = self.pipeline.editor.step(Input::Discard);
+                self.editor_effect(effect, cx);
+                self.reconcile_pipeline(cx);
+            }
+            Control::Retry => {
+                if !self.client.send(Command::Observe) {
+                    self.report("后台连接已关闭", cx);
+                    return;
+                }
+                let effect = self.pipeline.editor.step(Input::Changed);
+                self.editor_effect(effect, cx);
+            }
+            Control::Clear(layer) => self.pipeline.clear = Some(layer),
+            Control::ConfirmClear(layer) if clear == Some(layer) => self.save_yaml(layer, true, cx),
+            Control::Picker | Control::ConfirmClear(_) => {}
+            Control::Save(layer) => self.save_yaml(layer, false, cx),
+            Control::SaveAndSwitch => self.save_yaml(Layer::Profile, false, cx),
+        }
+        if matches!(
+            op,
+            Control::Toggle(_) | Control::Open(_) | Control::Select(_)
+        ) {
+            self.schedule_diagnostics(cx);
+        }
+    }
+
+    fn save_yaml(&mut self, layer: Layer, clear: bool, cx: &mut Context<Self>) {
+        if self.model.pending.is_some() {
+            return;
+        }
+        let (field, configured) = match layer {
+            Layer::Global => (
+                &self.fields.yaml,
+                self.model.snapshot.settings.override_yaml.is_some(),
+            ),
+            Layer::Profile => (
+                &self.fields.profile_yaml,
+                self.pipeline
+                    .bound
+                    .as_ref()
+                    .is_some_and(|r| r.override_sha256.is_some()),
+            ),
+        };
+        let field = field.read(cx);
+        if !clear && let Some(error) = field.limit_error() {
+            self.report(error, cx);
+            return;
+        }
+        if !clear && configured && field.text().trim().is_empty() {
+            self.pipeline.clear = Some(layer);
+            return;
+        }
+        let yaml = (!clear && !field.text().trim().is_empty()).then(|| field.text().to_owned());
+        let mut submitted = Submission {
+            revision: field.revision(),
+            clear: yaml.is_none(),
+            local: None,
+        };
+        let op = match layer {
+            Layer::Global => ProfileOp::Override(yaml),
+            Layer::Profile => {
+                let Some(expected) = self.pipeline.bound.clone() else {
+                    return;
+                };
+                if self.pipeline.editor.target.as_ref() != Some(&expected.metadata.config) {
+                    return;
+                }
+                let input = if self.pipeline.editor.switch.is_some() {
+                    Input::SaveAndSwitch
+                } else {
+                    Input::Save
+                };
+                let Effect::Write(ticket) = self.pipeline.editor.step(input) else {
+                    return;
+                };
+                let (committed, rx) = oneshot::channel();
+                submitted.local = Some((ticket, rx));
+                ProfileOp::Independent {
+                    expected,
+                    yaml,
+                    committed,
+                }
+            }
+        };
+        self.pipeline.submitted = Some(submitted);
+        self.dispatch(
+            Action::Pipeline(Control::Save(layer)),
+            Command::Profile(Box::new(op)),
+            cx,
+        );
+        if self.model.pending.is_none() {
+            self.finish_pipeline(Err(CommandError::Failed("后台连接已关闭")), cx);
+        }
+    }
+
+    pub(super) fn finish_pipeline(&mut self, result: CommandResult, cx: &mut Context<Self>) {
+        let Some(submitted) = self.pipeline.submitted.take() else {
+            return;
+        };
+        let saved = match result {
+            Ok(_) | Err(CommandError::Saved(_)) => true,
+            Err(CommandError::Failed(_)) => false,
+        };
+        let field = if let Some((ticket, mut rx)) = submitted.local {
+            if self.fields.profile_yaml.read(cx).revision() != submitted.revision {
+                self.pipeline.editor.step(Input::Edit);
+            }
+            let effect = self.pipeline.editor.step(Input::Saved(ticket, saved));
+            if saved {
+                // A partial live failure has no returned revision. Reconcile
+                // through a fresh read, retaining any subsequent draft.
+                self.pipeline.bound = match rx.try_recv() {
+                    Ok(rev) => Some(Arc::new(rev)),
+                    Err(_) => None,
+                };
+            }
+            if effect != Effect::Accept {
+                self.editor_effect(effect, cx);
+                self.reconcile_pipeline(cx);
+                return;
+            }
+            &self.fields.profile_yaml
+        } else {
+            &self.fields.yaml
+        };
+        if saved {
+            field.update(cx, |f, cx| {
+                if f.revision() == submitted.revision {
+                    if submitted.clear {
+                        f.reset(String::new(), cx);
+                    } else {
+                        f.accept();
+                    }
+                }
+            });
+        }
+        self.reconcile_pipeline(cx);
+    }
+}

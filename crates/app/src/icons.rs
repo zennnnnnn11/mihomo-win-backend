@@ -75,6 +75,7 @@ static NAV: LazyLock<[Arc<Image>; Page::ALL.len()]> = LazyLock::new(|| {
             Page::Profiles => {
                 include_bytes!("../assets/icons/ic_fluent_document_folder_24_color.png")
             }
+            Page::Pipeline => include_bytes!("../assets/icons/ic_fluent_org_24_color.png"),
             Page::Rules => include_bytes!("../assets/icons/ic_fluent_options_24_color.png"),
             Page::Activity => include_bytes!("../assets/icons/ic_fluent_history_24_color.png"),
             Page::Preferences => include_bytes!("../assets/icons/ic_fluent_settings_24_color.png"),
@@ -212,6 +213,7 @@ pub(crate) fn status(kind: crate::components::InfoBar) -> Canvas<()> {
 #[test]
 fn fluent_color_icons_are_distinct_transparent_64px_pngs() -> Result<(), Box<dyn std::error::Error>>
 {
+    assert_eq!(Page::ALL.len(), 7);
     let mut ids = std::collections::HashSet::new();
     for page in Page::ALL {
         let image = nav_image(page);

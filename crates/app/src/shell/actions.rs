@@ -390,10 +390,6 @@ impl Meridian {
                 desk.confirm = name(i).map_or(Confirm::None, Confirm::Delete);
                 return;
             }
-            Task::Clear => {
-                desk.confirm = Confirm::ClearYaml;
-                return;
-            }
             Task::Local => {
                 self.local(cx);
                 return;
@@ -416,23 +412,6 @@ impl Meridian {
             Task::Validate(i) => name(i).map(ProfileOp::Validate),
             Task::Refresh(i) => name(i).map(ProfileOp::Refresh),
             Task::RefreshAll => Some(ProfileOp::RefreshAll),
-            Task::SaveYaml | Task::ConfirmClear => {
-                desk.error = None;
-                let value = self.fields.yaml.read(cx).text();
-                let yaml = if task == Task::ConfirmClear || value.trim().is_empty() {
-                    None
-                } else {
-                    Some(value.to_string())
-                };
-                if yaml.is_none()
-                    && task == Task::SaveYaml
-                    && self.model.snapshot.settings.override_yaml.is_some()
-                {
-                    desk.confirm = Confirm::ClearYaml;
-                    return;
-                }
-                Some(ProfileOp::Override(yaml))
-            }
             _ => None,
         };
         if let Some(op) = op {

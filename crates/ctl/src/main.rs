@@ -81,6 +81,14 @@ async fn profile(b: &Backend, cmd: Profile, json: bool) -> Result<ExitCode> {
     let mut exit = ExitCode::SUCCESS;
     let value = match cmd {
         Profile::List => to_value(b.list_profiles()?)?,
+        Profile::ShowOverride { name } => to_value(b.profile_override(&name)?.1)?,
+        Profile::SetOverride { name, file } => {
+            let text = String::from_utf8(read(&file)?)?;
+            to_value(b.set_profile_override(&name, Some(&text), None).await?)?
+        }
+        Profile::ClearOverride { name } => {
+            to_value(b.set_profile_override(&name, None, None).await?)?
+        }
         Profile::Import {
             name,
             display_name,
@@ -403,6 +411,9 @@ async fn main() -> ExitCode {
                     Some(Error::PublicationPending(_)) => json!("publication_pending"),
                     Some(Error::ProfileReload(_)) => json!("profile_reload_failed"),
                     Some(Error::RoutingModeSave(_)) => json!("routing_mode_save_failed"),
+                    Some(Error::Config(mihomo_backend::ConfigError::IndexCapacity)) => {
+                        json!("profile_index_full")
+                    }
                     Some(Error::StaleAppContainer) => json!("stale_app_container"),
                     Some(Error::NoSubscription) => json!("no_subscription"),
                     Some(Error::StaleSubscription) => json!("stale_subscription"),

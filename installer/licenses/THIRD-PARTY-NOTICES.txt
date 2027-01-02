@@ -17,6 +17,7 @@ https://github.com/MetaCubeX/meta-rules-dat/tree/59a27ca9d64050847ac56c25456c859
 For upstream sources and build details see https://github.com/MetaCubeX/meta-rules-dat
 
 Microsoft Fluent UI System Icons (Color)
+Org (ic_fluent_org_24_color.svg), rendered as ic_fluent_org_24_color.png
 https://github.com/microsoft/fluentui-system-icons
 
 MIT License

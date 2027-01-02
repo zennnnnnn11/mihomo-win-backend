@@ -8,7 +8,9 @@ use crate::{
     state::Data,
     windows::{AutostartStatus, ProxyOwnership, ServiceStatus, SystemProxyStatus},
 };
-use mihomo_config::{ProfileStore, compiler::mixed_port, digest, write_atomic};
+use mihomo_config::{
+    Overrides, ProfileRevision, ProfileStore, compile_profile_layered, digest, write_atomic,
+};
 use mihomo_contract::ipc::Request;
 use mihomo_platform::{autostart::Autostart, monitor::SessionMonitor, paths, proxy::WinInet};
 use mihomo_subscription::ReqwestTransport;
@@ -53,18 +55,22 @@ fn listener(status: &ServiceStatus) -> Option<(&ConfigName, &AppliedConfig)> {
 }
 
 impl Settings {
-    fn profile_digest(
+    pub(crate) fn profile_digest(
         &self,
-        meta: &ProfileMetadata,
         raw: &[u8],
         mode: ProfileMode,
+        proxy_fragment: bool,
+        profile: Option<&str>,
     ) -> Result<crate::update::Sha256Digest> {
-        let candidate = mihomo_config::compile_profile(
+        let candidate = compile_profile_layered(
             raw,
             mode,
-            meta.proxy_fragment,
+            proxy_fragment,
             &self.runtime,
-            self.override_yaml.as_deref().map(str::as_bytes),
+            Overrides {
+                global: self.override_yaml.as_deref().map(str::as_bytes),
+                profile: profile.map(str::as_bytes),
+            },
         )?;
         Ok(digest(candidate.as_bytes()))
     }
@@ -182,6 +188,56 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         Ok(self.data.profiles.list()?)
     }
 
+    /// Read the current optimistic edit tokens without exposing override text.
+    /// # Errors
+    /// Propagates recovery and profile index errors.
+    pub fn list_profile_revisions(&self) -> Result<Vec<ProfileRevision>> {
+        self.data.recover_profile_change()?;
+        Ok(self.data.profiles.list_profile_revisions()?)
+    }
+
+    /// Read the editor draft and the exact revision it belongs to.
+    /// # Errors
+    /// Returns recovery, missing profile and index errors.
+    pub fn profile_override(&self, name: &ConfigName) -> Result<(ProfileRevision, Option<String>)> {
+        self.data.recover_profile_change()?;
+        Ok(self.data.profiles.profile_override(name)?)
+    }
+
+    /// Save a validated layer and apply it only to the confirmed running target.
+    /// # Errors
+    /// Stale edits fail before writing. A reload error leaves the new layer saved.
+    pub async fn set_profile_override(
+        &self,
+        name: &ConfigName,
+        yaml: Option<&str>,
+        expected: Option<&ProfileRevision>,
+    ) -> Result<ProfileRevision> {
+        let lease = self.data.lease()?;
+        let (revision, candidate) = {
+            let _writer = self.data.subscription_lock()?;
+            let settings = self.data.settings()?;
+            self.data
+                .profiles
+                .set_profile_override(
+                    name,
+                    yaml,
+                    expected,
+                    &settings.runtime,
+                    settings.override_yaml.as_deref().map(str::as_bytes),
+                )
+                .map_err(|error| match error {
+                    crate::ConfigError::StaleRevision => Error::StaleProfile,
+                    other => Error::Config(other),
+                })?
+        };
+        self.session()
+            .reload_current(name, lease, Some(candidate))
+            .await
+            .map_err(|e| Error::ProfileReload(Box::new(e)))?;
+        Ok(revision)
+    }
+
     /// # Errors
     /// Rejects malformed or oversized YAML and failed writes.
     pub fn import_profile(
@@ -247,11 +303,11 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         profile: &ProfileMetadata,
         settings: &Settings,
     ) -> Result<crate::update::Sha256Digest> {
-        let (meta, raw) = self.data.profiles.read(&profile.config)?;
+        let (meta, raw, local) = self.data.profiles.read_layered(&profile.config)?;
         if meta != *profile {
             return Err(Error::StaleProfile);
         }
-        settings.profile_digest(&meta, &raw, meta.mode)
+        settings.profile_digest(&raw, meta.mode, meta.proxy_fragment, local.as_deref())
     }
 
     /// Validate the proposed base before committing metadata. A failed live
@@ -282,8 +338,13 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
             .transpose()?;
         let store = self.data.subscriptions()?;
         let (meta, reload) = if let Some((mode, lease)) = activation {
-            let (meta, raw) = self.data.profiles.read(name)?;
-            let digest = self.data.settings()?.profile_digest(&meta, &raw, mode)?;
+            let (meta, raw, local) = self.data.profiles.read_layered(name)?;
+            let digest = self.data.settings()?.profile_digest(
+                &raw,
+                mode,
+                meta.proxy_fragment,
+                local.as_deref(),
+            )?;
             (meta, Some((lease, digest)))
         } else {
             let meta = self
@@ -353,7 +414,7 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
         &self,
         edit: impl FnOnce(&mut RuntimeSettings, &mut String, &mut DelayProbeOverride),
     ) -> Result<Settings> {
-        self.data.recover_profile_change()?;
+        let _writer = self.data.subscription_lock()?;
         self.data.edit(|s| {
             edit(
                 &mut s.runtime,
@@ -367,17 +428,17 @@ impl<B: WinInetBackend + Clone + Send + Sync + 'static> Backend<B> {
     /// # Errors
     /// Rejects invalid overrides before replacing the persisted layer.
     pub fn set_override_yaml(&self, yaml: Option<String>) -> Result<()> {
-        // Keep potentially expensive regex and merge checks outside the
-        // journal lock. Staging always recompiles the latest settings.
-        if let Some(text) = &yaml {
-            let s = self.settings()?;
-            let patch = Some(text.as_bytes());
-            let preview = match &s.active_profile {
-                Some(name) => self.data.profiles.compile(name, &s.runtime, patch)?,
-                None => mihomo_config::compile(b"{}", &s.runtime, patch)?,
-            };
-            mixed_port(&preview)?;
-        }
+        // Serialize with activations, profile edits and runtime preferences,
+        // keeping compilation outside the emergency proxy journal lock.
+        let _lease = self.data.lease()?;
+        let _writer = self.data.subscription_lock()?;
+        let s = self.data.settings()?;
+        let patch = yaml.as_deref().map(str::as_bytes);
+        let preview = match &s.active_profile {
+            Some(name) => self.data.profiles.compile(name, &s.runtime, patch)?,
+            None => mihomo_config::compile(b"{}", &s.runtime, patch)?,
+        };
+        mihomo_config::compiler::mixed_port(&preview)?;
         self.data.edit(|s| {
             s.override_yaml = yaml;
             Ok(())

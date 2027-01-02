@@ -363,19 +363,26 @@ pub(super) fn review_profiles(
             );
         }
         view.model.notice = None;
-        view.activate(Action::Desk(Task::Strip(Strip::Tab, 1)), w, cx);
-        assert_eq!(view.model.desk.tab, 1);
+        view.activate(Action::Navigate(Page::Pipeline), w, cx);
+        view.activate(
+            Action::Pipeline(crate::pipeline::Control::Toggle(
+                crate::pipeline::Layer::Global,
+            )),
+            w,
+            cx,
+        );
     })?;
     capture(handle, "Override", cx)?;
+    handle.update(cx, |view, w, cx| {
+        view.activate(Action::Pipeline(crate::pipeline::Control::Open(0)), w, cx);
+    })?;
+    capture(handle, "IndependentOverride", cx)?;
     handle.update(cx, |view, w, cx| {
         let original = view.model.snapshot.state;
         view.model.snapshot.state = crate::bridge::State::Stopped;
         view.activate(Action::Navigate(Page::Preferences), w, cx);
-        view.activate(Action::Navigate(Page::Profiles), w, cx);
-        assert_eq!(view.model.desk.tab, 1);
-        view.activate(Action::Navigate(Page::Overview), w, cx);
         view.activate(Action::ChooseProfile, w, cx);
-        assert_eq!(view.model.desk.tab, 0);
+        assert_eq!(view.model.page, Page::Profiles);
         view.model.snapshot.state = original;
     })?;
     Ok(())
@@ -469,9 +476,21 @@ fn with_fixture(
 }
 
 pub(super) fn with_app(
-    mut app: gpui::TestAppContext,
+    app: gpui::TestAppContext,
     metrics: Option<tokio::sync::watch::Receiver<crate::bridge::Metrics>>,
     check: impl FnOnce(WindowHandle<Meridian>, &mut VisualTestContext) -> Check,
+) -> Check {
+    with_events(app, metrics, |handle, cx, _| check(handle, cx))
+}
+
+pub(super) fn with_events(
+    mut app: gpui::TestAppContext,
+    metrics: Option<tokio::sync::watch::Receiver<crate::bridge::Metrics>>,
+    check: impl FnOnce(
+        WindowHandle<Meridian>,
+        &mut VisualTestContext,
+        &mut tokio::sync::mpsc::UnboundedReceiver<crate::bridge::Event>,
+    ) -> Check,
 ) -> Check {
     let (bridge, connection) = BackendBridge::start(crate::Options {
         preview: true,
@@ -498,7 +517,7 @@ pub(super) fn with_app(
         view.model.system_motion = true;
         view.model.appearance.motion = true;
     })?;
-    let result = check(handle, &mut cx);
+    let result = check(handle, &mut cx, &mut events);
     cx.update(|w, _| w.remove_window());
     app.quit();
     bridge.shutdown()?;

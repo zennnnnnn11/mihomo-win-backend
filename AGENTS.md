@@ -25,6 +25,7 @@ Every core brain directly drives production code and is backed by an exhaustive 
 | Subscription 3-file persistence & recovery | `crates/backend/src/subscriptions/machine.rs` | `crates/backend/src/subscriptions/model.rs` (BFS: 69,947 states, 265,431 transitions; reverse-BFS crash & concurrency proof) |
 | Session watchdog coordination | `crates/backend/src/monitor/machine.rs` | `crates/backend/src/monitor/model.rs` (BFS: 276 states, 2,297 transitions; reverse-BFS liveness proof) |
 | Desktop UI & tray projection | `crates/app/src/bridge.rs`, `model.rs`, `desktop.rs`, `pages.rs`, `pages/profiles.rs` | `crates/app/src/pages/projection_tests.rs` (2,612,736 Cartesian combinations) |
+| Pipeline editor and status | `crates/app/src/pipeline.rs`, `pages/pipeline.rs` | `crates/app/src/pipeline/model.rs` (BFS and reverse recovery, 29 states, 725 transitions), `pages/projection_tests.rs` (2,016 Pipeline combinations) |
 | Desktop exit & command admission | `crates/app/src/bridge/exit.rs` | `crates/app/src/bridge/exit/model.rs` (BFS: 14 states, 74 transitions, reverse-BFS recovery) |
 
 ## Change Navigation Map

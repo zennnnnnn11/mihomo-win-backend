@@ -4,6 +4,17 @@ mod activity;
 mod drawers;
 mod feedback;
 mod marks;
+mod pipeline;
+const NAV_ICONS: [&str; 7] = [
+    "nav-icon-Overview",
+    "nav-icon-Proxies",
+    "nav-icon-Profiles",
+    "nav-icon-Pipeline",
+    "nav-icon-Rules",
+    "nav-icon-Activity",
+    "nav-icon-Preferences",
+];
+
 use crate::{
     BackendBridge,
     desktop::Desktop,
@@ -583,6 +594,7 @@ async fn review(
         }
         capture(handle, &format!("{page:?}"), cx)?;
         match page {
+            Page::Pipeline => review_wheel(handle, page, compact, cx)?,
             Page::Proxies => drawers::providers(handle, cx)?,
             Page::Activity => review_activity(handle, cx)?,
             Page::Rules => {
@@ -745,6 +757,7 @@ fn review_wheel(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scroll = handle.update(cx, |view, _, _| match page {
         Page::Overview => view.scroll.overview.handle(),
+        Page::Pipeline => view.scroll.pipeline.handle(),
         _ => view.scroll.rules.handle(),
     })?;
     let fits = page == Page::Overview && !compact;
@@ -788,6 +801,11 @@ fn seed(view: &mut Meridian, page: Page) {
             crate::bridge::Stream::Connections,
         ));
         assert_eq!(view.model.desk.monitor.connections.len(), 12);
+    }
+    if page == Page::Pipeline {
+        // The preceding profile review opens the global editor and scrolls to it.
+        view.pipeline.expanded = None;
+        view.scroll.pipeline.reset();
     }
     if page == Page::Rules {
         assert_eq!(view.model.desk.monitor.rules.len(), 48);

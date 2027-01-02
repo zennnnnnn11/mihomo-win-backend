@@ -3,17 +3,21 @@
 #![forbid(unsafe_code)]
 
 pub mod compiler;
+pub mod diagnostics;
 mod nodes;
 mod policy;
 mod regex;
+mod rules;
 pub mod store;
 mod yaml;
 
 pub use compiler::{
-    ControllerInjection, Policy, compile, compile_for_service, compile_profile, compile_with_policy,
+    ControllerInjection, Overrides, Policy, compile, compile_for_service, compile_profile,
+    compile_profile_layered, compile_with_policy,
 };
+pub use diagnostics::{OverrideDiagnostics, override_diagnostics};
 pub use mihomo_contract::config::{ConfigName, ProfileMetadata, ProfileMode, RuntimeSettings};
-pub use store::{ProfileStore, digest, write_atomic};
+pub use store::{ProfileRevision, ProfileStore, digest, write_atomic};
 use thiserror::Error;
 
 pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
@@ -24,6 +28,18 @@ pub enum ConfigError {
     Io(#[from] std::io::Error),
     #[error("profile index or content is inconsistent")]
     CorruptStore,
+    #[error("profile index exceeds the storage limit")]
+    IndexCapacity,
+    #[error("profile revision changed")]
+    StaleRevision,
+    #[error(
+        "invalid {kind}{item}, expected a list of nonempty strings",
+        item = .index.map_or_else(String::new, |i| format!("[{i}]"))
+    )]
+    InvalidDirective {
+        kind: &'static str,
+        index: Option<usize>,
+    },
     #[error("profile not found")]
     NotFound,
     #[error("profile has no extractable outbound proxies")]

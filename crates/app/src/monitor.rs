@@ -328,11 +328,9 @@ impl Monitor {
             {
                 Some(Command::CloseConnections(ids))
             }
-            Confirm::None
-            | Confirm::Delete(_)
-            | Confirm::ClearYaml
-            | Confirm::CloseAll
-            | Confirm::CloseFiltered(_) => None,
+            Confirm::None | Confirm::Delete(_) | Confirm::CloseAll | Confirm::CloseFiltered(_) => {
+                None
+            }
         }
     }
 

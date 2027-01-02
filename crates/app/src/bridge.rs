@@ -5,7 +5,7 @@ pub(crate) mod exit;
 mod fixtures;
 mod inspect;
 mod library;
-pub(crate) use inspect::Inspection;
+pub(crate) use inspect::{EditorData, Inspection};
 mod live;
 mod preview;
 pub(crate) mod providers;

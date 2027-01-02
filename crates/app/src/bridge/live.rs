@@ -52,7 +52,7 @@ pub(super) fn message(e: &Error) -> &'static str {
         Error::Service(ErrorCode::CoreGcUnavailable) => super::DEBUG_REQUIRED,
         Error::Service(ErrorCode::VersionMismatch) => "版本不兼容，请同步更新桌面端和服务",
         Error::Service(ErrorCode::AccessDenied) => "当前账户无权执行此操作，请检查服务授权",
-        Error::Service(ErrorCode::InvalidConfig) => "配置检查未通过，请检查配置和全局覆写",
+        Error::Service(ErrorCode::InvalidConfig) => "配置检查未通过，请检查配置和覆写",
         Error::Service(ErrorCode::InvalidState) => "内核状态已改变，请确认后重试",
         Error::Service(ErrorCode::CoreFailure) => "内核操作失败，请在「概览」查看运行状态",
         Error::Service(ErrorCode::IntegrityFailure) => "文件完整性检查失败，请核对内核和资源版本",
@@ -66,6 +66,12 @@ pub(super) fn message(e: &Error) -> &'static str {
         }
         Error::SubscriptionReload(_) => "订阅已更新，未能确认生效，请查看当前配置",
         Error::Subscription(_) => "订阅未能更新，请检查链接、证书和网络",
+        Error::Config(mihomo_backend::ConfigError::InvalidDirective { .. }) => {
+            "规则追加与前置指令需要非空字符串列表"
+        }
+        Error::Config(mihomo_backend::ConfigError::IndexCapacity) => {
+            "配置索引超过 8 MiB，请缩短覆写内容"
+        }
         Error::Config(mihomo_backend::ConfigError::InvalidYaml) => {
             "YAML 无效，请检查缩进、重复键与顶层映射"
         }
@@ -149,7 +155,7 @@ pub(super) async fn apply_saved(b: &Backend) -> CommandResult {
 
 fn reload_warning(error: &Error) -> CommandError {
     CommandError::Saved(match error {
-        Error::Service(ErrorCode::InvalidConfig) => "已保存，配置检查未通过，请检查配置和全局覆写",
+        Error::Service(ErrorCode::InvalidConfig) => "已保存，配置检查未通过，请检查配置和覆写",
         Error::Busy | Error::Service(ErrorCode::Busy) => "更改已保存，内核正忙，请稍后应用更改",
         Error::CoreFailed => "更改已保存，请在「概览」查看内核异常并重试",
         _ => "更改已保存，未能确认生效，请在「概览」查看状态",

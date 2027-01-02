@@ -31,6 +31,9 @@ enum Visibility {
     Secret,
 }
 
+pub(crate) struct EditorScroll;
+impl gpui::EventEmitter<EditorScroll> for TextField {}
+
 pub(crate) struct TextField {
     pub(crate) focus: FocusHandle,
     hint: &'static str,
@@ -55,6 +58,7 @@ impl TextField {
             cx.reduce_motion(),
         ) {
             self.follow = false;
+            cx.emit(EditorScroll);
             cx.stop_propagation();
             cx.notify();
         }
@@ -93,6 +97,20 @@ impl TextField {
         f.buffer.reindex();
         f
     }
+    pub(crate) fn profile_yaml(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut f = Self::yaml(w, cx);
+        f.hint = "# 在此输入独立 YAML 覆写";
+        f
+    }
+    pub(crate) fn set_material(&mut self, material: crate::theme::EffectiveMaterial) {
+        if self.colors.material != material {
+            self.colors = self.colors.with_material(material);
+            self.layout.clear();
+        }
+    }
+    pub(crate) fn revision(&self) -> u64 {
+        self.buffer.revision
+    }
     pub(crate) fn share_links(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut f = Self::new("每行粘贴一个节点链接，或粘贴 Base64 编码的链接列表", w, cx);
         f.buffer.kind = EditorKind::ShareLinks;
@@ -102,7 +120,11 @@ impl TextField {
     pub(crate) fn limit_error(&self) -> Option<&'static str> {
         self.buffer
             .oversized
-            .then_some("节点链接内容不能超过 8 MiB")
+            .then_some(if self.buffer.kind == EditorKind::Yaml {
+                "覆写不能超过 8 MiB"
+            } else {
+                "节点链接内容不能超过 8 MiB"
+            })
     }
     pub(crate) fn secret(&mut self) {
         self.visibility = Visibility::Secret;
@@ -127,7 +149,7 @@ impl TextField {
         &self.buffer.text
     }
     pub(crate) fn dirty(&self) -> bool {
-        self.buffer.dirty
+        self.buffer.dirty || self.buffer.mark.is_some()
     }
     pub(crate) fn sync(&mut self, value: String, cx: &mut Context<Self>) {
         if self.buffer.mark.is_some() {
@@ -187,7 +209,12 @@ impl TextField {
             "enter" if b.kind.multiline() => {
                 b.newline();
             }
-            "tab" if b.kind == EditorKind::Yaml => {
+            "escape" if b.kind == EditorKind::Yaml => {
+                w.focus_next(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "tab" if !ctrl && b.kind == EditorKind::Yaml => {
                 b.indent(extend);
             }
             "up" | "down" if b.kind.multiline() => b.vertical(k.key == "down", extend),
@@ -226,7 +253,7 @@ impl Render for TextField {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
-        let p = Palette::for_window(window, cx);
+        let p = Palette::for_window(window, cx).with_material(self.colors.material);
         if self.colors.dark != p.dark {
             // ShapedLine retains foreground colors, including cached line numbers.
             self.layout.clear();

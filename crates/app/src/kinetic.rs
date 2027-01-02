@@ -83,13 +83,8 @@ impl Symbol {
             }
             Some(
                 Action::Maintain(Job::Refresh(..))
-                | Action::Desk(
-                    Task::RefreshAll
-                    | Task::Refresh(_)
-                    | Task::Validate(_)
-                    | Task::SaveYaml
-                    | Task::ConfirmClear,
-                )
+                | Action::Desk(Task::RefreshAll | Task::Refresh(_) | Task::Validate(_))
+                | Action::Pipeline(crate::pipeline::Control::Save(_))
                 | Action::Save(Form::Mrs)
                 | Action::UpdateCore
                 | Action::UpdateGeoIp

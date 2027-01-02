@@ -487,6 +487,12 @@ In GPUI 0.3.0, `Div::on_mouse_move` in `elements/div.rs` runs only during bubbli
 
 GPUI 0.3.0 dispatches key events along the focus path. Blurring the window after a segmented selection bypasses the drawer's ancestor key listener. Keep focus when changing a drawer segment. The hidden D3D11 test switches compilation mode and then presses Escape before opening the next profile.
 
+### G-043 — Nested YAML scrolling and target changes
+
+In [配置组装](../crates/app/src/pages/pipeline.rs), the page tracks a handle with hidden overflow and a single bubbling wheel listener. An editor that can move consumes the event and cancels the parent glide. At its boundary the event bubbles. A second built-in scroll listener would also mutate the offset. Keep each disclosure’s anchor alive across layout and reveal it after expansion. Tab indents YAML. Ctrl+Tab and Ctrl+Shift+Tab move focus outside composition.
+
+Display names may repeat and rows can move. Keep a configuration name, expected revision and request generation with each independent draft. A late A response after A → B → A still has the wrong generation. A save may commit before a reload fails. Preserve post-submit edits and use the committed revision or re-read before the next write. A viewer request must never cancel the editor read. The [GPUI regression tests](../crates/app/src/visual_tests/pipeline.rs) delay delivery of the save result to exercise this race.
+
 ---
 
 ## 4. Configuration and session consistency

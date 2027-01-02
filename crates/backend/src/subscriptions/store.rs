@@ -358,7 +358,11 @@ impl<B: WinInetBackend + Clone> Store<'_, B> {
         mode: ProfileMode,
         import_display: Option<&str>,
     ) -> Result<SubscriptionSummary> {
-        let current_profile = self.data.profiles.metadata(&record.config)?;
+        let (current_profile, local) = match self.data.profiles.profile_override(&record.config) {
+            Ok((revision, text)) => (Some(revision.metadata), text),
+            Err(ConfigError::NotFound) => (None, None),
+            Err(error) => return Err(error.into()),
+        };
         let fetched_meta = FetchedMeta::from_fetched(fetched);
         let (summary, plan) = machine::plan_finish(
             std::mem::take(&mut self.index),
@@ -371,6 +375,15 @@ impl<B: WinInetBackend + Clone> Store<'_, B> {
                 import_display,
                 now_ms: now_ms()?,
             },
+        )?;
+        // Downloading holds no locks. After the stale-source check, validate
+        // the new source with the latest user layers under the writer lock.
+        // Never put those layers into the recovery intent or subscription index.
+        self.data.settings()?.profile_digest(
+            &fetched.yaml,
+            mode,
+            fetched.kind == crate::SourceKind::ClashProxiesFragment,
+            local.as_deref(),
         )?;
         self.execute_profile(plan, Some(&fetched.yaml))?;
         Ok(summary)

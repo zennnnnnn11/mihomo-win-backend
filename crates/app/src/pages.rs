@@ -3,6 +3,7 @@ pub(crate) mod connection;
 mod import;
 mod inspect;
 mod overview;
+mod pipeline;
 mod preferences;
 mod profiles;
 #[cfg(test)]
@@ -235,6 +236,7 @@ pub(crate) fn sheet(
     let content = match page {
         Page::Proxies => proxies::render(ui),
         Page::Profiles => profiles::render(ui),
+        Page::Pipeline => pipeline::render(ui, small),
         Page::Overview => overview::render(ui, small),
         Page::Preferences => preferences::render(ui),
         Page::Activity => activity::render(ui),
@@ -252,6 +254,10 @@ pub(crate) fn sheet(
         .size_full()
         .opacity(opacity)
         .map(|el| match page {
+            Page::Pipeline => ui
+                .scroll
+                .pipeline
+                .panel(ui, el, crate::scroll::Axis::Vertical),
             Page::Preferences => ui
                 .scroll
                 .preferences
@@ -441,6 +447,7 @@ fn table(
                 inert,
                 fields: &view.fields,
                 scroll: &view.scroll,
+                pipeline: &view.pipeline,
                 model: &view.model,
                 cx,
             };
