@@ -292,6 +292,7 @@ pub(crate) struct AppModel {
     pub(crate) desk: crate::workspace::Desk,
     pub(crate) preview: bool,
     pub(crate) snapshot: Snapshot,
+    pub(crate) duplicate_displays: std::collections::HashSet<String>,
     pub(crate) page: Page,
     pub(crate) outgoing: Option<Page>,
     pub(crate) system_motion: bool,
@@ -323,6 +324,7 @@ impl AppModel {
             pending: None,
             appearance: Appearance::default(),
             snapshot: Snapshot::empty(State::Connecting),
+            duplicate_displays: std::collections::HashSet::new(),
             page: Page::Overview,
             outgoing: None,
             metrics: Metrics::default(),
@@ -481,6 +483,21 @@ impl AppModel {
         };
         if apps_changed {
             self.desk.filter_apps(&snapshot);
+        }
+        let library_changed = self
+            .snapshot
+            .library
+            .iter()
+            .map(|p| (&p.name, &p.display))
+            .ne(snapshot.library.iter().map(|p| (&p.name, &p.display)));
+        if library_changed {
+            let mut seen = std::collections::HashSet::with_capacity(snapshot.library.len());
+            self.duplicate_displays.clear();
+            for profile in &snapshot.library {
+                if !seen.insert(profile.display.as_str()) {
+                    self.duplicate_displays.insert(profile.display.clone());
+                }
+            }
         }
         self.snapshot = snapshot;
         if changed {

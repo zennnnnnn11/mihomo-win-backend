@@ -168,7 +168,21 @@ impl TextField {
     }
     fn edited(&mut self, revision: u64, cx: &mut Context<Self>) {
         if revision != self.buffer.revision {
-            self.layout.clear();
+            match self.buffer.last_edit.take() {
+                Some(buffer::EditImpact::SingleLine {
+                    line,
+                    removed,
+                    inserted,
+                }) => {
+                    self.layout.retain(|entry| entry.index != line);
+                    for entry in &mut self.layout {
+                        if entry.index > line {
+                            entry.shift_range(removed, inserted);
+                        }
+                    }
+                }
+                Some(buffer::EditImpact::Full) | None => self.layout.clear(),
+            }
         }
         self.follow = true;
         cx.notify();
@@ -375,7 +389,7 @@ impl EntityInputHandler for TextField {
         cx.notify();
     }
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.text().encode_utf16().count())
+        Some(self.buffer.utf16_len)
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.buffer.mark.clone().map(|r| self.buffer.utf16(r))

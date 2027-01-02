@@ -3,6 +3,16 @@ use super::EditorKind;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+#[derive(Clone, Copy)]
+pub(super) enum EditImpact {
+    SingleLine {
+        line: usize,
+        removed: usize,
+        inserted: usize,
+    },
+    Full,
+}
+
 #[derive(Default)]
 pub(super) struct Buffer {
     pub(super) text: String,
@@ -11,6 +21,9 @@ pub(super) struct Buffer {
     pub(super) kind: EditorKind,
     pub(super) oversized: bool,
     pub(super) lines: Vec<usize>,
+    utf16_starts: Vec<usize>,
+    pub(super) utf16_len: usize,
+    pub(super) last_edit: Option<EditImpact>,
     history: History,
     preedit: Option<Change>,
     pub(super) dirty: bool,
@@ -45,7 +58,33 @@ impl History {
         }
     }
 }
+fn utf16_units(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
+
+fn shift_slice(values: &mut [usize], removed: usize, inserted: usize) {
+    if inserted > removed {
+        let delta = inserted - removed;
+        for v in values {
+            *v += delta;
+        }
+    } else if removed > inserted {
+        let delta = removed - inserted;
+        for v in values {
+            *v -= delta;
+        }
+    }
+}
+
 fn offset(text: &str, units: usize) -> (usize, usize) {
+    if text.is_ascii() {
+        let n = units.min(text.len());
+        return (n, n);
+    }
     let mut n = 0;
     for (i, c) in text.char_indices() {
         if n >= units {
@@ -70,19 +109,87 @@ impl Buffer {
         *self = Self::new(text, self.kind);
         self.revision = revision;
     }
-    fn changed(&mut self) {
+
+    fn apply_replace(&mut self, r: Range<usize>, replacement: &str) {
+        let old_len = r.end - r.start;
+        let old_slice = &self.text[r.clone()];
+        let old_utf16 = utf16_units(old_slice);
+        let old_has_nl = old_slice.as_bytes().contains(&b'\n');
+        let new_len = replacement.len();
+        let new_utf16 = utf16_units(replacement);
+        let new_has_nl = replacement.as_bytes().contains(&b'\n');
+
         self.oversized = false;
         self.revision = self.revision.wrapping_add(1);
-        self.reindex();
+        self.preferred = None;
+
+        if self.kind.multiline() && !self.lines.is_empty() {
+            let first_line = self.line(r.start);
+            if !old_has_nl && !new_has_nl {
+                self.text.replace_range(r, replacement);
+                self.utf16_len = self.utf16_len - old_utf16 + new_utf16;
+                shift_slice(&mut self.lines[first_line + 1..], old_len, new_len);
+                shift_slice(
+                    &mut self.utf16_starts[first_line + 1..],
+                    old_utf16,
+                    new_utf16,
+                );
+                self.last_edit = Some(EditImpact::SingleLine {
+                    line: first_line,
+                    removed: old_len,
+                    inserted: new_len,
+                });
+                return;
+            }
+            let last_line = self.line(r.end);
+            let start_utf16 = self.utf16_starts[first_line]
+                + utf16_units(&self.text[self.lines[first_line]..r.start]);
+            self.text.replace_range(r.clone(), replacement);
+            self.utf16_len = self.utf16_len - old_utf16 + new_utf16;
+            let mut new_bytes = Vec::new();
+            let mut new_utf16s = Vec::new();
+            let mut prev = 0;
+            let mut acc_u = start_utf16;
+            for (pos, _) in replacement.match_indices('\n') {
+                acc_u += utf16_units(&replacement[prev..pos]) + 1;
+                prev = pos + 1;
+                new_bytes.push(r.start + prev);
+                new_utf16s.push(acc_u);
+            }
+            shift_slice(&mut self.lines[last_line + 1..], old_len, new_len);
+            shift_slice(
+                &mut self.utf16_starts[last_line + 1..],
+                old_utf16,
+                new_utf16,
+            );
+            self.lines.splice(first_line + 1..=last_line, new_bytes);
+            self.utf16_starts
+                .splice(first_line + 1..=last_line, new_utf16s);
+            self.last_edit = Some(EditImpact::Full);
+        } else {
+            self.text.replace_range(r, replacement);
+            self.utf16_len = self.utf16_len - old_utf16 + new_utf16;
+            self.last_edit = Some(EditImpact::Full);
+        }
     }
 
     pub(super) fn reindex(&mut self) {
         self.preferred = None;
+        self.utf16_len = utf16_units(&self.text);
+        self.last_edit = Some(EditImpact::Full);
         if self.kind.multiline() {
             self.lines.clear();
+            self.utf16_starts.clear();
             self.lines.push(0);
-            self.lines
-                .extend(self.text.match_indices('\n').map(|(i, _)| i + 1));
+            self.utf16_starts.push(0);
+            let mut prev = 0;
+            let mut acc_u = 0;
+            for (i, _) in self.text.match_indices('\n') {
+                acc_u += utf16_units(&self.text[prev..i]) + 1;
+                prev = i + 1;
+                self.lines.push(prev);
+                self.utf16_starts.push(acc_u);
+            }
         }
     }
     pub(super) fn line(&self, pos: usize) -> usize {
@@ -175,8 +282,7 @@ impl Buffer {
             let Some(c) = self.history.redo.pop() else {
                 return;
             };
-            self.text
-                .replace_range(c.start..c.start + c.old.len(), &c.new);
+            self.apply_replace(c.start..c.start + c.old.len(), &c.new);
             self.select(c.start + c.new.len(), false);
             self.history.bytes += c.old.len() + c.new.len();
             self.history.undo.push_back(c);
@@ -184,14 +290,12 @@ impl Buffer {
             let Some(c) = self.history.undo.pop_back() else {
                 return;
             };
-            self.text
-                .replace_range(c.start..c.start + c.new.len(), &c.old);
+            self.apply_replace(c.start..c.start + c.new.len(), &c.old);
             (self.anchor, self.head) = c.selection;
             self.history.bytes -= c.old.len() + c.new.len();
             self.history.redo.push(c);
         }
         self.dirty = true;
-        self.changed();
     }
     pub(super) fn selection(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
@@ -199,14 +303,44 @@ impl Buffer {
     pub(super) fn bytes(&self, r: Range<usize>) -> Range<usize> {
         self.resolve(r).0
     }
+    fn byte_at_utf16(&self, target: usize) -> (usize, usize) {
+        if self.kind.multiline() && !self.utf16_starts.is_empty() {
+            let line = self
+                .utf16_starts
+                .partition_point(|&u| u <= target)
+                .saturating_sub(1);
+            let base_b = self.lines[line];
+            let base_u = self.utf16_starts[line];
+            let (rel_b, rel_u) = offset(&self.text[base_b..], target.saturating_sub(base_u));
+            (base_b + rel_b, base_u + rel_u)
+        } else {
+            offset(&self.text, target)
+        }
+    }
+    fn utf16_at(&self, byte_pos: usize) -> usize {
+        if self.kind.multiline() && !self.utf16_starts.is_empty() {
+            let line = self.line(byte_pos);
+            self.utf16_starts[line] + utf16_units(&self.text[self.lines[line]..byte_pos])
+        } else {
+            utf16_units(&self.text[..byte_pos])
+        }
+    }
     pub(super) fn resolve(&self, r: Range<usize>) -> (Range<usize>, Range<usize>) {
-        let (start, units) = offset(&self.text, r.start);
-        let (len, count) = offset(&self.text[start..], r.end.saturating_sub(units));
-        (start..start + len, units..units + count)
+        let (start, units) = self.byte_at_utf16(r.start);
+        if r.end <= units {
+            return (start..start, units..units);
+        }
+        let (end, end_units) = self.byte_at_utf16(r.end);
+        (start..end, units..end_units)
     }
     pub(super) fn utf16(&self, r: Range<usize>) -> Range<usize> {
-        let start = self.text[..r.start].encode_utf16().count();
-        start..start + self.text[r].encode_utf16().count()
+        let start = self.utf16_at(r.start);
+        let end = if r.end == r.start {
+            start
+        } else {
+            self.utf16_at(r.end)
+        };
+        start..end
     }
     pub(super) fn select(&mut self, index: usize, extend: bool) {
         self.preferred = None;
@@ -281,9 +415,8 @@ impl Buffer {
             && let Some(change) = self.preedit.take()
         {
             self.mark = None;
-            self.text.replace_range(r, &change.old);
+            self.apply_replace(r, &change.old);
             (self.anchor, self.head) = change.selection;
-            self.changed();
             return;
         }
         let end = start + value.len();
@@ -297,8 +430,8 @@ impl Buffer {
             });
             change.new = value;
             if changed {
-                self.text.replace_range(r, &change.new);
-                self.changed();
+                let replacement = change.new.clone();
+                self.apply_replace(r, &replacement);
             }
         }
         if composing && start != end {

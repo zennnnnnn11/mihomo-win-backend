@@ -28,24 +28,38 @@ pub(crate) fn reveal_group(scroll: &crate::scroll::Region, index: usize, window:
 
 fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
     let data = &ui.model.snapshot.nodes;
-    row()
-        .id("groups")
-        .w_full()
-        .map(|el| {
-            ui.scroll
-                .groups
-                .panel(ui, el, crate::scroll::Axis::Horizontal)
-        })
-        .flex_none()
-        .gap(px(GROUP_GAP))
-        .py(px(4.))
-        .children(data.groups.iter().enumerate().map(|(i, g)| {
+    let count = data.groups.len();
+    let width = group_width(ui.wide);
+    let stride = width + GROUP_GAP;
+    let total = if count == 0 {
+        0.
+    } else {
+        crate::model::index(count) * width + crate::model::index(count - 1) * GROUP_GAP
+    };
+    let scroll_x = (-f32::from(ui.scroll.groups.handle().offset().x)).max(0.);
+    let bounds_w = f32::from(ui.scroll.groups.handle().bounds().size.width);
+    let view_w = if bounds_w > 0. {
+        bounds_w
+    } else if ui.wide {
+        1200.
+    } else {
+        800.
+    };
+    let first = usize::from(px(scroll_x / stride))
+        .saturating_sub(2)
+        .min(count);
+    let last = (usize::from(px(((scroll_x + view_w) / stride).ceil())) + 2).min(count);
+    let cards = data.groups[first..last]
+        .iter()
+        .enumerate()
+        .map(|(offset, g)| {
+            let i = first + offset;
             let selected = ui.model.desk.group == i;
             let action = Action::Desk(Task::Group(i));
             let over = ui.model.value(Key::Hover("group", i));
             let fill = crate::theme::mix(ui.colors.card, ui.colors.control_hover, over);
             ui.button_in("group", i, g.name.clone(), action)
-                .debug_selector(|| format!("proxy-group-{i}"))
+                .debug_selector(move || format!("proxy-group-{i}"))
                 .when(selected && !ui.inert, |el| {
                     el.track_focus(&ui.fields.group_focus)
                 })
@@ -56,7 +70,7 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                 .bg(ui.colors.subtle_hover.opacity(ui.highlight_in("group", i)))
                 .relative()
                 .flex_none()
-                .w(px(group_width(ui.wide)))
+                .w(px(width))
                 .h(ui.fit(64., 56.))
                 .justify_center()
                 .gap(px(4.))
@@ -82,7 +96,27 @@ fn groups(ui: &Ui<'_, '_>) -> impl IntoElement {
                                 .unwrap_or_else(|| "自动分配".into()),
                         ),
                 )
-        }))
+        });
+    let height = ui.fit(72., 64.);
+    div()
+        .id("groups")
+        .w_full()
+        .flex_none()
+        .map(|el| {
+            ui.scroll
+                .groups
+                .panel(ui, el, crate::scroll::Axis::Horizontal)
+        })
+        .child(
+            div().relative().flex_none().w(px(total)).h(height).child(
+                row()
+                    .absolute()
+                    .top(px(4.))
+                    .left(px(crate::model::index(first) * stride))
+                    .gap(px(GROUP_GAP))
+                    .children(cards),
+            ),
+        )
 }
 fn toolbar(ui: &Ui<'_, '_>, g: &ProxyGroup) -> Div {
     let fixed = g.fixed.is_some()

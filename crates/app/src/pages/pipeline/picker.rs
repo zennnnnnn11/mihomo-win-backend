@@ -16,12 +16,14 @@ use gpui::{
 const ROW: f32 = 36.;
 
 fn identity(ui: &Ui<'_, '_>, profile: &Profile, index: Option<usize>) -> Div {
-    let duplicate = ui
-        .model
-        .snapshot
-        .library
-        .iter()
-        .any(|other| other.name != profile.name && other.display == profile.display);
+    let library = &ui.model.snapshot.library;
+    let duplicate = if library.len() <= 32 {
+        library
+            .iter()
+            .any(|other| other.name != profile.name && other.display == profile.display)
+    } else {
+        ui.model.duplicate_displays.contains(&profile.display)
+    };
     row()
         .flex_1()
         .min_w_0()

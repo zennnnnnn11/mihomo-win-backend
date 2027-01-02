@@ -180,7 +180,7 @@ impl Monitor {
                 || query.matches(&rule.payload)
                 || query.matches(&rule.kind)
                 || query.matches(&rule.target)
-                || numeric && query.formatted(format_args!("#{:04}", rule.index))
+                || numeric && query.matches_rule_index(rule.index)
             {
                 self.matched_disabled += usize::from(rule.disabled);
                 self.rules.push(position);

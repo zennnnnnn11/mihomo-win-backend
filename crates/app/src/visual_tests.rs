@@ -4,6 +4,7 @@ mod activity;
 mod drawers;
 mod feedback;
 mod marks;
+mod perf;
 mod pipeline;
 const NAV_ICONS: [&str; 7] = [
     "nav-icon-Overview",
