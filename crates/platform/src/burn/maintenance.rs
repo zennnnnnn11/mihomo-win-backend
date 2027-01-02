@@ -1,5 +1,11 @@
 //! The tray window locates a candidate. Only a verified process gets a signal.
-use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+use super::preflight::Ui;
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+};
 
 use crate::{
     Error, Result,
@@ -15,82 +21,86 @@ use windows::{
             PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
         },
-        UI::WindowsAndMessaging::{
-            FindWindowW, GetWindowThreadProcessId, IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL,
-            MB_SETFOREGROUND, MessageBoxW,
-        },
+        UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId},
     },
-    core::{HRESULT, Owned, PCWSTR, PWSTR, w},
+    core::{HRESULT, Owned, PCWSTR, PWSTR},
 };
 
-pub(super) fn drain(interactive: bool, recover: bool) -> Result<()> {
-    loop {
-        match request(interactive) {
-            Ok(()) => {
-                // A missing client or stale journal must not prevent repair or
-                // retention. MSI independently rejects purge pending recovery.
-                if recover {
-                    let _ = recover_proxy();
-                }
-                return Ok(());
-            }
-            Err(error @ (Error::Verification(_) | Error::Timeout(_))) => return Err(error),
-            Err(error) => {
-                if !interactive || !retry() {
-                    return Err(error);
-                }
-            }
-        }
-    }
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(super) enum Recovery {
+    Absent,
+    Recovered,
+    MissingCli,
+    Elevated,
+    Timeout,
+    Failed,
+    Remaining,
+    Unsafe,
 }
 
-// A CLI-only session can still own WinINet after the desktop has exited.
-// Run the existing locked, ownership-checked recovery as the original user.
-fn recover_proxy() -> Result<()> {
-    use std::{
-        os::windows::{io::AsRawHandle, process::CommandExt},
-        process::{Command, Stdio},
-    };
+// A timed-out recovery can still be writing WinINet. Keep its handle across plans.
+static RECOVERY: Mutex<Option<Child>> = Mutex::new(None);
+
+pub(super) fn recover_proxy(elevated: bool) -> Recovery {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
     use windows::Win32::Foundation::HANDLE;
 
-    let data = paths::local_app_data()?.join("Mihomo");
-    if !data.join("proxy-journal.json").try_exists()? {
-        return Ok(());
+    let Ok(mut pending) = RECOVERY.lock() else {
+        return Recovery::Failed;
+    };
+    if let Some(child) = pending.as_mut() {
+        match child.try_wait() {
+            Ok(None) => return Recovery::Timeout,
+            Err(_) => return Recovery::Failed,
+            Ok(Some(_)) => *pending = None,
+        }
     }
-    let mut child = Command::new(paths::program_files()?.join(r"Mihomo\mihomo-ctl.exe"))
+    match paths::journal_present() {
+        Ok(false) => return Recovery::Absent,
+        Err(_) => return Recovery::Unsafe,
+        Ok(true) => {}
+    }
+    if elevated {
+        return Recovery::Elevated;
+    }
+    let (Ok(local), Ok(programs)) = (paths::local_app_data(), paths::program_files()) else {
+        return Recovery::Failed;
+    };
+    let child = Command::new(programs.join(r"Mihomo\mihomo-ctl.exe"))
         .arg("--data-dir")
-        .arg(data)
+        .arg(local.join("Mihomo"))
         .args(["sysproxy", "recover"])
         .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
-    // SAFETY: The child owns this process handle throughout the bounded wait.
-    let wait = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 15_000) };
-    if wait != WAIT_OBJECT_0 {
-        return Err(Error::Timeout("proxy recovery"));
-    }
-    if !child.wait()?.success() {
-        return Err(Error::Conflict("proxy recovery"));
-    }
-    Ok(())
-}
-
-fn retry() -> bool {
-    // SAFETY: Modal system dialog with static terminated strings and no borrowed owner.
-    let response = unsafe {
-        MessageBoxW(
-            None,
-            w!("请等待 Meridian 退出并恢复系统代理后重试。"),
-            w!("Meridian"),
-            MB_ICONWARNING | MB_RETRYCANCEL | MB_SETFOREGROUND,
-        )
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Recovery::MissingCli,
+        Err(_) => return Recovery::Failed,
     };
-    response == IDRETRY
+    // SAFETY: Child owns the process handle through the bounded wait.
+    let result = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 15_000) };
+    if result != WAIT_OBJECT_0 {
+        *pending = Some(child);
+        return if result == WAIT_TIMEOUT {
+            Recovery::Timeout
+        } else {
+            Recovery::Failed
+        };
+    }
+    if !child.wait().is_ok_and(|status| status.success()) {
+        return Recovery::Failed;
+    }
+    match paths::journal_present() {
+        Ok(false) => Recovery::Recovered,
+        Ok(true) => Recovery::Remaining,
+        Err(_) => Recovery::Unsafe,
+    }
 }
 
-fn request(interactive: bool) -> Result<()> {
+pub(super) fn drain(ui: Ui) -> Result<()> {
     let activation = wide(format!(r"Local\{DESKTOP_INSTANCE}.Activate"))?;
     // SAFETY: Read-only existence check on the terminated session name. Never signal it.
     let guard = match unsafe {
@@ -151,7 +161,7 @@ fn request(interactive: bool) -> Result<()> {
         // SAFETY: The process handle has SYNCHRONIZE and outlives every wait.
         match unsafe { WaitForSingleObject(*process, 15_000) } {
             WAIT_OBJECT_0 => break,
-            WAIT_TIMEOUT if interactive && retry() => {}
+            WAIT_TIMEOUT if ui.retry() => {}
             WAIT_TIMEOUT => return Err(Error::Timeout("desktop shutdown")),
             _ => return Err(Error::Verification("desktop wait")),
         }

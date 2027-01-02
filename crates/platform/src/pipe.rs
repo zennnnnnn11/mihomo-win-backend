@@ -1,12 +1,12 @@
 //! Local byte pipes. Verify the server before Hello and authenticate every complete request.
 
 mod auth;
-#[cfg(feature = "burn")]
-pub(crate) use auth::process_user_sid;
 pub use auth::{
-    ClientIdentity, SessionPolicy, active_console_session_id, authenticate, cleanup_console_user,
-    console_user_sid, current_user_sid, verify_uninstall_user,
+    ClientIdentity, SessionPolicy, authenticate, cleanup_interactive_user, current_user_sid,
+    interactive_user_sid, verify_uninstall_user,
 };
+#[cfg(feature = "burn")]
+pub(crate) use auth::{current_active, process_user_sid};
 
 use std::{io, time::Duration};
 

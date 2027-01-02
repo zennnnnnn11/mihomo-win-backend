@@ -1,8 +1,7 @@
 //! Live Windows integration tests. Run exclusively in the isolated VM.
 
 use std::{
-    collections::BTreeMap, fs, io::Read, num::NonZeroU32, os::windows::fs::symlink_file,
-    path::Path, time::Duration,
+    collections::BTreeMap, fs, io::Read, os::windows::fs::symlink_file, path::Path, time::Duration,
 };
 
 use mihomo_contract::{config::ConfigName, update::Sha256Digest};
@@ -289,24 +288,12 @@ fn local_pipe_identity_and_server_pid() -> Result<()> {
                             .authorize(&sid, SessionPolicy::Exact(identity.session_id ^ 1), None)
                             .is_err()
                     );
-                    if let Some(active) = pipe::active_console_session_id() {
-                        let result = identity.authorize(
-                            &sid,
-                            SessionPolicy::Interactive(active),
-                            previous.as_deref(),
-                        );
-                        assert_eq!(result.is_ok(), identity.session_id == active.get());
-                    }
                     // Also exercise the Session 0 rejection when run from an interactive desktop.
                     let mut session_zero = identity.clone();
                     session_zero.session_id = 0;
                     assert!(
                         session_zero
-                            .authorize(
-                                &sid,
-                                SessionPolicy::Interactive(NonZeroU32::MIN),
-                                previous.as_deref()
-                            )
+                            .authorize(&sid, SessionPolicy::Interactive, previous.as_deref())
                             .is_err()
                     );
                     previous = Some(identity.logon_sid);

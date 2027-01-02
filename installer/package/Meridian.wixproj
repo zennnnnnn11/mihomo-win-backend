@@ -4,5 +4,8 @@
     <OutputName>Meridian-$(MeridianVersion)-win-x64</OutputName>
     <OutputPath>$(MSBuildThisFileDirectory)..\..\target\installer\release\</OutputPath>
     <DefineConstants>Version=$(MeridianVersion);Stage=$(MSBuildThisFileDirectory)..\..\target\installer\stage</DefineConstants>
+    <!-- AllowSameVersionUpgrades sets VersionMax = ProductVersion to match Burn's
+         same-version related-bundle upgrade, which triggers Microsoft's ICE61 warning. -->
+    <SuppressIces>ICE61</SuppressIces>
   </PropertyGroup>
 </Project>

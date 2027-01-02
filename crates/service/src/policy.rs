@@ -23,12 +23,10 @@ pub(crate) enum SessionMode {
 }
 
 impl SessionMode {
-    pub(crate) fn resolve(self) -> Option<pipe::SessionPolicy> {
+    pub(crate) fn resolve(self) -> pipe::SessionPolicy {
         match self {
-            Self::InteractiveConsole => {
-                pipe::active_console_session_id().map(pipe::SessionPolicy::Interactive)
-            }
-            Self::ExactSession(id) => Some(pipe::SessionPolicy::Exact(id)),
+            Self::InteractiveConsole => pipe::SessionPolicy::Interactive,
+            Self::ExactSession(id) => pipe::SessionPolicy::Exact(id),
         }
     }
 }
@@ -283,10 +281,15 @@ mod tests {
             Some(Sha256Digest([2; 32]))
         );
         assert!(matches!(p.session_mode, SessionMode::InteractiveConsole));
+        value["session_mode"] = json!("interactive_console");
+        assert_eq!(
+            parse(&value).map(|p| p.session_mode.resolve()).ok(),
+            Some(pipe::SessionPolicy::Interactive)
+        );
         value["session_mode"] = json!({"exact_session":0});
         assert_eq!(
             parse(&value).unwrap().session_mode.resolve(),
-            Some(pipe::SessionPolicy::Exact(0))
+            pipe::SessionPolicy::Exact(0)
         );
         value["delay_probe"] =
             json!({"url":"https://example.org","timeout_ms":32768,"expected_status":204});

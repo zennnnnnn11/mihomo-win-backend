@@ -198,7 +198,7 @@ pub(super) enum Query {
         access: ServiceAccessKind,
         next: AfterService,
     },
-    Console {
+    Interactive {
         id: String,
         expected: String,
         service_present: bool,
@@ -328,7 +328,7 @@ pub(super) enum Effect {
     ConfigureRecovery,
     StartService,
     RemoveEmptyRules,
-    CleanupConsoleUser {
+    CleanupInteractiveUser {
         owner: String,
         purge: bool,
     },
@@ -447,7 +447,7 @@ fn resume_start(id: &str, leaf: Leaf, op: ResumeOp) -> Step {
 impl AfterService {
     pub(super) fn resume(self, service: ServiceSnapshot) -> Result<Step> {
         match self {
-            Self::Install { id, expected } => Ok(Step::Query(Query::Console {
+            Self::Install { id, expected } => Ok(Step::Query(Query::Interactive {
                 id,
                 expected,
                 service_present: service.is_present(),
@@ -498,7 +498,7 @@ impl AfterService {
                                 owner: owner.clone(),
                             },
                             Effect::SaveJournal { journal: removing },
-                            Effect::CleanupConsoleUser { owner, purge },
+                            Effect::CleanupInteractiveUser { owner, purge },
                             Effect::RemoveFirewall,
                             Effect::SaveJournal { journal: cleaning },
                         ],
@@ -539,7 +539,7 @@ impl AfterService {
     }
 }
 
-pub(super) fn after_console(
+pub(super) fn after_interactive(
     id: String,
     expected: &str,
     service_present: bool,
@@ -547,7 +547,7 @@ pub(super) fn after_console(
 ) -> Result<Step> {
     validate_user_sid(&owner)?;
     if !expected.is_empty() && owner != expected {
-        return Err("console user changed".into());
+        return Err("interactive user changed".into());
     }
     if !service_present {
         return Ok(Step::Query(Query::DataPresent {

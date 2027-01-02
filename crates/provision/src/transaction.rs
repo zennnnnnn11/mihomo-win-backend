@@ -210,13 +210,15 @@ impl<'a> Shell<'a> {
                 let snapshot = service_snapshot(self.service.as_ref())?;
                 next.resume(snapshot)
             }
-            Query::Console {
+            Query::Interactive {
                 id,
                 expected,
                 service_present,
             } => {
-                let owner = pipe::console_user_sid()?;
-                machine::after_console(id, &expected, service_present, owner)
+                let owner = pipe::interactive_user_sid(
+                    (!expected.is_empty()).then_some(expected.as_str()),
+                )?;
+                machine::after_interactive(id, &expected, service_present, owner)
             }
             Query::DataPresent { next } => {
                 let exists = present(&self.layout.data)?;
@@ -295,7 +297,7 @@ impl<'a> Shell<'a> {
                 Ok(service.start::<&str>(&[])?)
             }
             Effect::RemoveEmptyRules => self.layout.remove_empty_rules(),
-            Effect::CleanupConsoleUser { owner, purge } => Ok(pipe::cleanup_console_user(
+            Effect::CleanupInteractiveUser { owner, purge } => Ok(pipe::cleanup_interactive_user(
                 owner,
                 &self.layout.app.join("mihomo-app.exe"),
                 *purge,

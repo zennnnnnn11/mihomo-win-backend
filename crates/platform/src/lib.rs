@@ -115,6 +115,8 @@ pub fn client_animations_enabled() -> bool {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("interactive session disconnected")]
+    InactiveSession,
     #[error("Windows API failed: {0}")]
     Windows(#[from] windows::core::Error),
     #[error(transparent)]

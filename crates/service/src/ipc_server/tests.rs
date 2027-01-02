@@ -52,7 +52,11 @@ fn pair(max_frames: usize) -> (DuplexStream, broadcast::Sender<CoreState>) {
         let mut frames = 0;
         connection(io, &mock, &Limits::default(), |_| {
             frames += 1;
-            frames <= max_frames
+            if frames <= max_frames {
+                Admission::Allow
+            } else {
+                Admission::Deny
+            }
         })
         .await;
     });
@@ -226,4 +230,66 @@ async fn incomplete_request_expires_before_dispatch() {
             .is_none()
     );
     assert_eq!(start.elapsed(), FRAME_TIMEOUT);
+}
+
+#[tokio::test]
+async fn inactive_owner_gets_eof_instead_of_terminal_rejection() -> std::io::Result<()> {
+    let (server, mut client) = duplex(8192);
+    let task = tokio::spawn(async move {
+        connection(
+            server,
+            &Mock(broadcast::channel(2).0),
+            &Limits::default(),
+            |_| Admission::Disconnected,
+        )
+        .await;
+    });
+    write_frame(&mut client, &Envelope::new(NonZeroU64::MIN, Request::Hello))
+        .await
+        .map_err(std::io::Error::other)?;
+    assert!(matches!(
+        read_frame::<Response>(&mut client, REQUEST_TIMEOUT).await,
+        Ok(None)
+    ));
+    task.await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn inactive_stream_is_revoked_on_idle_tick_or_before_event() -> std::io::Result<()> {
+    for send in [false, true] {
+        // Hello, subscribe and the interval's immediate first tick are allowed.
+        let (mut client, events) = pair(3);
+        assert_eq!(rpc(&mut client, 1, Request::Hello).await, Response::Hello);
+        assert_eq!(
+            rpc(
+                &mut client,
+                2,
+                Request::Subscribe {
+                    topic: StreamTopic::LifecycleEvents
+                }
+            )
+            .await,
+            Response::Subscribed
+        );
+        let start = Instant::now();
+        if send {
+            events
+                .send(CoreState::Stopped)
+                .map_err(std::io::Error::other)?;
+        }
+        assert!(matches!(
+            read_frame::<StreamEvent>(&mut client, FRAME_TIMEOUT).await,
+            Ok(None)
+        ));
+        assert_eq!(
+            start.elapsed(),
+            if send {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(1)
+            }
+        );
+    }
+    Ok(())
 }

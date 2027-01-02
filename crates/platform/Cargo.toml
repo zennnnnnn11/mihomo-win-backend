@@ -25,6 +25,8 @@ tokio = { workspace = true, features = ["net", "sync", "macros", "rt"] }
 tracing = "0.1"
 windows = { version = "0.62.2", features = [
     "UI_ViewManagement",
+    "Wdk_Foundation",
+    "Win32_System_StationsAndDesktops",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",

@@ -168,6 +168,30 @@ async fn serve_tcp(listener: &TcpListener, oversized: bool) -> io::Result<()> {
     Ok(())
 }
 
+// Windows can exclude different contiguous port ranges for TCP and UDP.
+// Spread candidate pairs over the dynamic range. Only retry fixture binding.
+async fn loopback_pair(source: IpAddr) -> io::Result<(TcpListener, UdpSocket)> {
+    use std::hash::{BuildHasher, RandomState};
+    let ports = RandomState::new();
+    let mut attempt = 0;
+    loop {
+        let port =
+            0xc000 | u16::try_from(ports.hash_one(attempt) & 0x3fff).map_err(io::Error::other)?;
+        let target = SocketAddr::new(source, port);
+        let pair = async {
+            let listener = TcpListener::bind(target).await?;
+            Ok::<_, io::Error>((listener, UdpSocket::bind(target).await?))
+        }
+        .await;
+        match pair {
+            Err(e) if attempt < 15 && matches!(e.raw_os_error(), Some(10013 | 10048)) => {
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 #[tokio::test]
 async fn loopback_probes_check_peers_and_framing() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = capture_snapshot()?;
@@ -177,9 +201,8 @@ async fn loopback_probes_check_peers_and_framing() -> Result<(), Box<dyn std::er
         .iter()
         .find(|adapter| adapter.unicast.iter().any(|addr| addr.addr == source))
         .ok_or("no loopback interface")?;
-    let listener = TcpListener::bind((source, 0)).await?;
+    let (listener, socket) = loopback_pair(source).await?;
     let target = listener.local_addr()?;
-    let socket = UdpSocket::bind(target).await?;
     let params = LocalDnsProbe {
         source,
         target,

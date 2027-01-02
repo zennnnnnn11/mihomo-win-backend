@@ -3,7 +3,7 @@
            UpgradeCode="4C679871-3169-492A-B96A-256BB9762380"
            Language="2052" Codepage="936" Scope="perMachine" InstallerVersion="500">
     <SummaryInformation Description="Meridian" />
-    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="已安装更新版本的 Meridian。" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装更新版本的 Meridian。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Launch Condition="Installed OR (VersionNT64 AND MsiNTProductType = 1)" Message="Meridian 需要 64 位 Windows 桌面系统。" />
     <Launch Condition="NOT RollbackDisabled AND NOT DISABLEROLLBACK" Message="请启用 Windows Installer 回滚功能。" />

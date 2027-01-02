@@ -13,6 +13,8 @@ This contract covers the Windows 11 desktop client, CLI and backend for mihomo v
 
 ## Trust and lifecycle
 
+- Accept the enrolled owner's active physical or remote desktop, including Hyper-V Enhanced Session. Deny Session 0 except under explicit exact-session policy. Restore the proxy on connection loss and recover monitoring after an authenticated reconnect.
+- Keep uninstall data by default. Explicit purge must preserve unknown user files, refuse pending proxy recovery and avoid following reparse points. Present actionable Chinese setup failures only on a full interactive desktop. Quiet runs must log without prompting.
 - Authenticate both ends of the local service pipe. Enforce the enrolled SID, session policy, bounded versioned frames, typed replies and request ordering. Recheck authorization on long-lived streams. Reconcile uncertain mutations before retrying.
 - Accept only validated names and typed operations across the [privilege boundary](ARCHITECTURE.md#privilege-boundary). Keep executable paths, launch arguments, controller injection, asset origins and trusted digests under administrator control.
 - Verify the core digest, run isolated `mihomo -t` preflight and supervise the live child in a kill-on-close Job Object. Serialize lifecycle changes and full reloads. Recover from crashes with bounded backoff. Stop cleanly on SCM stop, shutdown or preshutdown. Handle suspend, resume and network changes.

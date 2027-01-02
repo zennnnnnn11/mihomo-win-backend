@@ -45,7 +45,7 @@ pub(crate) fn report(operation: &'static str, error: &(dyn Error + 'static)) {
                     cause = Some(inner);
                     continue;
                 }
-                PlatformError::Denied(_) => "denied",
+                PlatformError::InactiveSession | PlatformError::Denied(_) => "denied",
                 PlatformError::Verification(_) => "verification",
                 PlatformError::Timeout(_) => "timeout",
                 PlatformError::Conflict(_) => "conflict",
@@ -125,6 +125,10 @@ mod tests {
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
+        // Keep both dispatchers registered. With a single scoped dispatcher,
+        // tracing-core can cache "never" when a parallel test first logs this
+        // callsite on a thread without our capture subscriber.
+        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         tracing::subscriber::with_default(subscriber, || {
             let nested = ControllerError::Connect(io::Error::other(PlatformError::Io(
                 io::Error::from_raw_os_error(12345),

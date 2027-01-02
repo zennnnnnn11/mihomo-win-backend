@@ -13,7 +13,6 @@ use windows::{
         },
         System::{
             Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient},
-            RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
             SystemServices::{SE_GROUP_LOGON_ID, SECURITY_MANDATORY_MEDIUM_RID},
             Threading::{
                 GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken,
@@ -140,55 +139,36 @@ fn primary_token(process: HANDLE) -> Result<Owned<HANDLE>> {
     Ok(unsafe { Owned::new(token) })
 }
 
-fn console_session_id(raw: u32) -> Option<NonZeroU32> {
+fn interactive_id(raw: u32) -> Option<NonZeroU32> {
     NonZeroU32::new(raw).filter(|id| id.get() != u32::MAX)
 }
 
-/// Physical console session, if attached and outside Session 0.
-/// Interactive authorization must fail closed when the console is unavailable.
-#[must_use]
-pub fn active_console_session_id() -> Option<NonZeroU32> {
-    // SAFETY: This parameterless query returns a numeric session ID and transfers no resources.
-    console_session_id(unsafe { WTSGetActiveConsoleSessionId() })
-}
-
-fn console_token() -> Result<(Owned<HANDLE>, String)> {
-    let session = active_console_session_id().ok_or(Error::Denied("no physical console"))?;
-    let mut token = HANDLE::default();
-    // SAFETY: WTS writes a primary token to this live output on success.
-    unsafe { WTSQueryUserToken(session.get(), &raw mut token)? };
-    // SAFETY: Transfer the newly acquired token's sole CloseHandle obligation.
-    let token = unsafe { Owned::new(token) };
-    let client = identity(*token, None)?;
-    if client.session_id != session.get() || active_console_session_id() != Some(session) {
-        return Err(Error::Denied("console session changed"));
-    }
-    super::validate_user_sid(&client.user_sid)?;
-    Ok((token, client.user_sid))
-}
+mod session;
+#[cfg(feature = "burn")]
+pub(crate) use session::current_active;
 
 /// # Errors
-/// Requires `LocalSystem` with `SeTcbPrivilege` and a signed-in physical console.
-pub fn console_user_sid() -> Result<String> {
-    console_token().map(|(_, sid)| sid)
+/// Requires a verified active owner. Empty direct MSI enrollment requires the physical console.
+pub fn interactive_user_sid(expected: Option<&str>) -> Result<String> {
+    session::user(expected, true).map(|(_, sid)| sid)
 }
 
-// Retention can finish without a console. Purge must prove whose data it erases.
-fn enrolled<T>(expected: &str, purge: bool, console: Result<(T, String)>) -> Result<Option<T>> {
-    match console {
+// Retention can skip HKCU. Purge must prove whose data it erases.
+fn enrolled<T>(expected: &str, purge: bool, candidate: Result<(T, String)>) -> Result<Option<T>> {
+    match candidate {
         Ok((token, sid)) if sid == expected => Ok(Some(token)),
         _ if !purge => Ok(None),
-        Ok(_) => Err(Error::Denied("different console user")),
+        Ok(_) => Err(Error::Denied("different interactive session user")),
         Err(error) => Err(error),
     }
 }
 
-fn with_console_user(
+fn with_interactive_user(
     expected: &str,
     purge: bool,
     action: impl FnOnce(HANDLE) -> Result<()>,
 ) -> Result<()> {
-    let Some(token) = enrolled(expected, purge, console_token())? else {
+    let Some(token) = enrolled(expected, purge, session::user(Some(expected), false))? else {
         return Ok(());
     };
     // SAFETY: The verified WTS primary token stays live until after the thread
@@ -201,17 +181,17 @@ fn with_console_user(
 /// Refuse purge while the enrolled user still needs the proxy recovery client.
 ///
 /// # Errors
-/// Fails on a console mismatch, inaccessible profile or outstanding journal.
+/// Fails on an interactive session mismatch, inaccessible profile or outstanding journal.
 pub fn verify_uninstall_user(expected: &str) -> Result<()> {
-    with_console_user(expected, true, crate::paths::verify_proxy_recovered)
+    with_interactive_user(expected, true, crate::paths::verify_proxy_recovered)
 }
 
 /// Remove only the enrolled desktop's matching startup entry and optional local data.
 ///
 /// # Errors
-/// Purge requires the enrolled console. Both modes reject unsafe impersonation.
-pub fn cleanup_console_user(expected: &str, app: &std::path::Path, purge: bool) -> Result<()> {
-    with_console_user(expected, purge, |token| {
+/// Purge requires the enrolled interactive session. Both modes reject unsafe impersonation.
+pub fn cleanup_interactive_user(expected: &str, app: &std::path::Path, purge: bool) -> Result<()> {
+    with_interactive_user(expected, purge, |token| {
         if purge {
             crate::paths::verify_proxy_recovered(token)?;
         }
@@ -226,19 +206,10 @@ pub fn cleanup_console_user(expected: &str, app: &std::path::Path, purge: bool) 
 /// Selected by trusted service policy independently of the client's claims.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPolicy {
-    /// Require the active interactive session, obtained for this request.
-    Interactive(NonZeroU32),
+    /// Require an active local desktop or remote session owned by the enrolled user.
+    Interactive,
     /// Require a specific provisioned session, including zero for explicit headless use.
     Exact(u32),
-}
-
-impl SessionPolicy {
-    fn allows(self, session_id: u32) -> bool {
-        match self {
-            Self::Interactive(active) => console_session_id(session_id) == Some(active),
-            Self::Exact(expected) => session_id == expected,
-        }
-    }
 }
 
 /// Returned by [`authenticate`] after screening and matching both Windows tokens.
@@ -263,12 +234,18 @@ impl ClientIdentity {
     ) -> Result<()> {
         if !trusted_user(&self.user_sid, self.integrity_level)
             || self.user_sid != owner
-            || !policy.allows(self.session_id)
             || bound_logon.is_some_and(|sid| self.logon_sid != sid)
         {
             return Err(Error::Denied("pipe identity mismatch"));
         }
-        Ok(())
+        match policy {
+            SessionPolicy::Interactive => session::authorize(
+                interactive_id(self.session_id).ok_or(Error::Denied("invalid session"))?,
+                owner,
+            ),
+            SessionPolicy::Exact(id) if id == self.session_id => Ok(()),
+            SessionPolicy::Exact(_) => Err(Error::Denied("wrong session")),
+        }
     }
 }
 
@@ -363,10 +340,10 @@ mod tests {
     }
 
     #[test]
-    fn console_id_excludes_service_and_detached_sessions() {
-        assert_eq!(console_session_id(0), None);
-        assert_eq!(console_session_id(u32::MAX), None);
-        assert_eq!(console_session_id(42), NonZeroU32::new(42));
+    fn interactive_id_excludes_service_and_detached_sessions() {
+        assert_eq!(interactive_id(0), None);
+        assert_eq!(interactive_id(u32::MAX), None);
+        assert_eq!(interactive_id(42), NonZeroU32::new(42));
     }
 
     #[test]
@@ -387,7 +364,7 @@ mod tests {
             session_id: 0,
             integrity_level: 8192,
         };
-        let interactive = SessionPolicy::Interactive(NonZeroU32::MIN);
+        let interactive = SessionPolicy::Interactive;
         let headless = SessionPolicy::Exact(0);
         assert!(id.authorize("owner", interactive, None).is_err());
         assert!(id.authorize("owner", headless, None).is_ok());
@@ -406,18 +383,16 @@ mod tests {
     }
 
     #[test]
-    fn interactive_session_must_match_the_active_session() {
+    fn interactive_rejects_wrong_owner_or_logon_before_wts() {
         let id = ClientIdentity {
             user_sid: "owner".into(),
             logon_sid: "logon".into(),
             session_id: 1,
             integrity_level: 8192,
         };
-        let policy = SessionPolicy::Interactive(NonZeroU32::MIN);
-        assert!(id.authorize("owner", policy, None).is_ok());
+        let policy = SessionPolicy::Interactive;
+
         assert!(id.authorize("other", policy, None).is_err());
         assert!(id.authorize("owner", policy, Some("old")).is_err());
-        let other = SessionPolicy::Interactive(NonZeroU32::new(2).unwrap());
-        assert!(id.authorize("owner", other, None).is_err());
     }
 }

@@ -124,7 +124,7 @@ impl Autostart {
 
     pub(crate) fn remove_owned(&self) -> Result<()> {
         let mut key = HKEY::default();
-        // SAFETY: The calling thread impersonates the verified console user.
+        // SAFETY: The calling thread impersonates the verified interactive user.
         // Unlike predefined HKCU, this handle is resolved for that thread.
         unsafe { RegOpenCurrentUser((KEY_READ | KEY_WRITE).0, &raw mut key) }.ok()?;
         // SAFETY: A successful open transfers one RegCloseKey obligation.

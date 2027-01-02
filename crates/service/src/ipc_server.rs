@@ -229,11 +229,18 @@ impl Capabilities {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Admission {
+    Allow,
+    Deny,
+    Disconnected,
+}
+
 async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
     mut io: S,
     backend: &impl Backend,
     limits: &Limits,
-    mut authorize: impl FnMut(&S) -> bool,
+    mut authorize: impl FnMut(&S) -> Admission,
 ) {
     let mut session = Session::default();
     let mut apps = Capabilities::default();
@@ -241,17 +248,22 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
         let request = match read_frame::<Request>(&mut io, FRAME_TIMEOUT).await {
             Ok(Some(frame)) => frame,
             Err(FrameError::VersionMismatch { id, .. }) => {
-                let code = if authorize(&io) {
-                    Error::VersionMismatch
-                } else {
-                    Error::AccessDenied
+                let code = match authorize(&io) {
+                    Admission::Allow => Error::VersionMismatch,
+                    Admission::Deny => Error::AccessDenied,
+                    Admission::Disconnected => return,
                 };
                 let _ = write_frame(&mut io, &Envelope::new(id, Response::Error(code))).await;
                 return;
             }
             _ => return,
         };
-        let allowed = authorize(&io);
+        // EOF enters the lifecycle watchdog's existing protect/reconnect path.
+        let allowed = match authorize(&io) {
+            Admission::Allow => true,
+            Admission::Deny => false,
+            Admission::Disconnected => return,
+        };
         let id = request.id;
         if session.on_request(&request).is_err() {
             let _ = write_frame(
@@ -316,7 +328,10 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
         if let Some((_permit, mut feed)) = stream {
-            feed.forward(&mut io, id, &mut session, authorize).await;
+            feed.forward(&mut io, id, &mut session, |io| {
+                authorize(io) == Admission::Allow
+            })
+            .await;
             return;
         }
     }
@@ -356,13 +371,15 @@ pub(crate) async fn serve(
                     let policy = &backend.ctx.policy;
                     let mut logon = None;
                     connection(&mut server, &*backend, &limits, |server| {
-                        let Ok(identity) = pipe::authenticate(server) else { return false };
-                        let Some(session) = policy.session_mode.resolve() else { return false };
-                        if identity.authorize(&policy.owner_sid, session, logon.as_deref()).is_err() {
-                            return false;
+                        let Ok(identity) = pipe::authenticate(server) else { return Admission::Deny };
+                        match identity.authorize(&policy.owner_sid, policy.session_mode.resolve(), logon.as_deref()) {
+                            Ok(()) => {
+                                logon = Some(identity.logon_sid);
+                                Admission::Allow
+                            }
+                            Err(mihomo_platform::Error::InactiveSession) => Admission::Disconnected,
+                            Err(_) => Admission::Deny,
                         }
-                        logon = Some(identity.logon_sid);
-                        true
                     }).await;
                     server
                 });

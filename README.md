@@ -62,7 +62,7 @@ To save PNGs, set `$env:MERIDIAN_FRAME_DIR = Join-Path $PWD 'target\frames'` bef
 
 From PowerShell 7.4+ with the .NET SDK and MSVC build tools, run `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\Build-Installer.ps1`. The [build](scripts/Build-Installer.ps1) verifies the pinned downloads, restores WiX 7.0.1 from the local cache and writes the MSI, offline `-Setup.exe` and `SHA256SUMS` under `target\installer\release`. Supply `-CertThumbprint` for Authenticode signing. Local builds default to unsigned.
 
-Test Setup only in the isolated guest. Start as the intended console user and approve elevation when prompted. Setup supports upgrade, repair and removal. Uninstall keeps user data unless you clear the retention checkbox. See [packaged deployment](docs/ARCHITECTURE.md#packaged-deployment-boundary).
+Test Setup only in the isolated guest. Start as the intended user in an active local or remote desktop session and approve elevation when prompted. Setup supports upgrade, repair and removal. Uninstall keeps user data unless you clear the retention checkbox. See [packaged deployment](docs/ARCHITECTURE.md#packaged-deployment-boundary).
 
 ### Optional MiSans fonts
 
@@ -118,7 +118,7 @@ For the automated backend run, follow the [guest prerequisites and harness build
 
 ## CLI
 
-Run as the enrolled console user from the directory containing `mihomo-ctl.exe` and the input `profile.yaml`. Runtime settings take effect on start or reload. Clearing the MTU removes the runtime override.
+Run as the enrolled interactive user from the directory containing `mihomo-ctl.exe` and the input `profile.yaml`. Runtime settings take effect on start or reload. Clearing the MTU removes the runtime override.
 
 ```powershell
 .\mihomo-ctl.exe profile import work.yaml Work .\profile.yaml

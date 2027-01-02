@@ -2,7 +2,10 @@
 
 mod acl;
 mod managed;
+mod relative;
 pub use managed::{create_managed, verify_managed};
+#[cfg(feature = "burn")]
+pub(crate) use managed::{inspect_purge, journal_present};
 pub(crate) use managed::{purge_local_data, verify_proxy_recovered};
 
 use crate::{
@@ -47,8 +50,16 @@ impl Drop for ShellPath {
 }
 
 fn known_folder(id: &GUID, token: Option<HANDLE>) -> Result<PathBuf> {
+    folder_path(id, token, KF_FLAG_DEFAULT)
+}
+
+fn folder_path(
+    id: &GUID,
+    token: Option<HANDLE>,
+    flags: windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG,
+) -> Result<PathBuf> {
     // SAFETY: The GUID is valid for the call and the returned allocation is immediately owned.
-    let path = ShellPath(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, token)? });
+    let path = ShellPath(unsafe { SHGetKnownFolderPath(id, flags, token)? });
     // SAFETY: The shell returns a terminated path, kept alive until after this copy.
     Ok(OsString::from_wide(unsafe { path.0.as_wide() }).into())
 }
@@ -175,7 +186,7 @@ struct Directory {
     path: PathBuf,
     canonical: PathBuf,
     volume: u32,
-    _chain: Vec<File>,
+    chain: Vec<File>,
 }
 
 impl Directory {
@@ -193,11 +204,16 @@ impl Directory {
             if i > 0 {
                 current.push(parts[i - 1]);
             }
-            let dir = OpenOptions::new()
-                .access_mode((FILE_READ_ATTRIBUTES | READ_CONTROL).0)
-                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
-                .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
-                .open(&current)?;
+            let dir = if scope.is_none() && i > 0 {
+                relative::open(&chain[i - 1], parts[i - 1], relative::Access::Ancestor)?
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
+            } else {
+                OpenOptions::new()
+                    .access_mode((FILE_READ_ATTRIBUTES | READ_CONTROL).0)
+                    .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+                    .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
+                    .open(&current)?
+            };
             let serial = inspect(&dir, true)?;
             let resolved = final_path(&dir)?;
             if i > 0 && (volume != serial || resolved.parent() != Some(&canonical)) {
@@ -226,7 +242,7 @@ impl Directory {
             path: current,
             canonical,
             volume,
-            _chain: chain,
+            chain,
         })
     }
 

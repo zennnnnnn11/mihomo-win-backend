@@ -339,6 +339,9 @@ struct RunOutcome {
 
 #[derive(Default)]
 struct Metrics {
+    unavailable_enrollments: usize,
+    failed_purge_checks: usize,
+    retained_without_user: usize,
     power_loss_unowned_empty_dir: usize,
     remove_dir_lock_recoveries: usize,
     interrupted_cleanup_recoveries: usize,
@@ -350,11 +353,11 @@ struct Metrics {
 fn eval_query(world: &World, target_release: Release, query: Query) -> Result<Step> {
     match query {
         Query::Service { next, .. } => next.resume(scm_snapshot(world.scm)),
-        Query::Console {
+        Query::Interactive {
             id,
             expected,
             service_present,
-        } => machine::after_console(id, &expected, service_present, SID.into()),
+        } => machine::after_interactive(id, &expected, service_present, SID.into()),
         Query::DataPresent { next } => Ok(next.resume(world.fs.data_dir)),
         Query::ExistingJournals { id, kind, service } => {
             if world.fs.data_dir {
@@ -422,15 +425,25 @@ fn inject_effect_failure(
 }
 
 fn run_step_all_outcomes(
-    world: World,
+    world: &World,
     target_release: Release,
     step: Step,
     shutdown_pin_update: bool,
     metrics: &mut Metrics,
     out: &mut Vec<RunOutcome>,
 ) {
-    let mut stack = vec![(world, step, false, false)];
+    let mut stack = vec![(world.clone(), step, false, false)];
     while let Some((mut w, current, user_ran, fw_ran)) = stack.pop() {
+        if matches!(current, Step::Query(Query::Interactive { .. })) {
+            assert_eq!(&w, world);
+            metrics.unavailable_enrollments += 1;
+            out.push(RunOutcome {
+                world: w.clone(),
+                ok: false,
+                user_cleanup_ran: user_ran,
+                firewall_removed: fw_ran,
+            });
+        }
         match current {
             Step::Done => out.push(RunOutcome {
                 world: w,
@@ -438,6 +451,7 @@ fn run_step_all_outcomes(
                 user_cleanup_ran: user_ran,
                 firewall_removed: fw_ran,
             }),
+
             Step::Query(query) => match eval_query(&w, target_release, query) {
                 Ok(step) => stack.push((w, step, user_ran, fw_ran)),
                 Err(_) => out.push(RunOutcome {
@@ -452,12 +466,23 @@ fn run_step_all_outcomes(
                 on_error,
                 next,
             } => {
+                if matches!(effect, Effect::VerifyUninstallUser { .. }) {
+                    // Session loss or a journal must abort before any persistent effect.
+                    assert_eq!(&w, world);
+                    metrics.failed_purge_checks += 1;
+                }
+                if matches!(effect, Effect::CleanupInteractiveUser { purge: false, .. }) {
+                    // No eligible owner: retention skips HKCU and still finishes cleanup.
+                    metrics.retained_without_user += 1;
+                    stack.push((w.clone(), (*next).clone(), user_ran, fw_ran));
+                }
                 if matches!(
                     effect,
                     Effect::SaveJournal { .. }
                         | Effect::WritePrivate { .. }
                         | Effect::ConfigureRecovery
-                        | Effect::CleanupConsoleUser { .. }
+                        | Effect::VerifyUninstallUser { .. }
+                        | Effect::CleanupInteractiveUser { .. }
                         | Effect::RemoveFirewall
                         | Effect::RemoveDataRoot
                 ) {
@@ -472,15 +497,15 @@ fn run_step_all_outcomes(
                 ) {
                     metrics.power_loss_unowned_empty_dir += 1;
                 }
-                let next_user = user_ran || matches!(effect, Effect::CleanupConsoleUser { .. });
+                let next_user = user_ran || matches!(effect, Effect::CleanupInteractiveUser { .. });
                 let next_fw = fw_ran || matches!(effect, Effect::RemoveFirewall);
                 if matches!(
                     effect,
-                    Effect::CleanupConsoleUser { .. } | Effect::RemoveFirewall
+                    Effect::CleanupInteractiveUser { .. } | Effect::RemoveFirewall
                 ) {
                     assert!(
                         !w.cleaning_committed,
-                        "CleanupConsoleUser/RemoveFirewall must never replay after Stage::Cleaning"
+                        "CleanupInteractiveUser/RemoveFirewall must never replay after Stage::Cleaning"
                     );
                 }
                 if apply_effect(&mut w, &effect, shutdown_pin_update).is_ok() {
@@ -544,7 +569,7 @@ fn apply_effect(world: &mut World, effect: &Effect, shutdown_pin_update: bool) -
         }
         Effect::VerifyUninstallUser { .. }
         | Effect::VerifyArtifacts
-        | Effect::CleanupConsoleUser { .. }
+        | Effect::CleanupInteractiveUser { .. }
         | Effect::RemoveFirewall => {}
         Effect::SaveJournal { journal } | Effect::ReverifyAndSaveJournal { journal } => {
             if !world.fs.data_dir {
@@ -630,7 +655,7 @@ fn run_action(
     let mut out = Vec::new();
     match machine::begin(tx.as_str(), action) {
         Ok(step) => run_step_all_outcomes(
-            world.clone(),
+            world,
             target_release,
             step,
             shutdown_pin_update,
@@ -1339,6 +1364,9 @@ fn exhaustive_provision_crash_and_rollback_model() {
     assert!(metrics.rollback_after_removing_rejected > 0);
     assert!(metrics.shutdown_pin_updates_preserved > 0);
     assert!(metrics.power_loss_unowned_empty_dir > 0);
+    assert!(metrics.unavailable_enrollments > 0);
+    assert!(metrics.failed_purge_checks > 0);
+    assert!(metrics.retained_without_user > 0);
 
     eprintln!(
         "provision BFS: {} states, {} transitions | lock_recoveries={} interrupted_cleanups={} \
@@ -1428,9 +1456,11 @@ fn machine_preparation_guards_are_individually_enforced() {
     assert_eq!(Leaf::Primary.filename(), "provision-v1.json");
     assert_eq!(Leaf::Handoff.filename(), "handoff-v1.json");
 
-    assert!(machine::after_console(TX1.into(), "", false, SID.into()).is_ok());
-    assert!(machine::after_console(TX1.into(), SID, false, SID.into()).is_ok());
-    assert!(machine::after_console(TX1.into(), "S-1-5-21-1-2-3-1002", false, SID.into()).is_err());
+    assert!(machine::after_interactive(TX1.into(), "", false, SID.into()).is_ok());
+    assert!(machine::after_interactive(TX1.into(), SID, false, SID.into()).is_ok());
+    assert!(
+        machine::after_interactive(TX1.into(), "S-1-5-21-1-2-3-1002", false, SID.into()).is_err()
+    );
 
     let only_primary = ExistingJournals {
         primary: true,
@@ -1495,12 +1525,23 @@ fn machine_preparation_guards_are_individually_enforced() {
         let step = machine::AfterCapture::PrepareExisting {
             id: TX1.into(),
             kind,
-            service: ServiceSnapshot::Stopped,
+            service: ServiceSnapshot::Running,
         }
         .resume(base.clone())
         .unwrap();
         let mut effects = Vec::new();
         collect_effects(&step, &mut effects);
+        if expect_verify_user {
+            assert!(matches!(
+                &effects[..],
+                [
+                    Effect::CheckExisting { .. },
+                    Effect::VerifyUninstallUser { .. },
+                    Effect::SaveJournal { .. },
+                    Effect::StopService
+                ]
+            ));
+        }
         assert_eq!(
             effects
                 .iter()

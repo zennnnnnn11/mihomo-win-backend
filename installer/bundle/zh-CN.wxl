@@ -17,7 +17,7 @@
   <String Id="Maintenance" Value="修复或卸载 Meridian" />
   <String Id="RepairDetail" Value="修复会重新安装程序文件与系统服务，保留所有个人设置。&#10;卸载会移除程序和服务。两项操作都会先关闭 Meridian。" />
   <String Id="Keep" Value="保留我的配置与偏好设置" />
-  <String Id="RemoveDetail" Value="仅在卸载时生效。取消勾选后，卸载将永久删除你的配置、订阅与偏好设置。" />
+  <String Id="RemoveDetail" Value="仅在卸载时生效。取消勾选后，将永久删除 Meridian 管理的配置、订阅和偏好设置。其他文件会保留。" />
   <String Id="Remove" Value="卸载" />
   <String Id="Repair" Value="修复安装" />
   <String Id="Progress" Value="正在应用更改…" />
